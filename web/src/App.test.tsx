@@ -51,3 +51,42 @@ describe('App session header', () => {
     expect(await within(screen.getByRole('banner')).findByText('scott@db:1521/ORCL')).toBeInTheDocument()
   })
 })
+
+describe('App query run', () => {
+  async function connected() {
+    vi.mocked(api.getSession).mockResolvedValue({ connected: true, engine: 'ORACLE', label: 'scott@localhost:1521/XE' })
+    render(<App />)
+    await within(screen.getByRole('banner')).findByText('ORACLE')
+  }
+
+  it('runs the editor SQL and shows the result', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue({
+      columns: ['DUMMY'],
+      rows: [['X']],
+      truncated: false,
+      updateCount: null,
+      elapsedMs: 5,
+    })
+    await connected()
+    await userEvent.click(screen.getByRole('button', { name: /실행/ }))
+    expect(api.runQuery).toHaveBeenCalledWith('SELECT * FROM dual')
+    const results = screen.getByRole('region', { name: '결과' })
+    expect(await within(results).findByRole('cell', { name: 'X' })).toBeInTheDocument()
+  })
+
+  it('disables run while a query is running', async () => {
+    vi.mocked(api.runQuery).mockReturnValue(new Promise(() => {}))
+    await connected()
+    await userEvent.click(screen.getByRole('button', { name: /실행/ }))
+    expect(screen.getByRole('button', { name: /실행/ })).toBeDisabled()
+    expect(screen.getByText('실행 중…')).toBeInTheDocument()
+  })
+
+  it('shows the error and allows running again', async () => {
+    vi.mocked(api.runQuery).mockRejectedValueOnce(new Error('ORA-00942: table or view does not exist'))
+    await connected()
+    await userEvent.click(screen.getByRole('button', { name: /실행/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('ORA-00942')
+    expect(screen.getByRole('button', { name: /실행/ })).toBeEnabled()
+  })
+})

@@ -1,11 +1,27 @@
 import { useCallback, useEffect, useState } from 'react'
-import { commit, disconnect, getSession, rollback, type SessionState } from './api'
+import { commit, disconnect, getSession, rollback, runQuery, type SessionState } from './api'
 import ConnectionDialog from './components/ConnectionDialog'
+import ResultGrid, { type ResultState } from './components/ResultGrid'
+import SqlEditor, { sqlToRun } from './components/SqlEditor'
 
 export default function App() {
   const [session, setSession] = useState<SessionState>({ connected: false })
   const [dialogOpen, setDialogOpen] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
+  const [sqlText, setSqlText] = useState('SELECT * FROM dual')
+  const [selection, setSelection] = useState({ from: 0, to: 0 })
+  const [result, setResult] = useState<ResultState>({ kind: 'idle' })
+  const running = result.kind === 'running'
+
+  async function run(sql: string) {
+    if (!session.connected || running || sql.trim() === '') return
+    setResult({ kind: 'running' })
+    try {
+      setResult({ kind: 'done', result: await runQuery(sql) })
+    } catch (e) {
+      setResult({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
 
   useEffect(() => {
     getSession()
@@ -54,7 +70,11 @@ export default function App() {
         )}
 
         <div className="spacer" />
-        <button className="btn btn-primary" disabled={!session.connected}>
+        <button
+          className="btn btn-primary"
+          disabled={!session.connected || running}
+          onClick={() => run(sqlToRun(sqlText, selection.from, selection.to))}
+        >
           <span>실행</span>
           <span className="kbd">Ctrl+Enter</span>
         </button>
@@ -76,12 +96,27 @@ export default function App() {
         </section>
 
         <main className="center">
-          <section className="editor-panel" aria-label="SQL 입력" />
+          <section className="editor-panel" aria-label="SQL 입력">
+            <div className="panel-tabs">
+              <span className="tab active">쿼리 1</span>
+            </div>
+            <SqlEditor
+              value={sqlText}
+              onChange={setSqlText}
+              onRun={run}
+              onSelectionChange={(from, to) => setSelection({ from, to })}
+            />
+          </section>
           <section className="canvas-panel" aria-label="변화">
             <h2 className="panel-title">변화</h2>
             <p className="placeholder">이후 단계에서 추가됩니다</p>
           </section>
-          <section className="result-panel" aria-label="결과" />
+          <section className="result-panel" aria-label="결과">
+            <div className="panel-tabs">
+              <span className="tab active">결과</span>
+            </div>
+            <ResultGrid state={result} />
+          </section>
         </main>
 
         <section className="relations" aria-label="관계도">

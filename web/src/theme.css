@@ -221,3 +221,23 @@ button:disabled {
 .session-engine {
   font-weight: 500;
 }
+
+.panel-tabs {
+  display: flex;
+  gap: 20px;
+  margin-bottom: 10px;
+}
+
+.tab {
+  color: var(--text-muted);
+}
+
+.tab.active {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.sql-editor {
+  flex: 1;
+  min-height: 0;
+}
