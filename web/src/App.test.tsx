@@ -90,3 +90,14 @@ describe('App query run', () => {
     expect(screen.getByRole('button', { name: /실행/ })).toBeEnabled()
   })
 })
+
+describe('App run without a connection', () => {
+  it('tells the user to connect first when Ctrl+Enter is pressed', async () => {
+    render(<App />)
+    await within(screen.getByRole('banner')).findByText('연결 안 됨')
+    await userEvent.click(screen.getByRole('textbox', { name: 'SQL 입력창' }))
+    await userEvent.keyboard('{Control>}{Enter}{/Control}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('먼저 데이터베이스에 연결하세요')
+    expect(api.runQuery).not.toHaveBeenCalled()
+  })
+})
