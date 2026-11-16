@@ -14,7 +14,11 @@ export default function App() {
   const running = result.kind === 'running'
 
   async function run(sql: string) {
-    if (!session.connected || running || sql.trim() === '') return
+    if (running || sql.trim() === '') return
+    if (!session.connected) {
+      setResult({ kind: 'error', message: '먼저 데이터베이스에 연결하세요' })
+      return
+    }
     setResult({ kind: 'running' })
     try {
       setResult({ kind: 'done', result: await runQuery(sql) })
