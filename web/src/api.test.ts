@@ -36,6 +36,11 @@ describe('api', () => {
     await expect(getSession()).rejects.toThrow('서버에 연결할 수 없습니다. 서버가 실행 중인지 확인하세요')
   })
 
+  it('treats an empty 5xx from the dev proxy as the server being down', async () => {
+    mockFetch(async () => new Response('', { status: 502 }))
+    await expect(getSession()).rejects.toThrow('서버에 연결할 수 없습니다. 서버가 실행 중인지 확인하세요')
+  })
+
   it('connect sends connection info and returns the session', async () => {
     const fetchFn = mockFetch(async () => json(200, { connected: true, engine: 'ORACLE', label: 'u@h:1521/XE' }))
     const info = { host: 'h', port: 1521, serviceName: 'XE', username: 'u', password: 'p' }
