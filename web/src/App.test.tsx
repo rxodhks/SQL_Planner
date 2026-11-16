@@ -1,14 +1,15 @@
-import { render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import * as api from './api'
 import App from './App'
 
+vi.mock('./api')
+
 beforeEach(() => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => new Response(JSON.stringify({ connected: false }), { status: 200 })),
-  )
+  vi.resetAllMocks()
+  vi.mocked(api.getSession).mockResolvedValue({ connected: false })
 })
-afterEach(() => vi.unstubAllGlobals())
 
 describe('App layout', () => {
   it('renders every panel of the main screen', () => {
@@ -16,5 +17,37 @@ describe('App layout', () => {
     for (const name of ['SQL 입력', '변화', '결과', '테이블', '관계도']) {
       expect(screen.getByRole('region', { name })).toBeInTheDocument()
     }
+  })
+})
+
+describe('App session header', () => {
+  it('shows a disconnected state with run, commit and rollback disabled', async () => {
+    render(<App />)
+    const header = screen.getByRole('banner')
+    expect(await within(header).findByText('연결 안 됨')).toBeInTheDocument()
+    expect(within(header).getByRole('button', { name: /^연결$/ })).toBeInTheDocument()
+    expect(within(header).getByRole('button', { name: /실행/ })).toBeDisabled()
+    expect(within(header).getByRole('button', { name: '커밋' })).toBeDisabled()
+    expect(within(header).getByRole('button', { name: '롤백' })).toBeDisabled()
+  })
+
+  it('shows the engine and label after connecting', async () => {
+    vi.mocked(api.connect).mockResolvedValue({ connected: true, engine: 'ORACLE', label: 'scott@localhost:1521/XE' })
+    render(<App />)
+    const header = screen.getByRole('banner')
+    await userEvent.click(await within(header).findByRole('button', { name: /^연결$/ }))
+    await userEvent.type(screen.getByLabelText('사용자 이름'), 'scott')
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '연결' }))
+    expect(await within(header).findByText('ORACLE')).toBeInTheDocument()
+    expect(within(header).getByText('scott@localhost:1521/XE')).toBeInTheDocument()
+    expect(within(header).getByRole('button', { name: '커밋' })).toBeEnabled()
+    expect(within(header).getByRole('button', { name: '롤백' })).toBeEnabled()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('restores an existing session on load', async () => {
+    vi.mocked(api.getSession).mockResolvedValue({ connected: true, engine: 'ORACLE', label: 'scott@db:1521/ORCL' })
+    render(<App />)
+    expect(await within(screen.getByRole('banner')).findByText('scott@db:1521/ORCL')).toBeInTheDocument()
   })
 })
