@@ -1,0 +1,136 @@
+.dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(10 11 14 / 0.6);
+  z-index: 10;
+}
+
+.dialog {
+  position: static;
+  width: 420px;
+  margin: 0;
+  padding: 28px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface-editor);
+  color: var(--text);
+}
+
+.dialog form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.dialog-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.dialog-engine {
+  margin: -10px 0 4px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.field-row {
+  display: flex;
+  gap: 12px;
+}
+
+.field {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.field-port {
+  flex: 0 0 96px;
+}
+
+.field input {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px var(--font-mono);
+}
+
+.field input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.dialog-error {
+  margin: 0;
+  color: var(--null);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.engines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.engine {
+  display: grid;
+  grid-template-columns: 20px 1fr;
+  column-gap: 10px;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.engine.selected {
+  background: var(--surface-raised);
+}
+
+.engine input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.engine-name {
+  font-weight: 500;
+}
+
+.engine-hint {
+  grid-column: 2;
+  color: var(--text-muted);
+  font-size: 12px;
+}
