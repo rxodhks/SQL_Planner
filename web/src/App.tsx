@@ -115,7 +115,8 @@ export default function App() {
       data-testid="app"
       onDragOver={onDragOver}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setDragging(false)
+        // 창 밖으로 나가면 relatedTarget이 없다.
+        if (!e.relatedTarget || !e.currentTarget.contains(e.relatedTarget as Node)) setDragging(false)
       }}
       onDrop={onDrop}
     >

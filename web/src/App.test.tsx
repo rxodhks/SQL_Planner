@@ -157,4 +157,18 @@ describe('App tables and import', () => {
     expect(await screen.findByLabelText('테이블 이름')).toHaveValue('DATA')
     expect(api.previewCsv).toHaveBeenCalledWith(file)
   })
+
+  it('hides the drop hint when the file is dragged out of the window', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([])
+    render(<App />)
+    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
+    const app = screen.getByTestId('app')
+    const inner = screen.getByRole('region', { name: '결과' })
+    fireEvent.dragOver(inner, { dataTransfer: { files: [], types: ['Files'] } })
+    expect(screen.getByText('CSV를 놓으면 테이블로 가져옵니다')).toBeInTheDocument()
+    fireEvent.dragLeave(inner, { relatedTarget: null })
+    expect(screen.queryByText('CSV를 놓으면 테이블로 가져옵니다')).not.toBeInTheDocument()
+    void app
+  })
 })
