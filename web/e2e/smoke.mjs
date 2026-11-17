@@ -258,8 +258,16 @@ await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT J
   await setSql('SELECT * FROM R_ORDERS o INNER JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID')
   await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).waitFor({ timeout: 10000 })
   await page.waitForFunction(() => document.querySelectorAll('[data-link="null"]').length === 0, null, { timeout: 5000 })
+  // 짝 없는 행은 미끄러지며 사라지는 애니메이션이 끝난 뒤 표에서 빠진다.
+  const innerGone = await page
+    .waitForFunction(
+      () => !document.querySelector('[aria-label="합쳐진 테이블 INNER JOIN 결과"]')?.textContent?.includes('C99'),
+      null,
+      { timeout: 3000 },
+    )
+    .then(() => true, () => false)
   const inner = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).innerText()
-  expect(!inner.includes('C99'), inner)
+  expect(innerGone && !inner.includes('C99'), inner)
 })
 
 async function switchEngine(radioName, fill) {
