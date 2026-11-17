@@ -103,6 +103,42 @@ await check('H2: 롤백', async () => {
   expect(r[1] === '2', `롤백 후 ${r[1]}`)
 })
 
+await check('H2: 엑셀 한글 CSV(MS949) 가져오기', async () => {
+  await page.getByLabel('CSV 파일 선택').setInputFiles('e2e/fixtures/orders-ms949.csv')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('테이블 이름').waitFor()
+  const info = await dialog.innerText()
+  await shot('02b-import-preview')
+  expect(info.includes('MS949 · 쉼표 구분 · 3행'), info)
+  expect((await dialog.getByLabel('테이블 이름').inputValue()) === 'ORDERS_MS949', '테이블 이름')
+  expect((await dialog.getByLabel('date 컬럼 이름').inputValue()) === 'DATE_', 'date 이름')
+  expect((await dialog.getByLabel('주문번호 타입').inputValue()) === 'INTEGER', '주문번호 타입')
+  expect((await dialog.getByLabel('금액 타입').inputValue()) === 'DECIMAL', '금액 타입')
+  expect((await dialog.getByLabel('우편번호 타입').inputValue()) === 'TEXT', '우편번호 타입')
+  await dialog.getByRole('button', { name: '가져오기' }).click()
+  await page.getByRole('status').getByText('ORDERS_MS949 테이블을 만들고 3행을 넣었습니다').waitFor({ timeout: 15000 })
+  const list = page.getByRole('region', { name: '테이블' })
+  await list.getByRole('button', { name: /ORDERS_MS949/ }).click()
+  await list.getByText('우편번호').waitFor()
+  await shot('02c-table-list')
+  await run('SELECT 주문번호, 고객ID, 금액, 우편번호 FROM orders_ms949 ORDER BY 주문번호')
+  const r1 = await cellTexts(0)
+  expect(r1.join('|') === '1|1|C01|52000|01234', `1행: ${r1.join('|')}`)
+  const r3 = await cellTexts(2)
+  expect(r3[4] === 'NULL', `3행 우편번호: ${r3[4]}`)
+})
+
+await check('같은 이름으로 다시 가져오면 오류를 보여 주고 창 유지', async () => {
+  await page.getByLabel('CSV 파일 선택').setInputFiles('e2e/fixtures/orders-ms949.csv')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('테이블 이름').waitFor()
+  await dialog.getByRole('button', { name: '가져오기' }).click()
+  const text = await dialog.getByRole('alert').innerText()
+  expect(text.length > 0, '오류 없음')
+  await dialog.getByRole('button', { name: '취소' }).click()
+  await dialog.waitFor({ state: 'detached' })
+})
+
 async function switchEngine(radioName, fill) {
   await header.getByRole('button', { name: '엔진 변경' }).click()
   const dialog = page.getByRole('dialog')
@@ -124,6 +160,18 @@ await check('DuckDB로 바꿔 분석 쿼리', async () => {
   expect(r[2] === '500', `grp 0 count ${r.join('|')}`)
   const big = await run('SELECT * FROM sales')
   expect(big.includes('처음 1,000행만 표시합니다'), big)
+})
+
+await check('DuckDB: UTF-8 CSV 가져와 집계', async () => {
+  await page.getByLabel('CSV 파일 선택').setInputFiles('e2e/fixtures/sales.csv')
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('테이블 이름').waitFor()
+  await dialog.getByLabel('테이블 이름').fill('region_sales')
+  await dialog.getByRole('button', { name: '가져오기' }).click()
+  await page.getByRole('status').getByText('REGION_SALES 테이블을 만들고 3행을 넣었습니다').waitFor({ timeout: 15000 })
+  await run('SELECT region, sum(amount) AS total FROM region_sales GROUP BY region ORDER BY total DESC')
+  const r = await cellTexts(0)
+  expect(r.join('|') === '1|부산|20' || r.join('|') === '1|서울|15', `집계: ${r.join('|')}`)
 })
 
 // ── 3. 실제 오라클 ────────────────────────────────────────────────
