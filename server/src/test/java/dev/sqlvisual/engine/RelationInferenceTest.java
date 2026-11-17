@@ -63,6 +63,16 @@ class RelationInferenceTest {
     }
 
     @Test
+    void oneToOneValuesPointToTheTableNamedAfterTheColumn() {
+        h2("CREATE TABLE R_CUSTOMERS(CUSTOMER_ID VARCHAR2(5))",
+                "INSERT INTO R_CUSTOMERS VALUES ('C01'),('C02'),('C03'),('C04'),('C05'),('C06'),('C07'),('C08'),('C09'),('C10')",
+                "CREATE TABLE R_ORDERS(ORDER_ID NUMBER, CUSTOMER_ID VARCHAR2(5))",
+                "INSERT INTO R_ORDERS VALUES (1,'C01'),(2,'C02'),(3,'C03'),(4,'C04'),(5,'C05'),(6,'C06'),(7,'C07'),(8,'C08'),(9,'C09'),(10,'C99')");
+        assertThat(ids(RelationInference.infer(engine, engine.listTables(), Set.of())))
+                .isEqualTo("R_ORDERS.CUSTOMER_ID->R_CUSTOMERS.CUSTOMER_ID");
+    }
+
+    @Test
     void smallCountsAreNotMistakenForKeys() {
         h2("CREATE TABLE PRODUCTS(PRODUCT_ID NUMBER, TITLE VARCHAR2(10))",
                 "INSERT INTO PRODUCTS VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d')",
