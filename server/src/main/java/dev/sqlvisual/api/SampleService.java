@@ -22,6 +22,8 @@ public class SampleService {
     static final int ROWS = 5;
     static final int UNMATCHED = 2;
     static final int TIMEOUT_SECONDS = 3;
+    /** 짝을 볼 후보는 각 테이블의 앞쪽 이만큼. 짝이 있는지는 상대 테이블 전체와 비교한다. */
+    static final int CANDIDATES = 200;
 
     public record TableSample(String table, List<String> columns, List<List<Object>> rows) {
     }
@@ -53,6 +55,8 @@ public class SampleService {
      * 짝 있는 행과 없는 행이 섞이도록 고른다.
      * 왼쪽에서 짝 없는 행 최대 2행, 남은 자리(5행까지)는 실제 INNER JOIN 결과,
      * 오른쪽에서 짝 없는 행 최대 2행.
+     * 인덱스 없는 큰 테이블(가져온 CSV)에서도 빠르도록 후보는 앞쪽 CANDIDATES행으로 한정한다.
+     * 짝 여부는 상대 테이블 전체와 비교하므로 보여 주는 짝·짝 없음은 실제와 같다.
      */
     public JoinSample join(String leftName, String rightName, String leftColumn, String rightColumn) {
         SqlEngine engine = manager.current();
@@ -64,12 +68,15 @@ public class SampleService {
         String lt = JdbcEngine.quote(left.name());
         String rt = JdbcEngine.quote(right.name());
 
-        QueryResult leftOnly = run(engine, "SELECT l.* FROM " + lt + " l WHERE NOT EXISTS (SELECT 1 FROM " + rt
+        String leftHead = engine.firstRows(lt, CANDIDATES);
+        String rightHead = engine.firstRows(rt, CANDIDATES);
+
+        QueryResult leftOnly = run(engine, "SELECT l.* FROM " + leftHead + " l WHERE NOT EXISTS (SELECT 1 FROM " + rt
                 + " r WHERE r." + rc + " = l." + lc + ")", UNMATCHED);
-        QueryResult rightOnly = run(engine, "SELECT r.* FROM " + rt + " r WHERE NOT EXISTS (SELECT 1 FROM " + lt
+        QueryResult rightOnly = run(engine, "SELECT r.* FROM " + rightHead + " r WHERE NOT EXISTS (SELECT 1 FROM " + lt
                 + " l WHERE l." + lc + " = r." + rc + ")", UNMATCHED);
         int room = ROWS - leftOnly.rows().size();
-        QueryResult pairs = run(engine, "SELECT l.*, r.* FROM " + lt + " l INNER JOIN " + rt + " r ON l." + lc
+        QueryResult pairs = run(engine, "SELECT l.*, r.* FROM " + leftHead + " l INNER JOIN " + rt + " r ON l." + lc
                 + " = r." + rc, room);
 
         int split = leftOnly.columns().size();

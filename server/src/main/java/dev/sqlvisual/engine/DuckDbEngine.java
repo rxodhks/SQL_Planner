@@ -45,4 +45,9 @@ public class DuckDbEngine extends JdbcEngine {
             case TEXT -> "VARCHAR";
         };
     }
+
+    @Override
+    public String firstRows(String quotedTable, int n) {
+        return "(SELECT * FROM " + quotedTable + " LIMIT " + n + ")";
+    }
 }

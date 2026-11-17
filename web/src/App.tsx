@@ -241,7 +241,7 @@ export default function App() {
           </section>
           <section className="canvas-panel" aria-label="변화">
             <h2 className="panel-title">변화</h2>
-            <ChangeCanvas shape={shape} samples={samples} connected={session.connected} />
+            <ChangeCanvas shape={shape} samples={samples} connected={session.connected} tablesLoading={tables === null && !tablesError} />
           </section>
           <section className="result-panel" aria-label="결과">
             <div className="panel-tabs">

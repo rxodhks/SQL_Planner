@@ -238,13 +238,27 @@ function Hint({ children }: { children: React.ReactNode }) {
   return <p className="live-hint">{children}</p>
 }
 
-type Props = { shape: QueryShape; samples: Samples; connected: boolean }
+type Props = {
+  shape: QueryShape
+  samples: Samples
+  connected: boolean
+  /** 연결 직후 테이블 목록을 아직 받지 못했으면 이름을 판단하지 않는다. */
+  tablesLoading?: boolean
+}
 
 /** 입력에 따라 바로 변하는 캔버스. 구조는 즉시, 값은 대표 행이 오면 채운다. */
-export default function ChangeCanvas({ shape, samples, connected }: Props) {
+export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false }: Props) {
   return (
     <MotionConfig reducedMotion="user">
-      <div className="live-canvas">{connected ? body(shape, samples) : <Hint>데이터베이스에 연결하면 입력하는 대로 테이블이 여기서 바뀝니다</Hint>}</div>
+      <div className="live-canvas">
+        {!connected ? (
+          <Hint>데이터베이스에 연결하면 입력하는 대로 테이블이 여기서 바뀝니다</Hint>
+        ) : tablesLoading ? (
+          <Hint>테이블 목록을 불러오는 중입니다</Hint>
+        ) : (
+          body(shape, samples)
+        )}
+      </div>
     </MotionConfig>
   )
 }

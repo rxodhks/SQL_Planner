@@ -57,6 +57,12 @@ describe('ChangeCanvas 안내', () => {
     expect(screen.getByText(/연결하면/)).toBeInTheDocument()
   })
 
+  it('테이블 목록을 받기 전', () => {
+    render(<ChangeCanvas shape={select({ kind: 'unknown', text: 'orders' })} samples={none} connected tablesLoading />)
+    expect(screen.getByText('테이블 목록을 불러오는 중입니다')).toBeInTheDocument()
+    expect(screen.queryByText('테이블 목록에 없는 이름')).not.toBeInTheDocument()
+  })
+
   it('FROM 전', () => {
     show({ state: 'empty' })
     expect(screen.getByText('FROM 뒤에 테이블 이름을 쓰면 여기에 나타납니다')).toBeInTheDocument()

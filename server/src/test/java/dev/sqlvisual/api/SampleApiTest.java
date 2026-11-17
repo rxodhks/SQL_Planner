@@ -140,7 +140,7 @@ class SampleApiTest {
 
     @Test
     void largeTablesWithoutIndexesStillSampleQuickly() throws Exception {
-        // 가져온 CSV처럼 인덱스가 없는 3만 행 테이블 두 개. 짝 없는 행은 끝쪽에만 있다.
+        // 가져온 CSV처럼 인덱스가 없는 3만 행 테이블 두 개. 왼쪽 K1~K4와 오른쪽 K30001~K30005는 짝이 없다.
         sql("DROP TABLE IF EXISTS BIG_L");
         sql("DROP TABLE IF EXISTS BIG_R");
         sql("CREATE TABLE BIG_L(ID NUMBER, REF VARCHAR2(10))");
@@ -149,10 +149,16 @@ class SampleApiTest {
         sql("INSERT INTO BIG_R SELECT 'K' || X, 'n' FROM SYSTEM_RANGE(5, 30005)");
         manager.current().commit();
         long started = System.nanoTime();
-        call("/api/sample/join", "{\"left\":\"BIG_L\",\"right\":\"BIG_R\",\"leftColumn\":\"REF\",\"rightColumn\":\"REF\"}")
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.matched", org.hamcrest.Matchers.not(org.hamcrest.Matchers.empty())));
+        var response = call("/api/sample/join",
+                "{\"left\":\"BIG_L\",\"right\":\"BIG_R\",\"leftColumn\":\"REF\",\"rightColumn\":\"REF\"}")
+                .andReturn().getResponse();
         long ms = (System.nanoTime() - started) / 1_000_000;
+        String body = response.getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        org.assertj.core.api.Assertions.assertThat(response.getStatus()).as(body).isEqualTo(200);
+        java.util.List<Object> leftOnly = com.jayway.jsonpath.JsonPath.read(body, "$.leftOnly[*][0]");
+        org.assertj.core.api.Assertions.assertThat(leftOnly).as(body).isNotEmpty();
+        java.util.List<Object> matched = com.jayway.jsonpath.JsonPath.read(body, "$.matched");
+        org.assertj.core.api.Assertions.assertThat(matched).as(body).isNotEmpty();
         org.assertj.core.api.Assertions.assertThat(ms).as("join sample took %d ms", ms).isLessThan(1500);
     }
 }
