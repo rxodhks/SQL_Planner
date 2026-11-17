@@ -59,39 +59,95 @@ async function cellTexts(rowIndex) {
 }
 
 await page.goto(BASE_URL)
-await header.getByText('연결 안 됨').waitFor()
 await shot('01-initial')
 
-await check('연결 전 Ctrl+Enter → 연결 안내', async () => {
-  await setSql('SELECT 1 FROM dual')
-  await page.keyboard.press('Control+Enter')
-  const text = await resultPanel.getByRole('alert').innerText()
-  expect(text.includes('먼저 데이터베이스에 연결하세요'), text)
+// ── 1. 외부 DB 없이: 켜자마자 내장 H2 ─────────────────────────────
+await check('시작하자마자 내장 H2에 연결됨', async () => {
+  await header.getByText('내장 H2 · 오라클식').waitFor({ timeout: 15000 })
+  expect(await header.getByRole('button', { name: /실행/ }).isEnabled(), '실행 버튼 비활성')
 })
 
-async function openDialogAndFill(password) {
-  await header.getByRole('button', { name: '연결', exact: true }).click()
+await check('H2: 테이블 만들기, 넣기, 커밋', async () => {
+  await run('DROP TABLE IF EXISTS h2_orders')
+  await run('DROP TABLE IF EXISTS h2_customers')
+  let text = await run('CREATE TABLE h2_customers (customer_id VARCHAR2(10) PRIMARY KEY, name VARCHAR2(50))')
+  expect(text.includes('실행되었습니다'), text)
+  text = await run('CREATE TABLE h2_orders (order_id NUMBER PRIMARY KEY, customer_id VARCHAR2(10), amount NUMBER(10,2))')
+  expect(text.includes('실행되었습니다'), text)
+  text = await run("INSERT INTO h2_customers VALUES ('C01', '김하늘'), ('C02', '이도윤')")
+  expect(text.includes('2행이 변경되었습니다'), text)
+  text = await run("INSERT INTO h2_orders VALUES (1001, 'C01', 52000), (1002, 'C02', 18000.5), (1003, 'C09', 74000)")
+  expect(text.includes('3행이 변경되었습니다'), text)
+  await header.getByRole('button', { name: '커밋' }).click()
+  await page.getByRole('status').getByText('커밋했습니다').waitFor()
+})
+
+await check('H2: 오라클식 LEFT JOIN + NVL + DECODE + dual', async () => {
+  const text = await run(`SELECT o.order_id, NVL(c.name, '(없음)') AS name, DECODE(o.customer_id, 'C01', 'VIP', '일반') AS grade
+FROM h2_orders o LEFT JOIN h2_customers c ON o.customer_id = c.customer_id
+ORDER BY o.order_id`)
+  await shot('02-h2-left-join')
+  expect(text.includes('3행'), text)
+  const r3 = await cellTexts(2)
+  expect(r3.join('|') === '3|1003|(없음)|일반', `3행: ${r3.join('|')}`)
+  const d = await run('SELECT SYSDATE AS now FROM dual')
+  expect(d.includes('1행'), d)
+})
+
+await check('H2: 롤백', async () => {
+  await run("INSERT INTO h2_customers VALUES ('C03', '박서연')")
+  await header.getByRole('button', { name: '롤백' }).click()
+  await page.getByRole('status').getByText('롤백했습니다').waitFor()
+  await run('SELECT COUNT(*) AS cnt FROM h2_customers')
+  const r = await cellTexts(0)
+  expect(r[1] === '2', `롤백 후 ${r[1]}`)
+})
+
+async function switchEngine(radioName, fill) {
+  await header.getByRole('button', { name: '엔진 변경' }).click()
   const dialog = page.getByRole('dialog')
-  await dialog.getByLabel('서비스 이름').fill(SERVICE)
-  await dialog.getByLabel('사용자 이름').fill(USER)
-  await dialog.getByLabel('비밀번호').fill(password)
+  await dialog.getByRole('radio', { name: radioName }).check()
+  if (fill) await fill(dialog)
+  await dialog.getByRole('button', { name: '연결', exact: true }).click()
   return dialog
 }
 
-await check('틀린 비밀번호 → ORA-01017, 창 유지', async () => {
-  const dialog = await openDialogAndFill('wrong-password')
-  await dialog.getByRole('button', { name: '연결', exact: true }).click()
-  const text = await dialog.getByRole('alert').innerText()
-  await shot('02-bad-login')
-  expect(text.includes('ORA-01017'), text)
-  await dialog.getByRole('button', { name: '취소' }).click()
+// ── 2. 내장 DuckDB ────────────────────────────────────────────────
+await check('DuckDB로 바꿔 분석 쿼리', async () => {
+  await switchEngine(/내장 DuckDB/)
+  await header.getByText('내장 DuckDB · 분석용').waitFor({ timeout: 15000 })
+  await run('CREATE OR REPLACE TABLE sales AS SELECT i AS id, i % 3 AS grp, i * 1.5 AS amount FROM range(1, 1501) t(i)')
+  const text = await run('SELECT grp, count(*) AS cnt, sum(amount) AS total FROM sales GROUP BY grp ORDER BY grp')
+  await shot('03-duckdb')
+  expect(text.includes('3행'), text)
+  const r = await cellTexts(0)
+  expect(r[2] === '500', `grp 0 count ${r.join('|')}`)
+  const big = await run('SELECT * FROM sales')
+  expect(big.includes('처음 1,000행만 표시합니다'), big)
 })
 
-await check('올바른 계정으로 연결', async () => {
-  const dialog = await openDialogAndFill(PASSWORD)
-  await dialog.getByRole('button', { name: '연결', exact: true }).click()
+// ── 3. 실제 오라클 ────────────────────────────────────────────────
+await check('틀린 비밀번호 → ORA-01017, 창 유지, 이전 엔진 유지', async () => {
+  const dialog = await switchEngine(/^오라클/, async (d) => {
+    await d.getByLabel('서비스 이름').fill(SERVICE)
+    await d.getByLabel('사용자 이름').fill(USER)
+    await d.getByLabel('비밀번호').fill('wrong-password')
+  })
+  const text = await dialog.getByRole('alert').innerText()
+  await shot('04-bad-login')
+  expect(text.includes('ORA-01017'), text)
+  await dialog.getByRole('button', { name: '취소' }).click()
+  expect(await header.getByText('내장 DuckDB · 분석용').isVisible(), 'DuckDB 연결이 유지되지 않음')
+})
+
+await check('올바른 계정으로 오라클 연결', async () => {
+  await switchEngine(/^오라클/, async (d) => {
+    await d.getByLabel('서비스 이름').fill(SERVICE)
+    await d.getByLabel('사용자 이름').fill(USER)
+    await d.getByLabel('비밀번호').fill(PASSWORD)
+  })
   await header.getByText(`${USER}@localhost:1521/${SERVICE}`).waitFor({ timeout: 15000 })
-  expect(await header.getByRole('button', { name: '커밋' }).isEnabled(), '커밋 버튼 비활성')
+  expect(await header.getByText('오라클', { exact: true }).isVisible(), '엔진 이름')
 })
 
 await check('끝에 세미콜론이 있어도 실행', async () => {
@@ -133,7 +189,7 @@ await check('LEFT JOIN: 한글, 소수, 날짜, NULL 표시', async () => {
 FROM orders o
 LEFT JOIN customers c ON o.customer_id = c.customer_id
 ORDER BY o.order_id`)
-  await shot('03-left-join')
+  await shot('05-oracle-left-join')
   expect(text.includes('4행'), text)
   const r1 = await cellTexts(0)
   expect(r1.join('|') === '1|1001|C01|52000|2026-11-01T00:00:00|김하늘|서울', `1행: ${r1.join('|')}`)
@@ -154,7 +210,7 @@ await check('고객 테이블의 NULL city', async () => {
 await check('없는 테이블 → ORA-00942', async () => {
   await run('SELECT * FROM no_such_table')
   const text = await resultPanel.getByRole('alert').innerText()
-  await shot('04-error')
+  await shot('06-error')
   expect(text.includes('ORA-00942'), text)
 })
 
@@ -182,14 +238,27 @@ await check('선택한 부분만 Ctrl+Enter로 실행', async () => {
 
 await check('1,500행 → 1,000행만 표시', async () => {
   const text = await run('SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 1500')
-  await shot('05-truncated')
+  await shot('07-truncated')
   expect(text.includes('처음 1,000행만 표시합니다'), text)
   expect(text.includes('1,000행'), text)
 })
 
-await check('연결 해제', async () => {
+await check('연결 해제 후 Ctrl+Enter → 연결 안내', async () => {
   await header.getByRole('button', { name: '연결 해제' }).click()
   await header.getByText('연결 안 됨').waitFor()
+  await setSql('SELECT 1 FROM dual')
+  await page.keyboard.press('Control+Enter')
+  const text = await resultPanel.getByRole('alert').innerText()
+  expect(text.includes('먼저 데이터베이스에 연결하세요'), text)
+})
+
+await check('다시 내장 H2에 연결하면 커밋한 테이블이 남아 있음', async () => {
+  await header.getByRole('button', { name: '연결', exact: true }).click()
+  await page.getByRole('dialog').getByRole('button', { name: '연결', exact: true }).click()
+  await header.getByText('내장 H2 · 오라클식').waitFor({ timeout: 15000 })
+  await run('SELECT COUNT(*) AS cnt FROM h2_orders')
+  const r = await cellTexts(0)
+  expect(r[1] === '3', `h2_orders ${r[1]}`)
 })
 
 await check('브라우저 콘솔 오류 없음', async () => {
