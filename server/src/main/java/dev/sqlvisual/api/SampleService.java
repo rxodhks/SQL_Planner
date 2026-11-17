@@ -25,23 +25,36 @@ public class SampleService {
     /** 짝을 볼 후보는 각 테이블의 앞쪽 이만큼. 짝이 있는지는 상대 테이블 전체와 비교한다. */
     static final int CANDIDATES = 200;
 
-    /** keep: 조건(WHERE)이 있을 때 행마다 DB가 판정한 통과 여부. 조건이 없으면 null. */
-    public record TableSample(String table, List<String> columns, List<List<Object>> rows, List<Boolean> keep) {
+    /**
+     * keep: 조건(WHERE)이 있을 때 행마다 DB가 판정한 통과 여부. 조건이 없으면 null.
+     * rank: ORDER BY가 있을 때 행마다 DB가 정한 순위(0부터, 같은 값은 같은 순위). 없으면 null.
+     */
+    public record TableSample(String table, List<String> columns, List<List<Object>> rows, List<Boolean> keep,
+                              List<Integer> rank) {
+    }
+
+    /** ORDER BY 항목 하나. dir은 ASC/DESC, nulls는 FIRST/LAST, 비우면 DB 기본값. */
+    public record OrderItem(String expr, String dir, String nulls) {
     }
 
     public record Side(String table, List<String> columns) {
     }
 
-    public record Pair(List<Object> left, List<Object> right, Boolean keep) {
+    public record Pair(List<Object> left, List<Object> right, Boolean keep, Integer rank) {
     }
 
+    /** 순위(rank)는 짝 있는 행과 짝 없는 행을 한 줄로 세운 순서다. 합친 결과의 순서와 같다. */
     public record JoinSample(Side left, Side right, List<Pair> matched,
                              List<List<Object>> leftOnly, List<List<Object>> rightOnly,
-                             List<Boolean> leftOnlyKeep, List<Boolean> rightOnlyKeep) {
+                             List<Boolean> leftOnlyKeep, List<Boolean> rightOnlyKeep,
+                             List<Integer> leftOnlyRank, List<Integer> rightOnlyRank) {
     }
 
     /** 판정 열 이름. 사용자 컬럼과 겹치지 않게 붙인다. */
     private static final String KEEP = "\"SQLP_KEEP\"";
+    private static final String RANK = "\"SQLP_RANK\"";
+    /** 순서를 정하려고 모아 보는 행의 최대 수 */
+    static final int ORDER_UNIVERSE = 5000;
 
     private final EngineManager manager;
 
@@ -50,31 +63,52 @@ public class SampleService {
     }
 
     public TableSample table(String name) {
-        return table(name, null, null);
+        return table(name, null, null, null);
+    }
+
+    public TableSample table(String name, String where, String alias) {
+        return table(name, where, alias, null);
     }
 
     /**
-     * 테이블의 대표 행. 조건이 있으면 같은 행에 대해 조건 통과 여부를 DB가 판정한다.
-     * alias는 조건에서 테이블을 부르는 이름(별칭 또는 쓴 그대로의 테이블 이름).
+     * 테이블의 대표 행. 조건이 있으면 같은 행에 대해 조건 통과 여부를, ORDER BY가 있으면 그 행들 사이의 순위를
+     * DB가 판정한다. alias는 조건·정렬에서 테이블을 부르는 이름(별칭 또는 쓴 그대로의 테이블 이름).
      */
-    public TableSample table(String name, String where, String alias) {
+    public TableSample table(String name, String where, String alias, List<OrderItem> orderBy) {
         SqlEngine engine = manager.current();
         TableInfo t = findTable(engine.listTables(), name);
         String quoted = JdbcEngine.quote(t.name());
-        if (where == null || where.isBlank()) {
+        boolean judged = where != null && !where.isBlank();
+        boolean ordered = orderBy != null && !orderBy.isEmpty();
+        if (!judged && !ordered) {
             QueryResult r = run(engine, "SELECT * FROM " + quoted, ROWS);
-            return new TableSample(t.name(), r.columns(), r.rows(), null);
+            return new TableSample(t.name(), r.columns(), r.rows(), null, null);
         }
-        WhereGuard.check(where);
+        if (judged) {
+            WhereGuard.check(where);
+        }
+        String order = ordered ? orderClause(orderBy, null) : null;
         String a = alias == null || alias.isBlank() ? quoted : WhereGuard.alias(alias);
-        QueryResult r = run(engine, "SELECT " + a + ".*, " + keepColumn(where) + " FROM " + engine.firstRows(quoted, ROWS)
-                + " " + a, ROWS);
-        Split split = split(r);
-        return new TableSample(t.name(), split.columns, split.rows, split.keep);
+        StringBuilder select = new StringBuilder("SELECT " + a + ".*");
+        if (judged) {
+            select.append(", ").append(keepColumn(where));
+        }
+        if (ordered) {
+            select.append(", DENSE_RANK() OVER (ORDER BY ").append(order).append(") - 1 AS ").append(RANK);
+        }
+        QueryResult r = run(engine, select + " FROM " + engine.firstRows(quoted, ROWS) + " " + a, ROWS);
+        Part part = part(r, judged, ordered ? 1 : 0);
+        List<Integer> rank = ordered ? part.keys.stream().map(k -> ((Number) k.get(0)).intValue()).toList() : null;
+        return new TableSample(t.name(), part.columns, part.rows, judged ? part.keep : null, rank);
     }
 
     public JoinSample join(String leftName, String rightName, String leftColumn, String rightColumn) {
-        return join(leftName, rightName, leftColumn, rightColumn, null, null, null);
+        return join(leftName, rightName, leftColumn, rightColumn, null, null, null, null);
+    }
+
+    public JoinSample join(String leftName, String rightName, String leftColumn, String rightColumn,
+                           String where, String leftAlias, String rightAlias) {
+        return join(leftName, rightName, leftColumn, rightColumn, where, leftAlias, rightAlias, null);
     }
 
     /**
@@ -86,7 +120,7 @@ public class SampleService {
      * 조건이 있으면 사용자가 쓴 별칭으로 테이블을 부르고, 짝 없는 행은 상대 열이 NULL인 채로 판정한다.
      */
     public JoinSample join(String leftName, String rightName, String leftColumn, String rightColumn,
-                           String where, String leftAlias, String rightAlias) {
+                           String where, String leftAlias, String rightAlias, List<OrderItem> orderBy) {
         SqlEngine engine = manager.current();
         List<TableInfo> tables = engine.listTables();
         TableInfo left = findTable(tables, leftName);
@@ -99,7 +133,8 @@ public class SampleService {
         String rightHead = engine.firstRows(rt, CANDIDATES);
 
         boolean judged = where != null && !where.isBlank();
-        if (!judged) {
+        boolean ordered = orderBy != null && !orderBy.isEmpty();
+        if (!judged && !ordered) {
             QueryResult leftOnly = run(engine, "SELECT l.* FROM " + leftHead + " l WHERE NOT EXISTS (SELECT 1 FROM " + rt
                     + " r WHERE r." + rc + " = l." + lc + ")", UNMATCHED);
             QueryResult rightOnly = run(engine, "SELECT r.* FROM " + rightHead + " r WHERE NOT EXISTS (SELECT 1 FROM " + lt
@@ -110,33 +145,55 @@ public class SampleService {
             int at = leftOnly.columns().size();
             List<Pair> matched = new ArrayList<>();
             for (List<Object> row : pairs.rows()) {
-                matched.add(new Pair(row.subList(0, at), row.subList(at, row.size()), null));
+                matched.add(new Pair(row.subList(0, at), row.subList(at, row.size()), null, null));
             }
             return new JoinSample(new Side(left.name(), leftOnly.columns()), new Side(right.name(), rightOnly.columns()),
-                    matched, leftOnly.rows(), rightOnly.rows(), null, null);
+                    matched, leftOnly.rows(), rightOnly.rows(), null, null, null, null);
         }
 
-        WhereGuard.check(where);
+        if (judged) {
+            WhereGuard.check(where);
+        }
         String la = leftAlias == null || leftAlias.isBlank() ? lt : WhereGuard.alias(leftAlias);
         String ra = rightAlias == null || rightAlias.isBlank() ? rt : WhereGuard.alias(rightAlias);
-        String keep = keepColumn(where);
-        Split leftOnly = split(run(engine, "SELECT " + la + ".*, " + keep + " FROM " + leftHead + " " + la
-                + " LEFT JOIN " + rt + " " + ra + " ON " + la + "." + lc + " = " + ra + "." + rc
-                + " WHERE " + ra + "." + rc + " IS NULL", UNMATCHED));
-        Split rightOnly = split(run(engine, "SELECT " + ra + ".*, " + keep + " FROM " + rightHead + " " + ra
-                + " LEFT JOIN " + lt + " " + la + " ON " + la + "." + lc + " = " + ra + "." + rc
-                + " WHERE " + la + "." + lc + " IS NULL", UNMATCHED));
+        String on = " ON " + la + "." + lc + " = " + ra + "." + rc;
+        // 판정 열 뒤에 정렬 기준 값(SQLP_K1…)을 붙여, 같은 기준으로 세운 순서표에서 순위를 찾는다.
+        StringBuilder extra = new StringBuilder();
+        if (judged) {
+            extra.append(", ").append(keepColumn(where));
+        }
+        String keys = ordered ? keyColumns(orderBy) : "";
+        extra.append(keys.isEmpty() ? "" : ", " + keys);
+        int keyCount = ordered ? orderBy.size() : 0;
+        Part leftOnly = part(run(engine, "SELECT " + la + ".*" + extra + " FROM " + leftHead + " " + la
+                + " LEFT JOIN " + rt + " " + ra + on + " WHERE " + ra + "." + rc + " IS NULL", UNMATCHED), judged, keyCount);
+        Part rightOnly = part(run(engine, "SELECT " + ra + ".*" + extra + " FROM " + rightHead + " " + ra
+                + " LEFT JOIN " + lt + " " + la + on + " WHERE " + la + "." + lc + " IS NULL", UNMATCHED), judged, keyCount);
         int room = ROWS - leftOnly.rows.size();
-        Split pairs = split(run(engine, "SELECT " + la + ".*, " + ra + ".*, " + keep + " FROM " + leftHead + " " + la
-                + " INNER JOIN " + rt + " " + ra + " ON " + la + "." + lc + " = " + ra + "." + rc, room));
+        Part pairs = part(run(engine, "SELECT " + la + ".*, " + ra + ".*" + extra + " FROM " + leftHead + " " + la
+                + " INNER JOIN " + rt + " " + ra + on, room), judged, keyCount);
+
+        Ranker ranker = null;
+        if (ordered) {
+            // 대표 행은 모두 이 두 묶음 안에 있다: 왼쪽 후보 LEFT JOIN 오른쪽 전체, 오른쪽 후보 중 짝 없는 행.
+            String universe = "SELECT " + keys + " FROM " + leftHead + " " + la + " LEFT JOIN " + rt + " " + ra + on
+                    + " UNION ALL SELECT " + keys + " FROM " + rightHead + " " + ra + " LEFT JOIN " + lt + " " + la + on
+                    + " WHERE " + la + "." + lc + " IS NULL";
+            QueryResult sorted = run(engine, "SELECT " + keyNames(orderBy.size(), "u.") + " FROM (" + universe + ") u ORDER BY "
+                    + orderClause(orderBy, "u."), ORDER_UNIVERSE);
+            ranker = new Ranker(sorted.rows());
+        }
         int at = leftOnly.columns.size();
         List<Pair> matched = new ArrayList<>();
         for (int i = 0; i < pairs.rows.size(); i++) {
             List<Object> row = pairs.rows.get(i);
-            matched.add(new Pair(row.subList(0, at), row.subList(at, row.size()), pairs.keep.get(i)));
+            matched.add(new Pair(row.subList(0, at), row.subList(at, row.size()), judged ? pairs.keep.get(i) : null,
+                    ranker == null ? null : ranker.rank(pairs.keys.get(i))));
         }
         return new JoinSample(new Side(left.name(), leftOnly.columns), new Side(right.name(), rightOnly.columns),
-                matched, leftOnly.rows, rightOnly.rows, leftOnly.keep, rightOnly.keep);
+                matched, leftOnly.rows, rightOnly.rows,
+                judged ? leftOnly.keep : null, judged ? rightOnly.keep : null,
+                ranker == null ? null : ranker.ranks(leftOnly.keys), ranker == null ? null : ranker.ranks(rightOnly.keys));
     }
 
     private static String keepColumn(String where) {
@@ -144,22 +201,124 @@ public class SampleService {
         return "CASE WHEN (" + where + "\n) THEN 1 ELSE 0 END AS " + KEEP;
     }
 
-    private record Split(List<String> columns, List<List<Object>> rows, List<Boolean> keep) {
+    private record Part(List<String> columns, List<List<Object>> rows, List<Boolean> keep, List<List<Object>> keys) {
     }
 
-    /** 마지막 열(판정)을 떼어 낸다. */
-    private static Split split(QueryResult r) {
+    /** 끝의 판정 열(있으면)과 정렬 기준 열 keyCount개를 떼어 낸다. */
+    private static Part part(QueryResult r, boolean judged, int keyCount) {
         if (r.columns().isEmpty()) {
-            return new Split(List.of(), List.of(), List.of());
+            return new Part(List.of(), List.of(), List.of(), List.of());
         }
-        int last = r.columns().size() - 1;
+        int userCols = r.columns().size() - keyCount - (judged ? 1 : 0);
         List<List<Object>> rows = new ArrayList<>();
         List<Boolean> keep = new ArrayList<>();
+        List<List<Object>> keys = new ArrayList<>();
         for (List<Object> row : r.rows()) {
-            rows.add(row.subList(0, last));
-            keep.add(row.get(last) instanceof Number n && n.intValue() == 1);
+            rows.add(row.subList(0, userCols));
+            if (judged) {
+                keep.add(row.get(userCols) instanceof Number n && n.intValue() == 1);
+            }
+            keys.add(row.subList(row.size() - keyCount, row.size()));
         }
-        return new Split(r.columns().subList(0, last), rows, keep);
+        return new Part(r.columns().subList(0, userCols), rows, keep, keys);
+    }
+
+    /**
+     * ORDER BY 절. 각 기준은 WHERE와 같은 검사를 거치고, 방향·NULL 순서는 정해진 단어만 받는다.
+     * prefix가 있으면 기준 대신 SQLP_K1… 열을 쓴다(묶음 바깥에서 순서를 매길 때).
+     */
+    static String orderClause(List<OrderItem> items, String prefix) {
+        List<String> parts = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            OrderItem item = items.get(i);
+            String expr = prefix == null ? checkedExpr(item) + "\n" : prefix + keyName(i + 1);
+            StringBuilder p = new StringBuilder(expr);
+            String dir = item.dir() == null ? "" : item.dir().trim().toUpperCase(java.util.Locale.ROOT);
+            if (!dir.isEmpty()) {
+                if (!dir.equals("ASC") && !dir.equals("DESC")) {
+                    throw new SqlEngineException("정렬 방향은 ASC나 DESC여야 합니다");
+                }
+                p.append(' ').append(dir);
+            }
+            String nulls = item.nulls() == null ? "" : item.nulls().trim().toUpperCase(java.util.Locale.ROOT);
+            if (!nulls.isEmpty()) {
+                if (!nulls.equals("FIRST") && !nulls.equals("LAST")) {
+                    throw new SqlEngineException("NULLS 뒤에는 FIRST나 LAST여야 합니다");
+                }
+                p.append(" NULLS ").append(nulls);
+            }
+            parts.add(p.toString());
+        }
+        return String.join(", ", parts);
+    }
+
+    private static String checkedExpr(OrderItem item) {
+        if (item == null || item.expr() == null || item.expr().isBlank()) {
+            throw new SqlEngineException("정렬 기준이 비어 있습니다");
+        }
+        WhereGuard.check(item.expr());
+        return item.expr();
+    }
+
+    private static String keyName(int i) {
+        return "\"SQLP_K" + i + "\"";
+    }
+
+    private static String keyNames(int n, String prefix) {
+        List<String> names = new ArrayList<>();
+        for (int i = 1; i <= n; i++) {
+            names.add(prefix + keyName(i));
+        }
+        return String.join(", ", names);
+    }
+
+    /** 정렬 기준 값을 SQLP_K1… 열로 꺼낸다. 방향 등도 여기서 미리 검사한다. */
+    private static String keyColumns(List<OrderItem> items) {
+        orderClause(items, null);
+        List<String> cols = new ArrayList<>();
+        for (int i = 0; i < items.size(); i++) {
+            cols.add("(" + items.get(i).expr() + "\n) AS " + keyName(i + 1));
+        }
+        return String.join(", ", cols);
+    }
+
+    /** DB가 정렬한 기준 값 목록에서 순위를 찾는다. 같은 값은 같은 순위. 못 찾으면 null. */
+    private static final class Ranker {
+        private final java.util.Map<List<Object>, Integer> ranks = new java.util.HashMap<>();
+
+        Ranker(List<List<Object>> sorted) {
+            List<Object> prev = null;
+            int rank = -1;
+            for (List<Object> row : sorted) {
+                List<Object> key = normalize(row);
+                if (!key.equals(prev)) {
+                    rank++;
+                    prev = key;
+                }
+                ranks.putIfAbsent(key, rank);
+            }
+        }
+
+        Integer rank(List<Object> key) {
+            return ranks.get(normalize(key));
+        }
+
+        List<Integer> ranks(List<List<Object>> keys) {
+            List<Integer> out = new ArrayList<>();
+            for (List<Object> k : keys) {
+                out.add(rank(k));
+            }
+            return out;
+        }
+
+        /** UNION으로 묶이면 숫자 형식(Integer/Long/BigDecimal)이 바뀔 수 있어 값으로만 비교한다. */
+        private static List<Object> normalize(List<Object> row) {
+            List<Object> out = new ArrayList<>(row.size());
+            for (Object v : row) {
+                out.add(v instanceof Number n ? new java.math.BigDecimal(n.toString()).stripTrailingZeros() : v);
+            }
+            return out;
+        }
     }
 
     private static QueryResult run(SqlEngine engine, String sql, int maxRows) {
