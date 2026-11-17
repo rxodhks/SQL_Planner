@@ -27,11 +27,16 @@ public abstract class JdbcEngine implements SqlEngine {
 
     protected abstract String jdbcUrl(ConnectionInfo info);
 
+    /** 실제 연결을 연다. 내장 엔진은 계정 없이 열도록 바꾼다. */
+    protected Connection open(ConnectionInfo info) throws SQLException {
+        return DriverManager.getConnection(jdbcUrl(info), info.username(), info.password());
+    }
+
     @Override
     public synchronized void connect(ConnectionInfo info) {
         disconnect();
         try {
-            Connection c = DriverManager.getConnection(jdbcUrl(info), info.username(), info.password());
+            Connection c = open(info);
             c.setAutoCommit(false);
             connection = c;
         } catch (SQLException e) {
@@ -68,7 +73,11 @@ public abstract class JdbcEngine implements SqlEngine {
         }
         long started = System.nanoTime();
         try (Statement st = c.createStatement()) {
-            st.setMaxRows(maxRows + 1);
+            try {
+                st.setMaxRows(maxRows + 1);
+            } catch (SQLException unsupported) {
+                // 일부 드라이버(DuckDB)는 지원하지 않는다. 읽을 때 maxRows에서 멈추므로 괜찮다.
+            }
             boolean isQuery = st.execute(statementText);
             if (!isQuery) {
                 int count = Math.max(st.getUpdateCount(), 0);
@@ -178,7 +187,7 @@ public abstract class JdbcEngine implements SqlEngine {
             if (s.scale() <= 0 && s.precision() - s.scale() <= 15) {
                 return s.longValueExact();
             }
-            return d.toPlainString();
+            return s.toPlainString();
         }
         if (v instanceof Clob clob) {
             try {

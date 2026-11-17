@@ -1,7 +1,7 @@
 package dev.sqlvisual.api;
 
 import dev.sqlvisual.engine.QueryResult;
-import dev.sqlvisual.engine.SqlEngine;
+import dev.sqlvisual.engine.EngineManager;
 import dev.sqlvisual.engine.SqlEngineException;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -16,10 +16,10 @@ public class QueryController {
     public record QueryRequest(String sql) {
     }
 
-    private final SqlEngine engine;
+    private final EngineManager manager;
 
-    public QueryController(SqlEngine engine) {
-        this.engine = engine;
+    public QueryController(EngineManager manager) {
+        this.manager = manager;
     }
 
     @PostMapping("/api/query")
@@ -27,6 +27,6 @@ public class QueryController {
         if (request == null || request.sql() == null || request.sql().isBlank()) {
             throw new SqlEngineException("실행할 SQL이 없습니다");
         }
-        return engine.execute(request.sql(), MAX_ROWS);
+        return manager.current().execute(request.sql(), MAX_ROWS);
     }
 }
