@@ -12,4 +12,9 @@ public class OracleEngine extends JdbcEngine {
     protected String jdbcUrl(ConnectionInfo info) {
         return "jdbc:oracle:thin:@//%s:%d/%s".formatted(info.host(), info.port(), info.serviceName());
     }
+
+    @Override
+    protected String textType(int length) {
+        return "VARCHAR2(" + length + " CHAR)";
+    }
 }
