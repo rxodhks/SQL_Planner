@@ -244,10 +244,12 @@ type Props = {
   connected: boolean
   /** 연결 직후 테이블 목록을 아직 받지 못했으면 이름을 판단하지 않는다. */
   tablesLoading?: boolean
+  /** ON 조건을 기다릴 때 보여 줄 예(찾아 둔 관계로 만든 것) */
+  onExample?: string | null
 }
 
 /** 입력에 따라 바로 변하는 캔버스. 구조는 즉시, 값은 대표 행이 오면 채운다. */
-export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false }: Props) {
+export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null }: Props) {
   return (
     <MotionConfig reducedMotion="user">
       <div className="live-canvas">
@@ -256,14 +258,14 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
         ) : tablesLoading ? (
           <Hint>테이블 목록을 불러오는 중입니다</Hint>
         ) : (
-          body(shape, samples)
+          body(shape, samples, onExample)
         )}
       </div>
     </MotionConfig>
   )
 }
 
-function body(shape: QueryShape, samples: Samples) {
+function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   if (shape.state === 'empty') return <Hint>FROM 뒤에 테이블 이름을 쓰면 여기에 나타납니다</Hint>
   if (shape.state === 'other') {
     return <Hint>{shape.keyword} 문장은 실행 버튼을 눌러야 반영됩니다. 입력 중에는 SELECT만 미리 보여 줍니다</Hint>
@@ -292,8 +294,9 @@ function body(shape: QueryShape, samples: Samples) {
       status = { text: '짝을 찾는 중', tone: 'wait' }
     }
   } else if (join && rightSlot?.kind === 'table') {
-    status = { text: 'ON 조건 입력 대기', tone: 'wait' }
+    status = join.issue ? { text: join.issue, tone: 'error' } : { text: 'ON 조건 입력 대기', tone: 'wait' }
   }
+  const showOnHelp = !!join && rightSlot?.kind === 'table' && base.kind === 'table' && !on && !join.issue
 
   const linkRows = Math.max(left?.rows.length ?? 0, right?.rows.length ?? 0)
   return (
@@ -333,6 +336,11 @@ function body(shape: QueryShape, samples: Samples) {
       </div>
       <div className="live-status" aria-live="polite">
         {status && <p className={status.tone === 'error' ? 'live-error' : 'live-wait'}>{status.text}</p>}
+        {showOnHelp && (
+          <p className="live-help">
+            두 테이블에서 같은 값을 가진 컬럼끼리 =로 이어 주세요. 예: <code>{onExample ?? 'ON 기준.컬럼 = 조인.컬럼'}</code>
+          </p>
+        )}
         {shape.note && <p className="live-note">{shape.note}</p>}
       </div>
     </>

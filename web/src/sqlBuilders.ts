@@ -25,3 +25,21 @@ export function joinSql(r: Relation): string {
     `LEFT JOIN ${ident(r.to.table)} ${b} ON ${a}.${ident(r.from.column)} = ${b}.${ident(r.to.column)}`,
   ].join('\n')
 }
+
+type Named = { name: string; alias: string | null }
+
+/**
+ * 찾아 둔 관계로 ON 조건 예를 만든다. 기준 테이블 컬럼을 앞에 쓴다. 관계가 없으면 null.
+ */
+export function onExample(base: Named, join: Named, relations: Relation[]): string | null {
+  const call = (t: Named) => t.alias ?? ident(t.name)
+  for (const r of relations) {
+    if (r.from.table === base.name && r.to.table === join.name) {
+      return `ON ${call(base)}.${ident(r.from.column)} = ${call(join)}.${ident(r.to.column)}`
+    }
+    if (r.to.table === base.name && r.from.table === join.name) {
+      return `ON ${call(base)}.${ident(r.to.column)} = ${call(join)}.${ident(r.from.column)}`
+    }
+  }
+  return null
+}

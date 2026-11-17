@@ -21,6 +21,8 @@ export type JoinShape = {
   table: Slot
   /** left는 기준 테이블 컬럼, right는 조인 테이블 컬럼(둘 다 실제 이름). 완성 전에는 null. */
   on: { left: string; right: string } | null
+  /** 조건을 다 쓴 것 같은데 이름이 맞지 않을 때 그 이유. 아직 쓰는 중이면 null. */
+  issue: string | null
 }
 
 export type QueryShape =
@@ -233,38 +235,57 @@ function readTable(ts: Tok[], i: number, tables: TableInfo[]): { slot: Slot; nex
 
 type Side = 'base' | 'join'
 
-/** ON 조건의 컬럼 하나를 어느 테이블의 어떤 컬럼인지로 푼다. */
-function resolveColumn(
-  t: Tok | undefined,
-  sides: Record<Side, Extract<Slot, { kind: 'table' }>>,
-): { side: Side; column: string } | { ambiguous: string } | null {
+const startsWithName = (part: NamePart, actual: string) =>
+  part.quoted ? actual.startsWith(part.text) : actual.toUpperCase().startsWith(part.text.toUpperCase())
+
+type Resolved = { side: Side; column: string } | { ambiguous: string } | { problem: string }
+
+/**
+ * ON 조건의 컬럼 하나를 어느 테이블의 어떤 컬럼인지로 푼다.
+ * 아직 쓰는 중(어떤 이름의 앞부분)이면 null, 이름이 맞지 않으면 problem에 이유.
+ */
+function resolveColumn(t: Tok | undefined, sides: Record<Side, Extract<Slot, { kind: 'table' }>>): Resolved | null {
   if (!isName(t) || t.open) return null
   const col = t.parts[t.parts.length - 1]
   const qualifier = t.parts.length >= 2 ? t.parts[t.parts.length - 2] : null
   const sideNames: Side[] = ['base', 'join']
+  const callName = (s: Side) => sides[s].alias ?? sides[s].table.name
   if (qualifier) {
-    const side = sideNames.find((s) => {
-      const slot = sides[s]
-      return slot.alias ? sameName(qualifier, slot.alias) : sameName(qualifier, slot.table.name)
-    })
-    if (!side) return null
+    const side = sideNames.find((s) => sameName(qualifier, callName(s)))
+    if (!side) {
+      const aliased = sideNames.find((s) => sides[s].alias && sameName(qualifier, sides[s].table.name))
+      if (aliased) {
+        const alias = sides[aliased].alias!
+        const found = findByName(sides[aliased].table.columns, col)
+        return { problem: `${qualifier.text}에는 별칭 ${alias}를 붙였으므로 ${alias}.${found?.name ?? col.text}로 써야 합니다` }
+      }
+      if (sideNames.some((s) => startsWithName(qualifier, callName(s)))) return null
+      return { problem: `${qualifier.text}라는 테이블이나 별칭이 없습니다 (${sideNames.map(callName).join(', ')} 중에서 쓰세요)` }
+    }
     const found = findByName(sides[side].table.columns, col)
-    return found ? { side, column: found.name } : null
+    if (found) return { side, column: found.name }
+    if (sides[side].table.columns.some((c) => startsWithName(col, c.name))) return null
+    return { problem: `${sides[side].table.name}에 ${col.text} 컬럼이 없습니다` }
   }
   const hits = sideNames
     .map((s) => ({ side: s, found: findByName(sides[s].table.columns, col) }))
     .filter((h) => h.found)
   if (hits.length === 2) return { ambiguous: hits[0].found!.name }
-  return hits.length === 1 ? { side: hits[0].side, column: hits[0].found!.name } : null
+  if (hits.length === 1) return { side: hits[0].side, column: hits[0].found!.name }
+  const typing = sideNames.some(
+    (s) => startsWithName(col, callName(s)) || sides[s].table.columns.some((c) => startsWithName(col, c.name)),
+  )
+  return typing ? null : { problem: `${col.text} 컬럼이 두 테이블 어디에도 없습니다` }
 }
 
 function readOn(
   cond: Tok[],
   base: Slot,
   join: Slot,
-): { on: JoinShape['on']; note: string | null } {
-  if (base.kind !== 'table' || join.kind !== 'table') return { on: null, note: null }
-  const complex = { on: null, note: later('여러 조건이나 = 아닌 조건') }
+): { on: JoinShape['on']; note: string | null; issue: string | null } {
+  const none = { on: null, note: null, issue: null }
+  if (base.kind !== 'table' || join.kind !== 'table') return none
+  const complex = { on: null, note: later('여러 조건이나 = 아닌 조건'), issue: null }
   if (cond.some((t) => word(t) === 'AND' || word(t) === 'OR' || word(t) === 'NOT')) return complex
   const opTok = cond[1]
   if (opTok && !(opTok.type === 'op' && opTok.text === '=')) return complex
@@ -274,12 +295,17 @@ function readOn(
   const b = resolveColumn(cond[2], sides)
   for (const r of [a, b]) {
     if (r && 'ambiguous' in r) {
-      return { on: null, note: `${r.ambiguous} 컬럼이 두 테이블에 모두 있어 앞에 테이블 이름이나 별칭을 붙여야 합니다` }
+      return { on: null, note: `${r.ambiguous} 컬럼이 두 테이블에 모두 있어 앞에 테이블 이름이나 별칭을 붙여야 합니다`, issue: null }
     }
   }
-  if (!a || !b || 'ambiguous' in a || 'ambiguous' in b) return { on: null, note: null }
-  if (a.side === b.side) return { on: null, note: later('같은 테이블끼리 비교하는 조건') }
-  return a.side === 'base' ? { on: { left: a.column, right: b.column }, note: null } : { on: { left: b.column, right: a.column }, note: null }
+  for (const r of [a, b]) {
+    if (r && 'problem' in r) return { on: null, note: null, issue: r.problem }
+  }
+  if (!a || !b || !('side' in a) || !('side' in b)) return none
+  if (a.side === b.side) return { on: null, note: later('같은 테이블끼리 비교하는 조건'), issue: null }
+  return a.side === 'base'
+    ? { on: { left: a.column, right: b.column }, note: null, issue: null }
+    : { on: { left: b.column, right: a.column }, note: null, issue: null }
 }
 
 /** 지금까지 쓴 SQL에서 커서가 있는 문장의 FROM/JOIN 구조를 읽는다. 쓰다 만 상태도 읽는다. */
@@ -325,6 +351,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
       noteOnce(tableRead.note)
       i = tableRead.next
       let on: JoinShape['on'] = null
+      let issue: string | null = null
       if (word(ts[i]) === 'USING') {
         noteOnce(later('USING'))
         i++
@@ -333,10 +360,11 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
         while (end < ts.length && !isJoinWord(ts[end]) && !(word(ts[end]) && ROW_CLAUSES[word(ts[end])!]) && word(ts[end]) !== 'ORDER') end++
         const read = readOn(ts.slice(i + 1, end), base, tableRead.slot)
         on = read.on
+        issue = read.issue
         noteOnce(read.note)
         i = end
       }
-      join = { kind: start.kind, table: tableRead.slot, on }
+      join = { kind: start.kind, table: tableRead.slot, on, issue }
     }
   }
 

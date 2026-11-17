@@ -20,7 +20,7 @@ const only = (table: TableInfo): QueryShape => ({
 const joined: QueryShape = {
   state: 'select',
   base: { kind: 'table', table: ORDERS, alias: 'o' },
-  join: { kind: 'LEFT', table: { kind: 'table', table: CUSTOMERS, alias: 'c' }, on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' } },
+  join: { kind: 'LEFT', table: { kind: 'table', table: CUSTOMERS, alias: 'c' }, on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null },
   note: null,
 }
 const sample = (table: string) => ({ table, columns: ['A'], rows: [[1]] })

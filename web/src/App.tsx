@@ -21,6 +21,7 @@ import ConnectionDialog from './components/ConnectionDialog'
 import ResultGrid, { type ResultState } from './components/ResultGrid'
 import SqlEditor, { type SqlEditorHandle, sqlToRun } from './components/SqlEditor'
 import ChangeCanvas from './live/ChangeCanvas'
+import { onExample } from './sqlBuilders'
 import { readShape } from './live/queryShape'
 import { useSamples } from './live/useSamples'
 
@@ -74,6 +75,11 @@ export default function App() {
   // 입력하는 대로 캔버스가 바뀐다. 구조는 즉시 읽고, 값은 대표 행 API로 채운다.
   const shape = useMemo(() => readShape(sqlText, selection.to, tables ?? []), [sqlText, selection.to, tables])
   const samples = useSamples(shape, session.connected && tables !== null, dataVersion)
+  const joinOnExample = useMemo(() => {
+    if (shape.state !== 'select' || shape.base.kind !== 'table' || shape.join?.table.kind !== 'table') return null
+    const named = (slot: { table: { name: string }; alias: string | null }) => ({ name: slot.table.name, alias: slot.alias })
+    return onExample(named(shape.base), named(shape.join.table), relations)
+  }, [shape, relations])
 
   useEffect(() => {
     if (session.connected) {
@@ -241,7 +247,9 @@ export default function App() {
           </section>
           <section className="canvas-panel" aria-label="변화">
             <h2 className="panel-title">변화</h2>
-            <ChangeCanvas shape={shape} samples={samples} connected={session.connected} tablesLoading={tables === null && !tablesError} />
+            <ChangeCanvas shape={shape} samples={samples} connected={session.connected} tablesLoading={tables === null && !tablesError}
+              onExample={joinOnExample}
+            />
           </section>
           <section className="result-panel" aria-label="결과">
             <div className="panel-tabs">

@@ -40,7 +40,7 @@ const select = (base: Slot, join: JoinShape | null = null, note: string | null =
   note,
 })
 const joined = (kind: JoinKind): QueryShape =>
-  select(table(ORDERS, 'o'), { kind, table: table(CUSTOMERS, 'c'), on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' } })
+  select(table(ORDERS, 'o'), { kind, table: table(CUSTOMERS, 'c'), on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null })
 
 const none: Samples = { base: idle, right: idle, join: idle }
 const all: Samples = { base: ready(ordersSample), right: ready(customersSample), join: ready(joinSample) }
@@ -110,13 +110,39 @@ describe('ChangeCanvas 입력 순서대로', () => {
   })
 
   it('LEFT JOIN만 쓰면 조인할 테이블 자리가 열린다', () => {
-    show(select(table(ORDERS, 'o'), { kind: 'LEFT', table: { kind: 'waiting' }, on: null }), { ...none, base: ready(ordersSample) })
+    show(select(table(ORDERS, 'o'), { kind: 'LEFT', table: { kind: 'waiting' }, on: null, issue: null }), { ...none, base: ready(ordersSample) })
     expect(screen.getByText('조인할 테이블 입력 대기')).toBeInTheDocument()
     expect(screen.getByRole('table', { name: 'ORDERS 대표 행' })).toBeInTheDocument()
   })
 
+  it('ON 조건을 기다릴 때 무엇을 쓰면 되는지와 예를 보여 준다', () => {
+    render(
+      <ChangeCanvas
+        shape={select(table(ORDERS, 'o'), { kind: 'LEFT', table: table(CUSTOMERS, 'c'), on: null, issue: null })}
+        samples={{ ...none, base: ready(ordersSample), right: ready(customersSample) }}
+        connected
+        onExample="ON o.CUSTOMER_ID = c.CUSTOMER_ID"
+      />,
+    )
+    expect(screen.getByText(/두 테이블에서 같은 값을 가진 컬럼끼리 =로 이어 주세요/)).toBeInTheDocument()
+    expect(screen.getByText('ON o.CUSTOMER_ID = c.CUSTOMER_ID')).toBeInTheDocument()
+  })
+
+  it('조건 이름이 맞지 않으면 이유를 보여 준다', () => {
+    show(
+      select(table(ORDERS, 'o'), {
+        kind: 'LEFT',
+        table: table(CUSTOMERS, 'c'),
+        on: null,
+        issue: 'orders에는 별칭 o를 붙였으므로 o.CUSTOMER_ID로 써야 합니다',
+      }),
+      { ...none, base: ready(ordersSample), right: ready(customersSample) },
+    )
+    expect(screen.getByText('orders에는 별칭 o를 붙였으므로 o.CUSTOMER_ID로 써야 합니다')).toBeInTheDocument()
+  })
+
   it('조인 테이블이 들어오면 ON 조건을 기다린다', () => {
-    show(select(table(ORDERS, 'o'), { kind: 'LEFT', table: table(CUSTOMERS, 'c'), on: null }), {
+    show(select(table(ORDERS, 'o'), { kind: 'LEFT', table: table(CUSTOMERS, 'c'), on: null, issue: null }), {
       ...none,
       base: ready(ordersSample),
       right: ready(customersSample),

@@ -43,7 +43,7 @@ describe('readShape: 입력 상태표', () => {
   it('LEFT JOIN만 쓰면 조인할 테이블 자리가 열린다', () => {
     const s = base('SELECT * FROM orders o LEFT JOIN')
     expect(s.base).toEqual({ kind: 'table', table: ORDERS, alias: 'o' })
-    expect(s.join).toEqual({ kind: 'LEFT', table: { kind: 'waiting' }, on: null })
+    expect(s.join).toEqual({ kind: 'LEFT', table: { kind: 'waiting' }, on: null, issue: null })
   })
 
   it('LEFT만 쓴 상태는 아직 조인이 아니다', () => {
@@ -52,7 +52,7 @@ describe('readShape: 입력 상태표', () => {
 
   it('LEFT JOIN customers → 조인 테이블이 들어오고 ON을 기다린다', () => {
     const s = base('SELECT * FROM orders o LEFT JOIN customers c')
-    expect(s.join).toEqual({ kind: 'LEFT', table: { kind: 'table', table: CUSTOMERS, alias: 'c' }, on: null })
+    expect(s.join).toEqual({ kind: 'LEFT', table: { kind: 'table', table: CUSTOMERS, alias: 'c' }, on: null, issue: null })
   })
 
   it('ON 조건이 완성되면 양쪽 컬럼을 실제 이름으로 준다', () => {
@@ -210,5 +210,33 @@ describe('readShape: 아직 시각화하지 않는 부분', () => {
     const s = base('WITH x AS (SELECT 1 FROM dual) SELECT * FROM x')
     expect(s.base).toEqual({ kind: 'none' })
     expect(s.note).toBe('WITH 부분은 아직 시각화하지 않습니다')
+  })
+})
+
+describe('readShape: ON 조건이 맞지 않을 때 이유', () => {
+  const issue = (on: string) => base(`SELECT * FROM orders o LEFT JOIN customers c ON ${on}`).join?.issue
+
+  it('쓰는 중(어떤 이름의 앞부분)에는 이유를 말하지 않는다', () => {
+    expect(issue('o.customer_id = c.cust')).toBeNull()
+    expect(issue('o.customer_id = cu')).toBeNull()
+    expect(issue('o.customer_id = c.')).toBeNull()
+  })
+
+  it('별칭을 붙인 테이블을 이름으로 부르면', () => {
+    expect(issue('orders.customer_id = customers.customer_id')).toBe(
+      'orders에는 별칭 o를 붙였으므로 o.CUSTOMER_ID로 써야 합니다',
+    )
+  })
+
+  it('없는 컬럼', () => {
+    expect(issue('o.customer_id = c.custid')).toBe('CUSTOMERS에 custid 컬럼이 없습니다')
+  })
+
+  it('없는 별칭', () => {
+    expect(issue('x.customer_id = c.customer_id')).toBe('x라는 테이블이나 별칭이 없습니다 (o, c 중에서 쓰세요)')
+  })
+
+  it('맞으면 이유가 없다', () => {
+    expect(issue('o.customer_id = c.customer_id')).toBeNull()
   })
 })

@@ -225,3 +225,29 @@ describe('App live canvas', () => {
     expect(api.sampleTable).toHaveBeenCalledWith('ORDERS')
   })
 })
+
+describe('App ON example', () => {
+  it('suggests the ON condition from a found relation while it waits', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([
+      { name: 'ORDERS', columns: [{ name: 'CUSTOMER_ID', type: 'VARCHAR' }] },
+      { name: 'CUSTOMERS', columns: [{ name: 'CUSTOMER_ID', type: 'VARCHAR' }] },
+    ])
+    vi.mocked(api.listRelations).mockResolvedValue([
+      {
+        id: 'ORDERS.CUSTOMER_ID->CUSTOMERS.CUSTOMER_ID',
+        from: { table: 'ORDERS', column: 'CUSTOMER_ID' },
+        to: { table: 'CUSTOMERS', column: 'CUSTOMER_ID' },
+        kind: 'INFERRED',
+        matchRate: 0.9,
+      },
+    ])
+    vi.mocked(api.sampleTable).mockResolvedValue({ table: 'ORDERS', columns: ['CUSTOMER_ID'], rows: [] })
+    render(<App />)
+    await waitFor(() => expect(api.listRelations).toHaveBeenCalled())
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'SELECT * FROM orders o LEFT JOIN customers c' }, userEvent: 'input.type' })
+    const canvas = screen.getByRole('region', { name: '변화' })
+    expect(await within(canvas).findByText('ON o.CUSTOMER_ID = c.CUSTOMER_ID')).toBeInTheDocument()
+  })
+})
