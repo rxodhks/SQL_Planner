@@ -63,6 +63,16 @@ class RelationInferenceTest {
     }
 
     @Test
+    void smallCountsAreNotMistakenForKeys() {
+        h2("CREATE TABLE PRODUCTS(PRODUCT_ID NUMBER, TITLE VARCHAR2(10))",
+                "INSERT INTO PRODUCTS VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d')",
+                "CREATE TABLE LINES(LINE_NO NUMBER, PRODUCT_ID NUMBER, QTY NUMBER)",
+                "INSERT INTO LINES VALUES (10,1,1),(11,2,2),(12,3,3),(13,4,1)");
+        List<Relation> rs = RelationInference.infer(engine, engine.listTables(), Set.of());
+        assertThat(ids(rs)).isEqualTo("LINES.PRODUCT_ID->PRODUCTS.PRODUCT_ID");
+    }
+
+    @Test
     void belowNinetyPercentIsNotARelation() {
         h2("CREATE TABLE P(K NUMBER)", "INSERT INTO P VALUES (1),(2),(3)",
                 "CREATE TABLE C(K NUMBER)", "INSERT INTO C VALUES (1),(2),(7),(8)");
