@@ -1,0 +1,245 @@
+.live-canvas {
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.live-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.live-stage {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  gap: 0 16px;
+  min-width: max-content;
+}
+
+/* 테이블: 이름은 선 밖 글자, 바깥 테두리와 행·열은 얇은 1px 선. 행 높이는 연결선 계산과 같은 26px. */
+.live-table {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  transform-origin: left top;
+}
+
+.live-table-name {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.live-table-name .alias {
+  margin-left: 6px;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.combined-title {
+  color: var(--accent-soft);
+}
+
+.live-table table {
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.live-table th,
+.live-table td {
+  box-sizing: border-box;
+  height: 26px;
+  max-width: 160px;
+  padding: 0 8px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+
+.live-table th:last-child,
+.live-table td:last-child {
+  border-right: 0;
+}
+
+.live-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.live-table th {
+  color: var(--text-muted);
+  font-weight: 500;
+  font-size: 10px;
+}
+
+.live-table tr {
+  transform-origin: center top;
+}
+
+/* 짝 있는 행의 조인 컬럼은 파란색, 짝 없는 행은 주황, 결과에서 빠지는 행은 흐리게, NULL 행은 주황 글자 NULL */
+.live-table tr.tone-match td.key {
+  color: var(--accent);
+}
+
+.live-table tr.tone-lonely td {
+  color: var(--null);
+}
+
+.live-table tr.tone-dim td {
+  color: #7e8492;
+  text-decoration: line-through;
+  text-decoration-color: rgb(126 132 146 / 0.6);
+}
+
+.live-table tr.tone-null td,
+.live-table td.null {
+  color: var(--null);
+}
+
+.live-table tr.tone-null td {
+  background: rgb(242 166 90 / 0.06);
+}
+
+.live-table tr.skeleton span {
+  display: block;
+  height: 8px;
+  width: 36px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #23262e, #2d313b, #23262e);
+  background-size: 200% 100%;
+  animation: live-shimmer 1.1s ease-in-out infinite;
+}
+
+@keyframes live-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+.live-slot {
+  flex-shrink: 0;
+  margin-top: 26px;
+  width: 150px;
+  min-height: 104px;
+  box-sizing: border-box;
+  border: 1px dashed #4a4f5b;
+  border-radius: 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 12px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.live-slot code {
+  font-family: var(--font-mono);
+  color: var(--text-soft);
+  word-break: break-all;
+}
+
+.live-gap {
+  width: 40px;
+  flex-shrink: 0;
+}
+
+.live-links {
+  flex-shrink: 0;
+  margin: 0 -8px;
+  overflow: visible;
+}
+
+.live-links path {
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+.link-match {
+  stroke: var(--accent);
+}
+
+.link-null {
+  stroke: var(--null);
+  stroke-dasharray: 3 5;
+}
+
+.live-status p {
+  margin: 0 0 4px;
+  font-size: 12px;
+}
+
+.live-wait {
+  color: var(--text-muted);
+}
+
+.live-wait::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
+  animation: live-pulse 1s ease-in-out infinite;
+}
+
+@keyframes live-pulse {
+  50% {
+    transform: scale(0.5);
+    opacity: 0.4;
+  }
+}
+
+.live-error {
+  color: var(--null);
+  font-size: 12px;
+  margin: 6px 0 0;
+}
+
+.live-help {
+  color: var(--text-soft);
+}
+
+.live-help code {
+  font-family: var(--font-mono);
+  color: var(--accent-soft);
+  background: var(--surface-editor);
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+
+.live-note {
+  color: var(--text-muted);
+}
+
+.live-note::before {
+  content: 'ⓘ ';
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-table tr.skeleton span,
+  .live-wait::after {
+    animation: none;
+  }
+}

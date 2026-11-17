@@ -61,6 +61,13 @@ class DuckDbEngineTest {
     }
 
     @Test
+    void firstRowsSubqueryWorksInDuckDb() {
+        engine.execute("INSERT INTO t SELECT i, 'n', 1, NULL FROM range(50) r(i)", 10);
+        QueryResult r = engine.execute("SELECT count(*) FROM " + engine.firstRows("t", 7) + " x", 10);
+        assertThat(r.rows()).containsExactly(List.of(7L));
+    }
+
+    @Test
     void kindIsDuckDb() {
         assertThat(engine.kind()).isEqualTo(EngineKind.DUCKDB);
     }

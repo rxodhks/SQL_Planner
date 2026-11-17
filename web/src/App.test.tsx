@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from './api'
@@ -205,5 +205,49 @@ describe('App JOIN from a relation', () => {
     vi.mocked(api.runQuery).mockResolvedValue({ columns: [], rows: [], truncated: false, updateCount: 0, elapsedMs: 1 })
     await userEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: /실행/ }))
     expect(api.runQuery).toHaveBeenCalledWith(join)
+  })
+})
+
+describe('App live canvas', () => {
+  it('shows the table named after FROM in the change canvas as you type', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([{ name: 'ORDERS', columns: [{ name: 'ORDER_ID', type: 'NUMBER' }] }])
+    vi.mocked(api.listRelations).mockResolvedValue([])
+    vi.mocked(api.sampleTable).mockResolvedValue({ table: 'ORDERS', columns: ['ORDER_ID'], rows: [[1001], [1002]] })
+    render(<App />)
+    const canvas = screen.getByRole('region', { name: '변화' })
+    // 목록을 받은 뒤에 입력한다.
+    await waitFor(() => expect(api.listTables).toHaveBeenCalled())
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'SELECT * FROM orders' }, userEvent: 'input.type' })
+    const table = await within(canvas).findByRole('table', { name: 'ORDERS 대표 행' })
+    await waitFor(() => expect(within(table).getAllByRole('row')).toHaveLength(3))
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS')
+  })
+})
+
+describe('App ON example', () => {
+  it('suggests the ON condition from a found relation while it waits', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([
+      { name: 'ORDERS', columns: [{ name: 'CUSTOMER_ID', type: 'VARCHAR' }] },
+      { name: 'CUSTOMERS', columns: [{ name: 'CUSTOMER_ID', type: 'VARCHAR' }] },
+    ])
+    vi.mocked(api.listRelations).mockResolvedValue([
+      {
+        id: 'ORDERS.CUSTOMER_ID->CUSTOMERS.CUSTOMER_ID',
+        from: { table: 'ORDERS', column: 'CUSTOMER_ID' },
+        to: { table: 'CUSTOMERS', column: 'CUSTOMER_ID' },
+        kind: 'INFERRED',
+        matchRate: 0.9,
+      },
+    ])
+    vi.mocked(api.sampleTable).mockResolvedValue({ table: 'ORDERS', columns: ['CUSTOMER_ID'], rows: [] })
+    render(<App />)
+    await waitFor(() => expect(api.listRelations).toHaveBeenCalled())
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'SELECT * FROM orders o LEFT JOIN customers c' }, userEvent: 'input.type' })
+    const canvas = screen.getByRole('region', { name: '변화' })
+    expect(await within(canvas).findByText('ON o.CUSTOMER_ID = c.CUSTOMER_ID')).toBeInTheDocument()
   })
 })

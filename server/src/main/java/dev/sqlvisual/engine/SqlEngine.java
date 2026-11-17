@@ -38,4 +38,12 @@ public interface SqlEngine {
      * 실패하면 롤백하고 만든 테이블을 지운 뒤 SqlEngineException.
      */
     long importRows(String table, List<CsvColumn> columns, Iterator<List<String>> rows);
+
+    /**
+     * 테이블의 앞쪽 n행만 담은 서브쿼리(괄호 포함). 대표 행을 고를 때 비교 범위를 줄인다.
+     * H2(오라클 모드)와 오라클은 ROWNUM을 쓴다.
+     */
+    default String firstRows(String quotedTable, int n) {
+        return "(SELECT * FROM " + quotedTable + " WHERE ROWNUM <= " + n + ")";
+    }
 }

@@ -20,13 +20,18 @@ async function check(name, fn) {
   } catch (e) {
     failed++
     const lines = String(e?.message ?? e).split('\n').map((l) => l.trim()).filter(Boolean)
-    const detail = lines.filter((l) => /intercepts|element is|not stable|waiting for|resolved to|retrying/.test(l)).slice(0, 6)
+    // 직접 쓴 검사(expect)의 메시지는 전부, Playwright 오류는 원인이 되는 줄만 보여 준다.
+    const detail = e instanceof CheckError
+      ? lines.slice(1, 16)
+      : lines.filter((l) => /intercepts|element is|not stable|waiting for|resolved to|retrying/.test(l)).slice(0, 6)
     results.push(`FAIL  ${name}\n      ${lines[0]}${detail.length ? '\n      ' + detail.join('\n      ') : ''}`)
   }
 }
 
+class CheckError extends Error {}
+
 function expect(cond, message) {
-  if (!cond) throw new Error(message)
+  if (!cond) throw new CheckError(message)
 }
 
 const browser = await chromium.launch()
@@ -39,6 +44,20 @@ const header = page.getByRole('banner')
 const resultPanel = page.getByRole('region', { name: '결과' })
 const editor = page.locator('.cm-content')
 const shot = (name) => page.screenshot({ path: `${SHOT_DIR}/${name}.png` })
+
+// 실패 원인을 볼 수 있도록 대표 행 API의 최근 응답을 기억한다.
+const sampleLog = []
+page.on('response', async (r) => {
+  if (!r.url().includes('/api/sample/')) return
+  let body = ''
+  try {
+    body = await r.text()
+  } catch {
+    body = '(본문 없음)'
+  }
+  sampleLog.push(`${r.status()} ${r.url().split('/api/')[1]} ${r.request().postData() ?? ''} → ${body.slice(0, 400)}`)
+  if (sampleLog.length > 8) sampleLog.shift()
+})
 
 async function setSql(sql) {
   // 자동 완성 목록이 열려 있으면 편집기 위를 덮으므로 먼저 닫는다.
@@ -205,6 +224,50 @@ await check('H2: 관계로 JOIN 쓰기 → 실행하면 짝 없는 행이 NULL',
   const text = (await resultPanel.innerText()).trim()
   expect(text.includes('10행'), text)
   expect((await resultPanel.locator('td.null').count()) >= 2, 'C99 주문의 고객 칸이 NULL이 아님')
+})
+
+await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT JOIN → 테이블 → ON → INNER)', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  const typeMore = async (text) => {
+    await page.keyboard.type(text, { delay: 10 })
+    if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
+  }
+  await setSql('SELECT * FROM R_ORDERS o')
+  const orders = canvas.getByRole('table', { name: 'R_ORDERS 대표 행' })
+  await orders.waitFor({ timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('[aria-label="R_ORDERS 대표 행"] tbody tr:not(.skeleton)').length === 5, null, { timeout: 10000 })
+
+  await typeMore(' LEFT JOIN')
+  await canvas.getByText('조인할 테이블 입력 대기').waitFor({ timeout: 5000 })
+
+  await typeMore(' R_CUSTOMERS c')
+  await canvas.getByRole('table', { name: 'R_CUSTOMERS 대표 행' }).waitFor({ timeout: 10000 })
+  await canvas.getByText('ON 조건 입력 대기').waitFor({ timeout: 5000 })
+
+  await typeMore(' ON o.CUSTOMER_ID = c.CUSTOMER_ID')
+  const combined = canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' })
+  await combined.waitFor({ timeout: 10000 })
+  const combinedText = await combined.innerText()
+  expect(combinedText.includes('C99') && combinedText.includes('NULL'), [combinedText, ...sampleLog].join('\n'))
+  expect((await canvas.locator('[data-link="null"]').count()) === 1, 'NULL 행으로 가는 점선이 1개가 아님')
+  expect((await canvas.locator('[data-link="match"]').count()) >= 1, '짝 연결선이 없음')
+  const customers = await canvas.getByRole('table', { name: 'R_CUSTOMERS 대표 행' }).innerText()
+  expect(customers.trim().split('\n').pop().includes('NULL'), customers)
+  await shot('02e-live-left-join')
+
+  await setSql('SELECT * FROM R_ORDERS o INNER JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID')
+  await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).waitFor({ timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('[data-link="null"]').length === 0, null, { timeout: 5000 })
+  // 짝 없는 행은 미끄러지며 사라지는 애니메이션이 끝난 뒤 표에서 빠진다.
+  const innerGone = await page
+    .waitForFunction(
+      () => !document.querySelector('[aria-label="합쳐진 테이블 INNER JOIN 결과"]')?.textContent?.includes('C99'),
+      null,
+      { timeout: 3000 },
+    )
+    .then(() => true, () => false)
+  const inner = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).innerText()
+  expect(innerGone && !inner.includes('C99'), inner)
 })
 
 async function switchEngine(radioName, fill) {
