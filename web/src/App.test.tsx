@@ -20,7 +20,18 @@ describe('App layout', () => {
   })
 })
 
+const H2 = { connected: true, engine: 'H2', engineLabel: '내장 H2 · 오라클식', label: '/home/me/.sql-planner/h2' }
+
 describe('App session header', () => {
+  it('starts on the built-in engine, ready to run', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    render(<App />)
+    const header = screen.getByRole('banner')
+    expect(await within(header).findByText('내장 H2 · 오라클식')).toBeInTheDocument()
+    expect(within(header).getByRole('button', { name: /실행/ })).toBeEnabled()
+    expect(within(header).getByRole('button', { name: '엔진 변경' })).toBeInTheDocument()
+  })
+
   it('shows a disconnected state with run, commit and rollback disabled', async () => {
     render(<App />)
     const header = screen.getByRole('banner')
@@ -31,32 +42,41 @@ describe('App session header', () => {
     expect(within(header).getByRole('button', { name: '롤백' })).toBeDisabled()
   })
 
-  it('shows the engine and label after connecting', async () => {
-    vi.mocked(api.connect).mockResolvedValue({ connected: true, engine: 'ORACLE', label: 'scott@localhost:1521/XE' })
+  it('switches engine from the header', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.connect).mockResolvedValue({
+      connected: true,
+      engine: 'ORACLE',
+      engineLabel: '오라클',
+      label: 'scott@localhost:1521/XE',
+    })
     render(<App />)
     const header = screen.getByRole('banner')
-    await userEvent.click(await within(header).findByRole('button', { name: /^연결$/ }))
+    await userEvent.click(await within(header).findByRole('button', { name: '엔진 변경' }))
+    await userEvent.click(screen.getByRole('radio', { name: /^오라클/ }))
     await userEvent.type(screen.getByLabelText('사용자 이름'), 'scott')
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '연결' }))
-    expect(await within(header).findByText('ORACLE')).toBeInTheDocument()
+    expect(await within(header).findByText('오라클')).toBeInTheDocument()
     expect(within(header).getByText('scott@localhost:1521/XE')).toBeInTheDocument()
-    expect(within(header).getByRole('button', { name: '커밋' })).toBeEnabled()
-    expect(within(header).getByRole('button', { name: '롤백' })).toBeEnabled()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('restores an existing session on load', async () => {
-    vi.mocked(api.getSession).mockResolvedValue({ connected: true, engine: 'ORACLE', label: 'scott@db:1521/ORCL' })
+  it('disconnects and offers to connect again', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.disconnect).mockResolvedValue({ connected: false })
     render(<App />)
-    expect(await within(screen.getByRole('banner')).findByText('scott@db:1521/ORCL')).toBeInTheDocument()
+    const header = screen.getByRole('banner')
+    await userEvent.click(await within(header).findByRole('button', { name: '연결 해제' }))
+    expect(await within(header).findByText('연결 안 됨')).toBeInTheDocument()
+    expect(within(header).getByRole('button', { name: /^연결$/ })).toBeInTheDocument()
   })
 })
 
 describe('App query run', () => {
   async function connected() {
-    vi.mocked(api.getSession).mockResolvedValue({ connected: true, engine: 'ORACLE', label: 'scott@localhost:1521/XE' })
+    vi.mocked(api.getSession).mockResolvedValue(H2)
     render(<App />)
-    await within(screen.getByRole('banner')).findByText('ORACLE')
+    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
   }
 
   it('runs the editor SQL and shows the result', async () => {

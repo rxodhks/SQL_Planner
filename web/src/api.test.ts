@@ -43,7 +43,7 @@ describe('api', () => {
 
   it('connect sends connection info and returns the session', async () => {
     const fetchFn = mockFetch(async () => json(200, { connected: true, engine: 'ORACLE', label: 'u@h:1521/XE' }))
-    const info = { host: 'h', port: 1521, serviceName: 'XE', username: 'u', password: 'p' }
+    const info = { engine: 'ORACLE' as const, host: 'h', port: 1521, serviceName: 'XE', username: 'u', password: 'p' }
     await expect(connect(info)).resolves.toEqual({ connected: true, engine: 'ORACLE', label: 'u@h:1521/XE' })
     expect(fetchFn.mock.calls[0][0]).toBe('/api/session/connect')
     expect(JSON.parse(String(fetchFn.mock.calls[0][1]?.body))).toEqual(info)

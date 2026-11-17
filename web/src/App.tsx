@@ -53,7 +53,7 @@ export default function App() {
           <span className={session.connected ? 'dot on' : 'dot'} aria-hidden="true" />
           {session.connected ? (
             <>
-              <span className="session-engine">{session.engine}</span>
+              <span className="session-engine">{session.engineLabel ?? session.engine}</span>
               <span className="muted">{session.label}</span>
             </>
           ) : (
@@ -61,12 +61,17 @@ export default function App() {
           )}
         </div>
         {session.connected ? (
-          <button
-            className="btn"
-            onClick={() => act(() => disconnect().then(setSession), '연결을 해제했습니다')}
-          >
-            연결 해제
-          </button>
+          <>
+            <button className="btn" onClick={() => setDialogOpen(true)}>
+              엔진 변경
+            </button>
+            <button
+              className="btn"
+              onClick={() => act(() => disconnect().then(setSession), '연결을 해제했습니다')}
+            >
+              연결 해제
+            </button>
+          </>
         ) : (
           <button className="btn" onClick={() => setDialogOpen(true)}>
             연결
@@ -140,7 +145,7 @@ export default function App() {
         onConnected={(s) => {
           setSession(s)
           setDialogOpen(false)
-          setStatus('연결되었습니다')
+          setStatus(`${s.engineLabel ?? s.engine ?? ''}에 연결되었습니다`)
         }}
       />
     </div>

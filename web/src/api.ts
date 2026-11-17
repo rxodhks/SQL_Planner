@@ -1,12 +1,10 @@
-export type ConnectionInfo = {
-  host: string
-  port: number
-  serviceName: string
-  username: string
-  password: string
-}
+export type EngineKind = 'H2' | 'DUCKDB' | 'ORACLE'
 
-export type SessionState = { connected: boolean; engine?: string; label?: string }
+export type ConnectRequest =
+  | { engine: 'H2' | 'DUCKDB' }
+  | { engine: 'ORACLE'; host: string; port: number; serviceName: string; username: string; password: string }
+
+export type SessionState = { connected: boolean; engine?: string; engineLabel?: string; label?: string }
 
 export type CellValue = string | number | boolean | null
 
@@ -50,7 +48,7 @@ async function call<T>(path: string, method: 'GET' | 'POST', body?: unknown): Pr
   return data as T
 }
 
-export const connect = (info: ConnectionInfo) => call<SessionState>('/api/session/connect', 'POST', info)
+export const connect = (info: ConnectRequest) => call<SessionState>('/api/session/connect', 'POST', info)
 export const disconnect = () => call<SessionState>('/api/session/disconnect', 'POST')
 export const getSession = () => call<SessionState>('/api/session', 'GET')
 export const commit = async (): Promise<void> => {
