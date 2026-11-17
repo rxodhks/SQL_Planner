@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import {
   commit,
   disconnect,
@@ -19,13 +19,14 @@ import ImportDialog, { type ImportState } from './components/ImportDialog'
 import TableList from './components/TableList'
 import ConnectionDialog from './components/ConnectionDialog'
 import ResultGrid, { type ResultState } from './components/ResultGrid'
-import SqlEditor, { sqlToRun } from './components/SqlEditor'
+import SqlEditor, { type SqlEditorHandle, sqlToRun } from './components/SqlEditor'
 
 export default function App() {
   const [session, setSession] = useState<SessionState>({ connected: false })
   const [dialogOpen, setDialogOpen] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
   const [sqlText, setSqlText] = useState('SELECT * FROM dual')
+  const editorRef = useRef<SqlEditorHandle>(null)
   const [selection, setSelection] = useState({ from: 0, to: 0 })
   const [result, setResult] = useState<ResultState>({ kind: 'idle' })
   const running = result.kind === 'running'
@@ -216,6 +217,7 @@ export default function App() {
               <span className="tab active">쿼리 1</span>
             </div>
             <SqlEditor
+              ref={editorRef}
               value={sqlText}
               onChange={setSqlText}
               onRun={run}
@@ -244,7 +246,7 @@ export default function App() {
             onSelect={setSelectedTable}
             onChanged={refreshRelations}
             onWriteJoin={(sql) => {
-              setSqlText(sql)
+              editorRef.current?.replaceAll(sql)
               setStatus('JOIN 쿼리를 입력창에 넣었습니다. 실행해 보세요')
             }}
           />

@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from './api'
+import { EditorView } from '@codemirror/view'
 import App from './App'
 
 vi.mock('./api')
@@ -170,5 +171,39 @@ describe('App tables and import', () => {
     fireEvent.dragLeave(inner, { relatedTarget: null })
     expect(screen.queryByText('CSV를 놓으면 테이블로 가져옵니다')).not.toBeInTheDocument()
     void app
+  })
+})
+
+describe('App JOIN from a relation', () => {
+  it('puts the JOIN into the editor at once, even right after typing', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([
+      { name: 'ORDERS', columns: [{ name: 'CUSTOMER_ID', type: 'VARCHAR' }] },
+      { name: 'CUSTOMERS', columns: [{ name: 'CUSTOMER_ID', type: 'VARCHAR' }] },
+    ])
+    vi.mocked(api.listRelations).mockResolvedValue([
+      {
+        id: 'ORDERS.CUSTOMER_ID->CUSTOMERS.CUSTOMER_ID',
+        from: { table: 'ORDERS', column: 'CUSTOMER_ID' },
+        to: { table: 'CUSTOMERS', column: 'CUSTOMER_ID' },
+        kind: 'INFERRED',
+        matchRate: 0.9,
+      },
+    ])
+    render(<App />)
+    const content = screen.getByLabelText('SQL 입력창')
+    const view = EditorView.findFromDOM(content)!
+    // 사용자가 방금 입력한 것처럼 바꾼다(외부 변경 표시 없음).
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'SELECT 1 FROM dual' }, userEvent: 'input.type' })
+
+    await userEvent.click(await screen.findByRole('button', { name: /ORDERS\.CUSTOMER_ID → CUSTOMERS\.CUSTOMER_ID/ }))
+    await userEvent.click(screen.getByRole('button', { name: '이 관계로 JOIN 쓰기' }))
+
+    const join = 'SELECT *\nFROM ORDERS o\nLEFT JOIN CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID'
+    expect(view.state.doc.toString()).toBe(join)
+
+    vi.mocked(api.runQuery).mockResolvedValue({ columns: [], rows: [], truncated: false, updateCount: 0, elapsedMs: 1 })
+    await userEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: /실행/ }))
+    expect(api.runQuery).toHaveBeenCalledWith(join)
   })
 })

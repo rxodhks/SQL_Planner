@@ -113,6 +113,15 @@ describe('RelationPanel', () => {
     )
   })
 
+  it('lets go of the chosen relation when another table is selected', async () => {
+    const props = { tables, relations, groups, onSelect: () => {}, onChanged: () => {} }
+    const { rerender } = render(<RelationPanel {...props} selected={null} />)
+    await userEvent.click(screen.getByRole('button', { name: /ORDERS\.CUSTOMER_ID → CUSTOMERS\.CUSTOMER_ID/ }))
+    expect(screen.getByRole('button', { name: '이 관계 지우기' })).toBeInTheDocument()
+    rerender(<RelationPanel {...props} selected="ORDERS" />)
+    expect(screen.queryByRole('button', { name: '이 관계 지우기' })).not.toBeInTheDocument()
+  })
+
   it('removes an inferred relation after choosing it', async () => {
     vi.mocked(api.removeRelation).mockResolvedValue(undefined)
     const { onChanged } = renderPanel()

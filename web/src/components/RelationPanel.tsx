@@ -106,7 +106,10 @@ export default function RelationPanel({
   onChanged,
   onWriteJoin,
 }: Props) {
-  const [chosen, setChosen] = useState<string | null>(null)
+  // 고른 관계는 그때 선택돼 있던 테이블과 함께 기억한다. 테이블 선택이 바뀌면 자연히 풀린다.
+  const [pick, setPick] = useState<{ id: string; for: string | null } | null>(null)
+  const chosen = pick && pick.for === selected ? pick.id : null
+  const setChosen = (id: string | null) => setPick(id ? { id, for: selected } : null)
   const [adding, setAdding] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const columns = useMemo(() => tables.flatMap((t) => t.columns.map((c) => `${t.name}.${c.name}`)), [tables])
@@ -116,7 +119,6 @@ export default function RelationPanel({
   const names = useMemo(() => tables.map((t) => t.name), [tables])
   const linked = useMemo(() => new Set(groupOf(selected, groups)), [selected, groups])
   // 다른 테이블을 고르면 고른 관계는 풀린다.
-  useEffect(() => setChosen(null), [selected])
   const chosenRel = relations.find((r) => r.id === chosen) ?? null
   const positions = useMemo(() => layoutTables(names, relations, groups), [names, relations, groups])
   const box = useRef<HTMLDivElement>(null)
