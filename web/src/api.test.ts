@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { connect, getSession, runQuery } from './api'
+import { connect, getSession, runQuery, sampleJoin, sampleTable } from './api'
 
 function mockFetch(impl: (url: string, init?: RequestInit) => Promise<Response>) {
   const fn = vi.fn(impl)
@@ -47,5 +47,20 @@ describe('api', () => {
     await expect(connect(info)).resolves.toEqual({ connected: true, engine: 'ORACLE', label: 'u@h:1521/XE' })
     expect(fetchFn.mock.calls[0][0]).toBe('/api/session/connect')
     expect(JSON.parse(String(fetchFn.mock.calls[0][1]?.body))).toEqual(info)
+  })
+
+  it('sampleTable and sampleJoin post names to the sample API', async () => {
+    const fetchFn = mockFetch(async () => json(200, {}))
+    await sampleTable('ORDERS')
+    await sampleJoin({ left: 'ORDERS', right: 'CUSTOMERS', leftColumn: 'CUSTOMER_ID', rightColumn: 'CUSTOMER_ID' })
+    expect(fetchFn.mock.calls[0][0]).toBe('/api/sample/table')
+    expect(JSON.parse(String(fetchFn.mock.calls[0][1]?.body))).toEqual({ table: 'ORDERS' })
+    expect(fetchFn.mock.calls[1][0]).toBe('/api/sample/join')
+    expect(JSON.parse(String(fetchFn.mock.calls[1][1]?.body))).toEqual({
+      left: 'ORDERS',
+      right: 'CUSTOMERS',
+      leftColumn: 'CUSTOMER_ID',
+      rightColumn: 'CUSTOMER_ID',
+    })
   })
 })

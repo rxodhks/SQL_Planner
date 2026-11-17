@@ -99,3 +99,20 @@ export const addRelation = (from: Endpoint, to: Endpoint) => call<Relation>('/ap
 export const removeRelation = async (id: string): Promise<void> => {
   await call(`/api/relations/${encodeURIComponent(id)}`, 'DELETE')
 }
+
+/** 캔버스용 대표 행(최대 5행). */
+export type TableSample = { table: string; columns: string[]; rows: CellValue[][] }
+
+export type JoinSampleRequest = { left: string; right: string; leftColumn: string; rightColumn: string }
+
+/** 짝 있는 행(실제 INNER JOIN 결과)과 양쪽의 짝 없는 행. */
+export type JoinSample = {
+  left: { table: string; columns: string[] }
+  right: { table: string; columns: string[] }
+  matched: { left: CellValue[]; right: CellValue[] }[]
+  leftOnly: CellValue[][]
+  rightOnly: CellValue[][]
+}
+
+export const sampleTable = (table: string) => call<TableSample>('/api/sample/table', 'POST', { table })
+export const sampleJoin = (request: JoinSampleRequest) => call<JoinSample>('/api/sample/join', 'POST', request)
