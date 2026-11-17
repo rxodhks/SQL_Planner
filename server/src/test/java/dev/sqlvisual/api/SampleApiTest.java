@@ -373,7 +373,7 @@ class SampleApiTest {
             }
         }
         // 이름 순서와 순위 순서가 같다
-        org.assertj.core.api.Assertions.assertThat(nameRank.values()).isSorted();
+        org.assertj.core.api.Assertions.assertThat(new java.util.ArrayList<>(nameRank.values())).isSorted();
         // 키 열은 행 값에 섞여 나오지 않는다
         org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<java.util.List<Object>>read(b, "$.matched[0].right")).hasSize(2);
         org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<java.util.List<Object>>read(b, "$.leftOnly[0]")).hasSize(2);
