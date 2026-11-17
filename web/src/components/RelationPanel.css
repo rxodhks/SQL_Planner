@@ -64,7 +64,39 @@
 }
 
 .rel-edge.faded {
-  opacity: 0.2;
+  opacity: 0.15;
+}
+
+/* 고른 묶음의 관계: 색이 바뀌고, 빛나는 점이 부모 → 자식 방향으로 흐른다. */
+.rel-edge.active .react-flow__edge-path {
+  stroke: var(--flow);
+  stroke-width: 2;
+}
+
+.rel-edge.active .react-flow__edge-text {
+  fill: var(--flow);
+}
+
+.rel-flow {
+  stroke: var(--flow-glow);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 2 12;
+  filter: drop-shadow(0 0 3px var(--flow));
+  animation: rel-flow 0.9s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes rel-flow {
+  to {
+    stroke-dashoffset: -14;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rel-flow {
+    animation: none;
+  }
 }
 
 .rel-edge.chosen .react-flow__edge-path {

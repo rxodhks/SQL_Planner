@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import { connectedGroups } from '../graph'
-import RelationPanel from './RelationPanel'
+import RelationPanel, { edgeState } from './RelationPanel'
 
 vi.mock('../api')
 
@@ -91,5 +91,16 @@ describe('RelationPanel', () => {
     await userEvent.click(screen.getByRole('button', { name: '관계 추가' }))
     await userEvent.click(screen.getByRole('button', { name: '추가' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('같은 컬럼끼리는')
+  })
+})
+
+describe('edgeState', () => {
+  const r = relations[0]
+  it('is calm when no table is chosen', () => {
+    expect(edgeState(r, null, new Set())).toBe('normal')
+  })
+  it('flows inside the chosen group and fades elsewhere', () => {
+    expect(edgeState(r, 'ORDERS', new Set(['ORDERS', 'CUSTOMERS']))).toBe('active')
+    expect(edgeState(r, 'HOLIDAYS', new Set(['HOLIDAYS']))).toBe('faded')
   })
 })

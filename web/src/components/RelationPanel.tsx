@@ -1,4 +1,14 @@
-import { Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react'
+import {
+  BaseEdge,
+  getBezierPath,
+  Handle,
+  Position,
+  ReactFlow,
+  type Edge,
+  type EdgeProps,
+  type Node,
+  type NodeProps,
+} from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { addRelation, removeRelation, type Relation, type TableInfo } from '../api'
@@ -31,6 +41,40 @@ function TableNode({ data }: NodeProps<Node<TableNodeData>>) {
 }
 
 const nodeTypes = { table: TableNode }
+
+type EdgeState = 'normal' | 'active' | 'faded'
+type FlowEdgeData = { state: EdgeState }
+
+/** 고른 테이블의 묶음 안에 있는 관계는 흐르고(active), 묶음 밖은 흐려진다(faded). */
+export function edgeState(r: Relation, selected: string | null, linked: Set<string>): EdgeState {
+  if (!selected) return 'normal'
+  return linked.has(r.from.table) && linked.has(r.to.table) ? 'active' : 'faded'
+}
+
+/** 기본 선(실선·점선은 종류대로) 위에, 강조할 때만 빛나는 점이 부모에서 자식 쪽으로 흐르는 선을 겹쳐 그린다. */
+function FlowEdge(props: EdgeProps<Edge<FlowEdgeData>>) {
+  const [path, labelX, labelY] = getBezierPath(props)
+  const active = props.data?.state === 'active'
+  return (
+    <>
+      <BaseEdge
+        id={props.id}
+        path={path}
+        style={props.style}
+        label={props.label}
+        labelX={labelX}
+        labelY={labelY}
+        labelShowBg
+        labelBgPadding={[4, 2]}
+        labelBgBorderRadius={4}
+        interactionWidth={16}
+      />
+      {active && <path d={path} className="rel-flow" fill="none" />}
+    </>
+  )
+}
+
+const edgeTypes = { flow: FlowEdge }
 
 export function describe(r: Relation): string {
   if (r.kind === 'DECLARED') return '외래 키'
@@ -81,7 +125,7 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
   const edges: Edge[] = relations
     .filter((r) => r.from.table !== r.to.table && positions[r.from.table] && positions[r.to.table])
     .map((r) => {
-      const active = !selected || (linked.has(r.from.table) && linked.has(r.to.table))
+      const state = edgeState(r, selected, linked)
       // 위에 있는 노드의 아래쪽에서 나가 아래 노드의 위쪽으로 들어가게 해 선이 꼬이지 않게 한다.
       const down = positions[r.to.table].y <= positions[r.from.table].y
       return {
@@ -91,7 +135,9 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
         sourceHandle: down ? 'bottom-out' : 'top-out',
         targetHandle: down ? 'top-in' : 'bottom-in',
         label: r.kind === 'DECLARED' ? undefined : r.kind === 'MANUAL' ? '직접' : `${Math.round((r.matchRate ?? 0) * 100)}%`,
-        className: `rel-edge ${r.kind.toLowerCase()}${active ? '' : ' faded'}${chosen === r.id ? ' chosen' : ''}`,
+        type: 'flow',
+        data: { state },
+        className: `rel-edge ${r.kind.toLowerCase()} ${state}${chosen === r.id ? ' chosen' : ''}`,
         style: r.kind === 'INFERRED' ? { strokeDasharray: '4 5' } : undefined,
       }
     })
@@ -145,6 +191,7 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
+          edgeTypes={edgeTypes}
           defaultViewport={viewport}
           minZoom={0.2}
           nodesConnectable={false}
