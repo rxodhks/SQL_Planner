@@ -41,6 +41,8 @@ page.on('console', (m) => m.type() === 'error' && consoleErrors.push(m.text()))
 page.on('pageerror', (e) => consoleErrors.push(String(e)))
 
 const header = page.getByRole('banner')
+// 실행·커밋·롤백은 쿼리 입력창 왼쪽 위 툴바에 있다.
+const tools = page.getByRole('toolbar', { name: '쿼리 실행' })
 const resultPanel = page.getByRole('region', { name: '결과' })
 const editor = page.locator('.cm-content')
 const shot = (name) => page.screenshot({ path: `${SHOT_DIR}/${name}.png` })
@@ -71,7 +73,7 @@ async function setSql(sql) {
 async function run(sql, how = 'button') {
   await setSql(sql)
   const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
-  if (how === 'button') await header.getByRole('button', { name: /실행/ }).click()
+  if (how === 'button') await tools.getByRole('button', { name: '실행' }).click()
   else await page.keyboard.press('Control+Enter')
   await response
   await page.waitForTimeout(150)
@@ -88,7 +90,7 @@ await shot('01-initial')
 // ── 1. 외부 DB 없이: 켜자마자 내장 H2 ─────────────────────────────
 await check('시작하자마자 내장 H2에 연결됨', async () => {
   await header.getByText('내장 H2 · 오라클식').waitFor({ timeout: 15000 })
-  expect(await header.getByRole('button', { name: /실행/ }).isEnabled(), '실행 버튼 비활성')
+  expect(await tools.getByRole('button', { name: '실행' }).isEnabled(), '실행 버튼 비활성')
 })
 
 await check('H2: 테이블 만들기, 넣기, 커밋', async () => {
@@ -102,7 +104,7 @@ await check('H2: 테이블 만들기, 넣기, 커밋', async () => {
   expect(text.includes('2행이 변경되었습니다'), text)
   text = await run("INSERT INTO h2_orders VALUES (1001, 'C01', 52000), (1002, 'C02', 18000.5), (1003, 'C09', 74000)")
   expect(text.includes('3행이 변경되었습니다'), text)
-  await header.getByRole('button', { name: '커밋' }).click()
+  await tools.getByRole('button', { name: '커밋' }).click()
   await page.getByRole('status').getByText('커밋했습니다').waitFor()
 })
 
@@ -120,7 +122,7 @@ ORDER BY o.order_id`)
 
 await check('H2: 롤백', async () => {
   await run("INSERT INTO h2_customers VALUES ('C03', '박서연')")
-  await header.getByRole('button', { name: '롤백' }).click()
+  await tools.getByRole('button', { name: '롤백' }).click()
   await page.getByRole('status').getByText('롤백했습니다').waitFor()
   await run('SELECT COUNT(*) AS cnt FROM h2_customers')
   const r = await cellTexts(0)
@@ -176,7 +178,7 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
     const text = await run(sql)
     expect(!text.includes('ORA-') && !text.includes('Error') && !text.includes('오류'), `${sql}: ${text}`)
   }
-  await header.getByRole('button', { name: '커밋' }).click()
+  await tools.getByRole('button', { name: '커밋' }).click()
   const relationList = page.getByRole('list', { name: '관계 목록' })
   const inferred = relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS\.CUSTOMER_ID/ })
   await inferred.waitFor({ timeout: 30000 })
@@ -218,7 +220,7 @@ await check('H2: 관계로 JOIN 쓰기 → 실행하면 짝 없는 행이 NULL',
   const sql = await editor.innerText()
   expect(sql.includes('FROM R_ORDERS r') && sql.includes('LEFT JOIN R_CUSTOMERS r2 ON r.CUSTOMER_ID = r2.CUSTOMER_ID'), sql)
   const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
-  await header.getByRole('button', { name: /실행/ }).click()
+  await tools.getByRole('button', { name: '실행' }).click()
   await response
   await page.waitForTimeout(150)
   const text = (await resultPanel.innerText()).trim()
@@ -302,6 +304,15 @@ await check('H2: 데이터를 바꿀 수 있는 조건은 입력 중에 실행�
   await page.waitForTimeout(600)
   const text = await run('SELECT COUNT(*) AS N FROM R_ORDERS')
   expect(text.includes('10'), text)
+})
+
+await check('화면: 페이지가 창보다 넓어지지 않음(넓은 캔버스는 안에서 스크롤)', async () => {
+  await setSql('SELECT * FROM R_ORDERS o LEFT JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID')
+  await page.getByRole('region', { name: '변화' }).getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).waitFor({ timeout: 10000 })
+  const size = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, window: window.innerWidth }))
+  expect(size.page <= size.window, `페이지 ${size.page}px > 창 ${size.window}px`)
+  const relations = await page.getByRole('region', { name: '관계도' }).boundingBox()
+  expect(relations && relations.x + relations.width <= size.window + 1, `관계도가 잘림: ${JSON.stringify(relations)}`)
 })
 
 async function switchEngine(radioName, fill) {
@@ -393,7 +404,7 @@ SELECT * FROM dual`)
 })
 
 await check('커밋 버튼', async () => {
-  await header.getByRole('button', { name: '커밋' }).click()
+  await tools.getByRole('button', { name: '커밋' }).click()
   await page.getByRole('status').getByText('커밋했습니다').waitFor()
 })
 
@@ -439,7 +450,7 @@ await check('없는 테이블 → ORA-00942', async () => {
 await check('롤백 버튼이 커밋 안 된 변경을 취소', async () => {
   let text = await run("INSERT INTO customers VALUES ('C04', '최유진', '광주')")
   expect(text.includes('1행이 변경되었습니다'), text)
-  await header.getByRole('button', { name: '롤백' }).click()
+  await tools.getByRole('button', { name: '롤백' }).click()
   await page.getByRole('status').getByText('롤백했습니다').waitFor()
   text = await run('SELECT COUNT(*) AS cnt FROM customers')
   const r = await cellTexts(0)

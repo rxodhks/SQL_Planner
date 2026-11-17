@@ -196,26 +196,6 @@ export default function App() {
         )}
 
         <div className="spacer" />
-        <button
-          className="btn btn-primary"
-          disabled={!session.connected || running}
-          onClick={() => run(sqlToRun(sqlText, selection.from, selection.to))}
-        >
-          <span>실행</span>
-          <span className="kbd">Ctrl+Enter</span>
-        </button>
-        <button className="btn" disabled={!session.connected} onClick={() => act(commit, '커밋했습니다')}>
-          커밋
-        </button>
-        <button className="btn" disabled={!session.connected} onClick={() =>
-            act(async () => {
-              await rollback()
-              void refreshTables()
-            }, '롤백했습니다')
-          }>
-          롤백
-        </button>
-        <div className="spacer" />
       </header>
 
       <div className="body">
@@ -234,8 +214,49 @@ export default function App() {
 
         <main className="center">
           <section className="editor-panel" aria-label="SQL 입력">
-            <div className="panel-tabs">
+            <div className="editor-toolbar">
               <span className="tab active">쿼리 1</span>
+              <div className="run-tools" role="toolbar" aria-label="쿼리 실행">
+                <button
+                  className="tool tool-run"
+                  title="실행 (Ctrl+Enter)"
+                  aria-keyshortcuts="Control+Enter"
+                  disabled={!session.connected || running}
+                  onClick={() => run(sqlToRun(sqlText, selection.from, selection.to))}
+                >
+                  <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                    <path d="M2 1.2l7 3.8-7 3.8z" fill="currentColor" />
+                  </svg>
+                  실행
+                </button>
+                <span className="tool-sep" aria-hidden="true" />
+                <button className="tool" title="커밋" disabled={!session.connected} onClick={() => act(commit, '커밋했습니다')}>
+                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                    <path d="M2.5 6.5l2.3 2.3 4.7-5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  커밋
+                </button>
+                <button
+                  className="tool"
+                  title="롤백"
+                  disabled={!session.connected}
+                  onClick={() =>
+                    act(async () => {
+                      await rollback()
+                      void refreshTables()
+                    }, '롤백했습니다')
+                  }
+                >
+                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                    <path d="M4 2.5L1.8 4.7 4 6.9" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+                    <path d="M2 4.7h5.2a2.8 2.8 0 010 5.6H5.5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+                  </svg>
+                  롤백
+                </button>
+              </div>
+              <span className="editor-hint">
+                <kbd>Ctrl+Enter</kbd> 실행
+              </span>
             </div>
             <SqlEditor
               ref={editorRef}

@@ -38,8 +38,13 @@ describe('App session header', () => {
     render(<App />)
     const header = screen.getByRole('banner')
     expect(await within(header).findByText('내장 H2 · 오라클식')).toBeInTheDocument()
-    expect(within(header).getByRole('button', { name: /실행/ })).toBeEnabled()
     expect(within(header).getByRole('button', { name: '엔진 변경' })).toBeInTheDocument()
+    // 실행·커밋·롤백은 쿼리 입력창 왼쪽 위 툴바에 있다(상단 바에는 없다).
+    const toolbar = screen.getByRole('toolbar', { name: '쿼리 실행' })
+    expect(within(toolbar).getByRole('button', { name: '실행' })).toBeEnabled()
+    expect(within(toolbar).getByRole('button', { name: '실행' })).toHaveAttribute('aria-keyshortcuts', 'Control+Enter')
+    expect(within(header).queryByRole('button', { name: /실행/ })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'SQL 입력' })).getByRole('toolbar')).toBe(toolbar)
   })
 
   it('shows a disconnected state with run, commit and rollback disabled', async () => {
@@ -47,9 +52,10 @@ describe('App session header', () => {
     const header = screen.getByRole('banner')
     expect(await within(header).findByText('연결 안 됨')).toBeInTheDocument()
     expect(within(header).getByRole('button', { name: /^연결$/ })).toBeInTheDocument()
-    expect(within(header).getByRole('button', { name: /실행/ })).toBeDisabled()
-    expect(within(header).getByRole('button', { name: '커밋' })).toBeDisabled()
-    expect(within(header).getByRole('button', { name: '롤백' })).toBeDisabled()
+    const toolbar = screen.getByRole('toolbar', { name: '쿼리 실행' })
+    expect(within(toolbar).getByRole('button', { name: '실행' })).toBeDisabled()
+    expect(within(toolbar).getByRole('button', { name: '커밋' })).toBeDisabled()
+    expect(within(toolbar).getByRole('button', { name: '롤백' })).toBeDisabled()
   })
 
   it('switches engine from the header', async () => {
@@ -212,7 +218,7 @@ describe('App JOIN from a relation', () => {
     expect(view.state.doc.toString()).toBe(join)
 
     vi.mocked(api.runQuery).mockResolvedValue({ columns: [], rows: [], truncated: false, updateCount: 0, elapsedMs: 1 })
-    await userEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: /실행/ }))
+    await userEvent.click(within(screen.getByRole('toolbar', { name: '쿼리 실행' })).getByRole('button', { name: '실행' }))
     expect(api.runQuery).toHaveBeenCalledWith(join)
   })
 })
