@@ -18,6 +18,11 @@ class JdbcEngineTest {
         private final String name = "t" + UUID.randomUUID().toString().replace("-", "");
 
         @Override
+        public EngineKind kind() {
+            return EngineKind.H2;
+        }
+
+        @Override
         protected String jdbcUrl(ConnectionInfo info) {
             return "jdbc:h2:mem:" + name + ";MODE=Oracle;DB_CLOSE_DELAY=-1";
         }
