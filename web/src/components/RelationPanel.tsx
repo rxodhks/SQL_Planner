@@ -1,6 +1,6 @@
 import { Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { addRelation, removeRelation, type Relation, type TableInfo } from '../api'
 import { groupOf, type Groups } from '../graph'
 import { layoutTables, NODE_H, NODE_W } from '../layout'
@@ -21,9 +21,11 @@ type TableNodeData = { label: string; state: 'selected' | 'linked' | 'dim' | 'no
 function TableNode({ data }: NodeProps<Node<TableNodeData>>) {
   return (
     <div className={`table-node ${data.state}`} style={{ width: NODE_W, height: NODE_H }}>
-      <Handle type="target" position={Position.Top} className="node-handle" />
+      <Handle id="top-in" type="target" position={Position.Top} className="node-handle" />
+      <Handle id="top-out" type="source" position={Position.Top} className="node-handle" />
       <span>{data.label}</span>
-      <Handle type="source" position={Position.Bottom} className="node-handle" />
+      <Handle id="bottom-in" type="target" position={Position.Bottom} className="node-handle" />
+      <Handle id="bottom-out" type="source" position={Position.Bottom} className="node-handle" />
     </div>
   )
 }
@@ -47,11 +49,28 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
   const names = useMemo(() => tables.map((t) => t.name), [tables])
   const linked = useMemo(() => new Set(groupOf(selected, groups)), [selected, groups])
   const positions = useMemo(() => layoutTables(names, relations, groups), [names, relations, groups])
+  const box = useRef<HTMLDivElement>(null)
+  const [size, setSize] = useState({ w: 240, h: 300 })
+  useEffect(() => {
+    const el = box.current
+    if (!el) return
+    const measure = () => {
+      const r = el.getBoundingClientRect()
+      if (r.width > 0 && r.height > 0) setSize({ w: Math.round(r.width), h: Math.round(r.height) })
+    }
+    measure()
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const viewport = useMemo(() => fitInto(positions, size.w, size.h), [positions, size])
 
   const nodes: Node<TableNodeData>[] = names.map((name) => ({
     id: name,
     type: 'table',
     position: positions[name] ?? { x: 0, y: 0 },
+    width: NODE_W,
+    height: NODE_H,
     data: {
       label: name,
       state: !selected ? 'normal' : name === selected ? 'selected' : linked.has(name) ? 'linked' : 'dim',
@@ -63,10 +82,14 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
     .filter((r) => r.from.table !== r.to.table && positions[r.from.table] && positions[r.to.table])
     .map((r) => {
       const active = !selected || (linked.has(r.from.table) && linked.has(r.to.table))
+      // 위에 있는 노드의 아래쪽에서 나가 아래 노드의 위쪽으로 들어가게 해 선이 꼬이지 않게 한다.
+      const down = positions[r.to.table].y <= positions[r.from.table].y
       return {
         id: r.id,
         source: r.to.table,
         target: r.from.table,
+        sourceHandle: down ? 'bottom-out' : 'top-out',
+        targetHandle: down ? 'top-in' : 'bottom-in',
         label: r.kind === 'DECLARED' ? undefined : r.kind === 'MANUAL' ? '직접' : `${Math.round((r.matchRate ?? 0) * 100)}%`,
         className: `rel-edge ${r.kind.toLowerCase()}${active ? '' : ' faded'}${chosen === r.id ? ' chosen' : ''}`,
         style: r.kind === 'INFERRED' ? { strokeDasharray: '4 5' } : undefined,
@@ -116,13 +139,13 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
         {loading && <span className="muted relations-loading">관계를 찾는 중…</span>}
       </div>
 
-      <div className="diagram" role="group" aria-label="관계도 그림">
+      <div className="diagram" role="group" aria-label="관계도 그림" ref={box}>
         <ReactFlow
+          key={`${size.w}x${size.h}:${names.join(',')}:${relations.length}`}
           nodes={nodes}
           edges={edges}
           nodeTypes={nodeTypes}
-          fitView
-          fitViewOptions={{ padding: 0.15 }}
+          defaultViewport={viewport}
           minZoom={0.2}
           nodesConnectable={false}
           proOptions={{ hideAttribution: true }}
@@ -220,6 +243,19 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
       )}
     </>
   )
+}
+
+/** 모든 노드가 보이도록 확대 비율과 위치를 정한다(최대 1배). */
+function fitInto(positions: Record<string, { x: number; y: number }>, w: number, h: number) {
+  const pts = Object.values(positions)
+  if (pts.length === 0) return { x: 0, y: 0, zoom: 1 }
+  const minX = Math.min(...pts.map((p) => p.x))
+  const minY = Math.min(...pts.map((p) => p.y))
+  const bw = Math.max(...pts.map((p) => p.x)) + NODE_W - minX
+  const bh = Math.max(...pts.map((p) => p.y)) + NODE_H - minY
+  const pad = 12
+  const zoom = Math.min(1, (w - pad * 2) / bw, (h - pad * 2) / bh)
+  return { x: (w - bw * zoom) / 2 - minX * zoom, y: (h - bh * zoom) / 2 - minY * zoom, zoom }
 }
 
 function split(value: string): [string, string] {

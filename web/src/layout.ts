@@ -1,11 +1,11 @@
 import type { Relation } from './api'
 import type { Groups } from './graph'
 
-export const NODE_W = 132
+export const NODE_W = 104
 export const NODE_H = 32
-const GAP_X = 28
-const GAP_Y = 52
-const GROUP_GAP = 72
+const GAP_X = 14
+const GAP_Y = 40
+const GROUP_GAP = 48
 const ALONE_PER_ROW = 3
 
 /**
