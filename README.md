@@ -18,7 +18,7 @@ server/  Java Spring Boot 서버        http://localhost:8080
 
 ## 필요한 것
 
-- JDK 21
+- JDK 21 이상 (25도 됩니다. 21이 없으면 첫 빌드 때 JDK 21을 자동으로 내려받습니다)
 - Node.js 22 이상
 - 오라클에 연결하려면: 실행 중인 오라클 DB와 접속 가능한 계정 (없어도 내장 DB로 사용 가능)
 
