@@ -153,7 +153,18 @@ public abstract class JdbcEngine implements SqlEngine {
 
     private static Object readValue(ResultSet rs, int i, int type) throws SQLException {
         switch (type) {
-            case Types.DATE, Types.TIMESTAMP -> {
+            case Types.DATE -> {
+                // 오라클 DATE는 시각까지 담아 Timestamp로, DuckDB DATE는 LocalDate로 온다.
+                Object v = rs.getObject(i);
+                if (v instanceof Timestamp ts) {
+                    return DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(ts.toLocalDateTime());
+                }
+                if (v instanceof java.sql.Date d) {
+                    return d.toLocalDate().toString();
+                }
+                return v == null ? null : v.toString();
+            }
+            case Types.TIMESTAMP -> {
                 Timestamp t = rs.getTimestamp(i);
                 return t == null ? null : DateTimeFormatter.ISO_LOCAL_DATE_TIME.format(t.toLocalDateTime());
             }

@@ -35,7 +35,7 @@ class DuckDbEngineTest {
         assertThat(ins.updateCount()).isEqualTo(2);
         QueryResult sel = engine.execute("SELECT id, name, price, d FROM t ORDER BY id", 10);
         assertThat(sel.columns()).containsExactly("id", "name", "price", "d");
-        assertThat(sel.rows().get(0)).containsExactly(1, "가", "10.5", "2026-11-01T00:00:00");
+        assertThat(sel.rows().get(0)).containsExactly(1, "가", "10.5", "2026-11-01");
         assertThat(sel.rows().get(1)).containsExactly(2, null, 3L, null);
         QueryResult upd = engine.execute("UPDATE t SET name = 'x'", 10);
         assertThat(upd.updateCount()).isEqualTo(2);

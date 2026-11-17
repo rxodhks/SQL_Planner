@@ -7,7 +7,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@SpringBootTest
+@SpringBootTest(properties = "sqlplanner.data-dir=${java.io.tmpdir}/sql-planner-test-${random.uuid}")
 class SqlVisualApplicationTests {
 
     @Value("${server.address:}")
