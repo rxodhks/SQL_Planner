@@ -253,7 +253,8 @@ function Links({ links, rows }: { links: Link[]; rows: number }) {
             // pathLength 애니메이션은 경로 길이를 1로 바꿔 점선 간격(3 5)을 없애므로 점선에는 쓰지 않는다.
             style={l.kind === 'null' ? { originX: 0, transformBox: 'fill-box' } : undefined}
             initial={l.kind === 'match' ? { pathLength: 0, opacity: 0 } : { scaleX: 0, opacity: 0 }}
-            animate={l.kind === 'match' ? { pathLength: 1, opacity: 1 } : { scaleX: 1, opacity: 1 }}
+            // 투명도는 Motion이 인라인으로 정하므로, 빠진 짝을 흐리게 하는 것도 여기서 한다(CSS opacity는 덮인다).
+            animate={l.kind === 'match' ? { pathLength: 1, opacity: l.dropped ? 0.22 : 1 } : { scaleX: 1, opacity: l.dropped ? 0.22 : 1 }}
             transition={{ ...spring(), delay: 0.04 * l.from }}
           />
         )

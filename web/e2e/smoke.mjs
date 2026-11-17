@@ -270,6 +270,40 @@ await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT J
   expect(innerGone && !inner.includes('C99'), inner)
 })
 
+await check('H2: WHERE를 쓰면 걸러질 준비, 조건이 완성되면 맞지 않는 행이 빠짐', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  const status = canvas.locator('.live-status')
+  await setSql('SELECT * FROM R_ORDERS o WHERE')
+  await canvas.getByText('WHERE 조건 입력 대기').waitFor({ timeout: 10000 })
+  await page.keyboard.type(' o.ORDER_ID > 3', { delay: 10 })
+  if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
+  await canvas.getByText(/대표 행 5개 중 3개가 조건에 맞지 않아 빠졌습니다/).waitFor({ timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('[aria-label="R_ORDERS 대표 행"] tbody tr').length === 2, null, { timeout: 5000 })
+  const kept = await canvas.getByRole('table', { name: 'R_ORDERS 대표 행' }).innerText()
+  expect(!/\b1\tC01\b/.test(kept) && kept.includes('C04') && kept.includes('C05'), [kept, ...sampleLog].join('\n'))
+
+  await setSql('SELECT * FROM R_ORDERS o LEFT JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID WHERE c.NAME IS NULL')
+  await canvas.getByText(/대표 행 \d+개 중 \d+개가 조건에 맞지 않아 빠졌습니다/).waitFor({ timeout: 10000 })
+  await page.waitForFunction(
+    () => document.querySelectorAll('[aria-label="합쳐진 테이블 LEFT JOIN 결과"] tbody tr').length === 1,
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  const combined = await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).innerText()
+  const rows = combined.trim().split('\n').slice(1)
+  expect(rows.length === 1 && rows[0].includes('C99'), [combined, await status.innerText(), ...sampleLog].join('\n'))
+  await shot('02f-live-where')
+})
+
+await check('H2: 데이터를 바꿀 수 있는 조건은 입력 중에 실행하지 않음', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT * FROM R_ORDERS o WHERE o.ORDER_ID IN (SELECT ORDER_ID FROM FINAL TABLE (DELETE FROM R_ORDERS))')
+  await canvas.getByText(/데이터를 바꿀 수 있는 조건\(DELETE\)/).waitFor({ timeout: 10000 })
+  await page.waitForTimeout(600)
+  const text = await run('SELECT COUNT(*) AS N FROM R_ORDERS')
+  expect(text.includes('10'), text)
+})
+
 async function switchEngine(radioName, fill) {
   await header.getByRole('button', { name: '엔진 변경' }).click()
   const dialog = page.getByRole('dialog')
@@ -378,6 +412,15 @@ ORDER BY o.order_id`)
   expect(r3[5] === 'NULL' && r3[6] === 'NULL', `1003 행: ${r3.join('|')}`)
   const nullCells = await resultPanel.locator('td.null').count()
   expect(nullCells === 2, `NULL 칸 수 ${nullCells}`)
+})
+
+await check('오라클: JOIN 뒤 WHERE도 DB가 판정', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id WHERE c.city IS NOT NULL')
+  const done = canvas.getByText(/대표 행 .*(빠졌습니다|모두 조건에 맞습니다|조건에 맞는 행이 없습니다)/)
+  await done.waitFor({ timeout: 15000 }).catch(() => {})
+  const status = await canvas.locator('.live-status').innerText()
+  expect(/대표 행/.test(status) && !status.includes('확인할 수 없습니다'), [status, ...sampleLog].join('\n'))
 })
 
 await check('고객 테이블의 NULL city', async () => {
