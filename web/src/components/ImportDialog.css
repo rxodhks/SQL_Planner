@@ -2,8 +2,8 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  width: 640px;
-  max-height: calc(100vh - 64px);
+  width: min(640px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
   overflow: auto;
 }
 
@@ -25,7 +25,7 @@
 
 .import-column {
   display: grid;
-  grid-template-columns: 1fr 1.3fr 110px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) 96px;
   gap: 8px;
   align-items: center;
 }
