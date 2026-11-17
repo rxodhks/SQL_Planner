@@ -35,7 +35,7 @@ jobs:
           java-version: "25"
       - uses: gradle/actions/setup-gradle@v4
       - run: java -version
-      - run: ./gradlew test --no-daemon -Porg.gradle.java.installations.auto-detect=false
+      - run: ./gradlew test --no-daemon -Porg.gradle.java.installations.auto-detect=false --warning-mode all
 
 
   web:
