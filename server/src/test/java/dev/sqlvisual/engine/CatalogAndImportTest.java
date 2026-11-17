@@ -30,7 +30,7 @@ class CatalogAndImportTest {
             new CsvColumn("이름", "이름", ColumnType.TEXT, 3, 0),
             new CsvColumn("price", "PRICE", ColumnType.DECIMAL, 6, 2),
             new CsvColumn("day", "DAY_", ColumnType.DATE, 10, 0),
-            new CsvColumn("at", "AT", ColumnType.TIMESTAMP, 19, 0));
+            new CsvColumn("at", "AT_", ColumnType.TIMESTAMP, 19, 0));
 
     private static List<List<String>> rows() {
         return List.of(
@@ -41,7 +41,7 @@ class CatalogAndImportTest {
     private void imports() {
         long n = engine.importRows("PEOPLE", COLUMNS, rows().iterator());
         assertThat(n).isEqualTo(2);
-        QueryResult r = engine.execute("SELECT ID, 이름, PRICE, DAY_, AT FROM PEOPLE ORDER BY ID", 10);
+        QueryResult r = engine.execute("SELECT ID, 이름, PRICE, DAY_, AT_ FROM PEOPLE ORDER BY ID", 10);
         assertThat(r.rows().get(0).get(0)).isEqualTo(1L);
         assertThat(r.rows().get(0).get(1)).isEqualTo("김하늘");
         assertThat(r.rows().get(0).get(2)).isEqualTo("1200.5");
@@ -54,7 +54,7 @@ class CatalogAndImportTest {
 
         List<TableInfo> tables = engine.listTables();
         TableInfo people = tables.stream().filter(t -> t.name().equalsIgnoreCase("PEOPLE")).findFirst().orElseThrow();
-        assertThat(people.columns().stream().map(c -> c.name().toUpperCase())).containsExactly("ID", "이름", "PRICE", "DAY_", "AT");
+        assertThat(people.columns().stream().map(c -> c.name().toUpperCase())).containsExactly("ID", "이름", "PRICE", "DAY_", "AT_");
     }
 
     @Test
