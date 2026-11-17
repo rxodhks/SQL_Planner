@@ -1,0 +1,230 @@
+.diagram {
+  position: relative;
+  height: 320px;
+  margin: 0 -8px;
+}
+
+.diagram .react-flow {
+  background: transparent;
+}
+
+/* 테이블 상자: 머리(테이블 이름) + 컬럼 줄 */
+.erd-node {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: 11px var(--font-mono);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 160ms, opacity 160ms, box-shadow 160ms;
+}
+
+.erd-head {
+  flex: 0 0 26px;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  background: #23252c;
+  border-bottom: 1px solid var(--line);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.erd-row {
+  flex: 0 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  color: var(--text-soft);
+  white-space: nowrap;
+}
+
+.erd-row + .erd-row {
+  border-top: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.erd-row.key,
+.erd-row.fk {
+  color: var(--text);
+}
+
+.erd-mark {
+  flex: 0 0 18px;
+  font-size: 9px;
+  color: var(--accent-soft);
+  text-align: center;
+}
+
+.erd-mark.fk-too {
+  flex-basis: auto;
+}
+
+.erd-col {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.erd-more {
+  flex: 0 0 20px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  background: transparent;
+  color: var(--text-muted);
+  font: 10px var(--font-mono);
+  text-align: left;
+  padding: 0 8px 0 32px;
+  cursor: pointer;
+}
+
+.erd-more:hover {
+  color: var(--accent-soft);
+}
+
+.erd-node.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.erd-node.selected .erd-head {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.erd-node.linked {
+  border-color: #4a5570;
+}
+
+.erd-node.linked .erd-head {
+  color: var(--accent-soft);
+}
+
+.erd-node.dim {
+  opacity: 0.4;
+}
+
+/* 선: 직각 배선, 교차는 반원 다리, 자식 쪽 까마귀발, 부모 쪽 막대 */
+.erd-lines {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.erd-edge {
+  cursor: pointer;
+  transition: opacity 160ms;
+}
+
+.erd-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+}
+
+.erd-line,
+.erd-foot,
+.erd-one {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.erd-edge.inferred .erd-line {
+  stroke-dasharray: 4 5;
+}
+
+.erd-edge.faded {
+  opacity: 0.15;
+}
+
+.erd-edge.active .erd-line,
+.erd-edge.active .erd-foot,
+.erd-edge.active .erd-one {
+  stroke: var(--flow);
+  stroke-width: 2;
+}
+
+.erd-edge.chosen .erd-line {
+  stroke-width: 2.6;
+}
+
+.erd-edge:hover .erd-line {
+  stroke-width: 2.4;
+}
+
+.rel-flow {
+  stroke: var(--flow-glow);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 2 12;
+  filter: drop-shadow(0 0 3px var(--flow));
+  animation: rel-flow 0.9s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes rel-flow {
+  to {
+    stroke-dashoffset: -14;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rel-flow {
+    animation: none;
+  }
+}
+
+/* 크게 보기 */
+.erd-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  background: rgba(8, 9, 12, 0.72);
+}
+
+.erd-large {
+  width: min(1280px, calc(100vw - 48px));
+  height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--frame, #0f1013);
+  overflow: hidden;
+}
+
+.erd-large-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.erd-large-head h2 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.erd-large-head .btn {
+  margin-left: auto;
+}
+
+.erd-large .diagram {
+  flex: 1;
+  height: auto;
+  margin: 0;
+}

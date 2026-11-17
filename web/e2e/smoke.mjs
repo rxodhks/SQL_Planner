@@ -192,9 +192,34 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
   const diagram = page.getByRole('group', { name: '관계도 그림' })
   await diagram.locator('.table-node.selected', { hasText: 'R_ORDERS' }).waitFor()
   expect(await diagram.locator('.table-node.linked', { hasText: 'R_CUSTOMERS' }).count() === 1, 'R_CUSTOMERS 강조 안 됨')
-  expect(await diagram.locator('.table-node.dim', { hasText: 'DEPT' }).count() >= 1, 'DEPT가 흐려지지 않음')
+  expect(await diagram.locator('.table-node', { hasText: 'DEPT' }).count() === 0, '다른 묶음의 DEPT가 관계도에 보임')
+  // ERD: 상자 안에 관계 컬럼 줄, 선은 직각 + 까마귀발
+  const orders = diagram.locator('.table-node', { hasText: 'R_ORDERS' })
+  expect(await orders.locator('.erd-row.fk', { hasText: 'CUSTOMER_ID' }).count() === 1, 'R_ORDERS의 FK 줄이 없음')
+  const line = diagram.locator('[data-relation="R_ORDERS.CUSTOMER_ID->R_CUSTOMERS.CUSTOMER_ID"]')
+  await line.locator('.erd-foot').waitFor({ state: 'attached' })
+  const d = await line.locator('.erd-line').getAttribute('d')
+  expect(/^M [\d.-]+ [\d.-]+( L [\d.-]+ [\d.-]+)+$/.test(d ?? ''), `선 경로: ${d}`)
   expect((await list.innerText()).includes('연결된 묶음 · 2'), await list.innerText())
   await shot('02d-relations')
+
+  // 다른 묶음의 테이블을 고르면 그 묶음만
+  await list.getByRole('button', { name: 'EMP', exact: true }).click()
+  await diagram.locator('.table-node.selected', { hasText: 'EMP' }).waitFor()
+  await diagram.locator('.table-node', { hasText: 'R_ORDERS' }).waitFor({ state: 'detached' })
+  expect(await diagram.locator('.table-node.linked', { hasText: 'DEPT' }).count() === 1, 'EMP 묶음에 DEPT가 없음')
+  await shot('02e-relations-other-group')
+
+  // 크게 보기
+  const panel = page.getByRole('region', { name: '관계도' })
+  await panel.getByRole('button', { name: '관계도 크게 보기' }).click()
+  const large = page.getByRole('dialog', { name: '관계도 크게 보기' })
+  await large.locator('.table-node', { hasText: 'DEPT' }).waitFor()
+  await shot('02f-relations-large')
+  await page.keyboard.press('Escape')
+  await large.waitFor({ state: 'detached' })
+  await list.getByRole('button', { name: 'R_ORDERS', exact: true }).click()
+  await diagram.locator('.table-node.selected', { hasText: 'R_ORDERS' }).waitFor()
 })
 
 await check('H2: 추정 관계 지우기와 직접 추가', async () => {

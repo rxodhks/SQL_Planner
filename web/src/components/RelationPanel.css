@@ -8,110 +8,6 @@
   font-size: 12px;
 }
 
-.diagram {
-  height: 300px;
-  margin: 0 -8px;
-}
-
-.diagram .react-flow {
-  background: transparent;
-}
-
-.table-node {
-  display: grid;
-  place-items: center;
-  padding: 0 8px;
-  border-radius: 999px;
-  background: #23252c;
-  color: var(--text);
-  font: 11px var(--font-mono);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  cursor: pointer;
-  transition: background 160ms, color 160ms, opacity 160ms;
-}
-
-.table-node span {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.table-node.selected {
-  background: var(--accent);
-  color: var(--accent-text);
-  font-weight: 500;
-}
-
-.table-node.linked {
-  color: var(--accent-soft);
-}
-
-.table-node.dim {
-  background: transparent;
-  color: var(--text-muted);
-}
-
-.node-handle {
-  opacity: 0;
-  pointer-events: none;
-}
-
-.rel-edge .react-flow__edge-path {
-  stroke: var(--accent);
-  stroke-width: 1.4;
-}
-
-.rel-edge.faded {
-  opacity: 0.15;
-}
-
-/* 고른 묶음의 관계: 색이 바뀌고, 빛나는 점이 부모 → 자식 방향으로 흐른다. */
-.rel-edge.active .react-flow__edge-path {
-  stroke: var(--flow);
-  stroke-width: 2;
-}
-
-.rel-edge.active .react-flow__edge-text {
-  fill: var(--flow);
-}
-
-.rel-flow {
-  stroke: var(--flow-glow);
-  stroke-width: 3;
-  stroke-linecap: round;
-  stroke-dasharray: 2 12;
-  filter: drop-shadow(0 0 3px var(--flow));
-  animation: rel-flow 0.9s linear infinite;
-  pointer-events: none;
-}
-
-@keyframes rel-flow {
-  to {
-    stroke-dashoffset: -14;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .rel-flow {
-    animation: none;
-  }
-}
-
-.rel-edge.chosen .react-flow__edge-path {
-  stroke-width: 2.6;
-}
-
-.rel-edge .react-flow__edge-text {
-  fill: var(--text-soft);
-  font: 10px var(--font-mono);
-}
-
-.rel-edge .react-flow__edge-textbg {
-  fill: var(--surface);
-}
-
 .legend {
   display: flex;
   flex-direction: column;
@@ -223,4 +119,18 @@
   background: var(--bg);
   color: var(--text);
   font: 11px var(--font-mono);
+}
+
+.relations-large {
+  margin-left: auto;
+  align-self: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font-size: 14px;
+}
+
+.erd-tip {
+  margin: 4px 0 0;
+  font-size: 11px;
 }

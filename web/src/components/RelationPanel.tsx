@@ -1,19 +1,7 @@
-import {
-  BaseEdge,
-  getBezierPath,
-  Handle,
-  Position,
-  ReactFlow,
-  type Edge,
-  type EdgeProps,
-  type Node,
-  type NodeProps,
-} from '@xyflow/react'
-import '@xyflow/react/dist/style.css'
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react'
 import { addRelation, removeRelation, type Relation, type TableInfo } from '../api'
-import { groupOf, type Groups } from '../graph'
-import { layoutTables, NODE_H, NODE_W } from '../layout'
+import ErdDiagram, { type NodeState } from '../erd/ErdDiagram'
+import { groupOf, scopeOf, type Groups } from '../graph'
 import { joinSql } from '../sqlBuilders'
 import './RelationPanel.css'
 
@@ -28,25 +16,7 @@ type Props = {
   onWriteJoin?: (sql: string) => void
 }
 
-type TableNodeData = { label: string; state: 'selected' | 'linked' | 'dim' | 'normal' }
-
-function TableNode({ data }: NodeProps<Node<TableNodeData>>) {
-  return (
-    <div className={`table-node ${data.state}`} style={{ width: NODE_W, height: NODE_H }}>
-      <Handle id="top-in" type="target" position={Position.Top} className="node-handle" />
-      <Handle id="top-out" type="source" position={Position.Top} className="node-handle" />
-      <span>{data.label}</span>
-      <Handle id="bottom-in" type="target" position={Position.Bottom} className="node-handle" />
-      <Handle id="bottom-out" type="source" position={Position.Bottom} className="node-handle" />
-    </div>
-  )
-}
-
-const nodeTypes = { table: TableNode }
-
 type EdgeState = 'normal' | 'active' | 'faded'
-type FlowEdgeData = { state: EdgeState }
-
 /**
  * 관계를 하나 고르면 그 선만 흐르고 나머지는 흐려진다.
  * 그렇지 않으면 고른 테이블의 묶음 안에 있는 관계가 흐른다.
@@ -64,31 +34,6 @@ export function explain(r: Relation): string {
   const pct = Math.round((r.matchRate ?? 0) * 100)
   return `${r.from.table}.${r.from.column} 값의 ${pct}%가 ${r.to.table}.${r.to.column}에 있어서 이어진 것으로 추정했습니다`
 }
-
-/** 기본 선(실선·점선은 종류대로) 위에, 강조할 때만 빛나는 점이 부모에서 자식 쪽으로 흐르는 선을 겹쳐 그린다. */
-function FlowEdge(props: EdgeProps<Edge<FlowEdgeData>>) {
-  const [path, labelX, labelY] = getBezierPath(props)
-  const active = props.data?.state === 'active'
-  return (
-    <>
-      <BaseEdge
-        id={props.id}
-        path={path}
-        style={props.style}
-        label={props.label}
-        labelX={labelX}
-        labelY={labelY}
-        labelShowBg
-        labelBgPadding={[4, 2]}
-        labelBgBorderRadius={4}
-        interactionWidth={16}
-      />
-      {active && <path d={path} className="rel-flow" fill="none" />}
-    </>
-  )
-}
-
-const edgeTypes = { flow: FlowEdge }
 
 export function describe(r: Relation): string {
   if (r.kind === 'DECLARED') return '외래 키'
@@ -118,67 +63,58 @@ export default function RelationPanel({
 
   const names = useMemo(() => tables.map((t) => t.name), [tables])
   const linked = useMemo(() => new Set(groupOf(selected, groups)), [selected, groups])
-  // 다른 테이블을 고르면 고른 관계는 풀린다.
   const chosenRel = relations.find((r) => r.id === chosen) ?? null
-  const positions = useMemo(() => layoutTables(names, relations, groups), [names, relations, groups])
-  const box = useRef<HTMLDivElement>(null)
-  const [size, setSize] = useState({ w: 240, h: 300 })
-  useEffect(() => {
-    const el = box.current
-    if (!el) return
-    const measure = () => {
-      const r = el.getBoundingClientRect()
-      if (r.width > 0 && r.height > 0) setSize({ w: Math.round(r.width), h: Math.round(r.height) })
-    }
-    measure()
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-  const viewport = useMemo(() => fitInto(positions, size.w, size.h), [positions, size])
-
-  const nodes: Node<TableNodeData>[] = names.map((name) => ({
-    id: name,
-    type: 'table',
-    position: positions[name] ?? { x: 0, y: 0 },
-    width: NODE_W,
-    height: NODE_H,
-    data: {
-      label: name,
-      state: chosenRel
-        ? name === chosenRel.from.table || name === chosenRel.to.table
-          ? 'linked'
-          : 'dim'
-        : !selected
-          ? 'normal'
-          : name === selected
-            ? 'selected'
-            : linked.has(name)
-              ? 'linked'
-              : 'dim',
-    },
-    draggable: true,
-  }))
-
-  const edges: Edge[] = relations
-    .filter((r) => r.from.table !== r.to.table && positions[r.from.table] && positions[r.to.table])
-    .map((r) => {
-      const state = edgeState(r, selected, linked, chosen)
-      // 위에 있는 노드의 아래쪽에서 나가 아래 노드의 위쪽으로 들어가게 해 선이 꼬이지 않게 한다.
-      const down = positions[r.to.table].y <= positions[r.from.table].y
-      return {
-        id: r.id,
-        source: r.to.table,
-        target: r.from.table,
-        sourceHandle: down ? 'bottom-out' : 'top-out',
-        targetHandle: down ? 'top-in' : 'bottom-in',
-        label: r.kind === 'DECLARED' ? undefined : r.kind === 'MANUAL' ? '직접' : `${Math.round((r.matchRate ?? 0) * 100)}%`,
-        type: 'flow',
-        data: { state },
-        className: `rel-edge ${r.kind.toLowerCase()} ${state}${chosen === r.id ? ' chosen' : ''}`,
-        style: r.kind === 'INFERRED' ? { strokeDasharray: '4 5' } : undefined,
-      }
+  // 테이블을 고르면 그 묶음만 그린다. 관계를 고르면 그 관계가 속한 묶음을 그린다.
+  const focus = chosenRel ? chosenRel.from.table : selected
+  const scope = useMemo(() => scopeOf(focus, names, relations, groups), [focus, names, relations, groups])
+  const scopeTables = useMemo(() => {
+    const keep = new Set(scope.tables)
+    return tables.filter((t) => keep.has(t.name))
+  }, [tables, scope])
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const toggle = useCallback((t: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(t)) next.delete(t)
+      else next.add(t)
+      return next
     })
+  }, [])
+  const [large, setLarge] = useState(false)
+  useEffect(() => {
+    if (!large) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLarge(false)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [large])
+
+  const nodeState = (name: string): NodeState =>
+    chosenRel
+      ? name === chosenRel.from.table || name === chosenRel.to.table
+        ? 'linked'
+        : 'dim'
+      : !selected
+        ? 'normal'
+        : name === selected
+          ? 'selected'
+          : linked.has(name)
+            ? 'linked'
+            : 'dim'
+
+  const diagramProps = {
+    focus: chosenRel ? chosenRel.to.table : selected,
+    tables: scopeTables,
+    relations: scope.relations,
+    expanded,
+    chosen,
+    nodeState,
+    lineState: (r: Relation) => edgeState(r, selected, linked, chosen),
+    onSelect,
+    onChoose: (id: string) => setChosen(id),
+    onToggle: toggle,
+  }
 
   if (tables.length < 2) {
     return (
@@ -221,23 +157,30 @@ export default function RelationPanel({
       <div className="relations-head win-head">
         <h2 className="panel-title">관계도</h2>
         {loading && <span className="muted relations-loading">관계를 찾는 중…</span>}
+        <button className="btn small relations-large" aria-label="관계도 크게 보기" title="크게 보기" onClick={() => setLarge(true)}>
+          ⤢
+        </button>
       </div>
 
-      <div className="diagram" role="group" aria-label="관계도 그림" ref={box}>
-        <ReactFlow
-          key={`${size.w}x${size.h}:${names.join(',')}:${relations.length}`}
-          nodes={nodes}
-          edges={edges}
-          nodeTypes={nodeTypes}
-          edgeTypes={edgeTypes}
-          defaultViewport={viewport}
-          minZoom={0.2}
-          nodesConnectable={false}
-          proOptions={{ hideAttribution: true }}
-          onNodeClick={(_, n) => onSelect(n.id)}
-          onEdgeClick={(_, e) => setChosen(e.id)}
-        />
-      </div>
+      <ErdDiagram label="관계도 그림" {...diagramProps} />
+      <p className="muted erd-tip">끌어서 옮기고 휠로 확대합니다 · ⤢ 크게 보기</p>
+
+      {large && (
+        <div className="erd-overlay" onClick={() => setLarge(false)}>
+          <div className="erd-large" role="dialog" aria-modal="true" aria-label="관계도 크게 보기" onClick={(e) => e.stopPropagation()}>
+            <div className="erd-large-head">
+              <h2>관계도</h2>
+              <span className="muted">
+                {focus ? `${focus}이(가) 속한 묶음` : '전체'} · 테이블 {scopeTables.length}개
+              </span>
+              <button className="btn small" onClick={() => setLarge(false)} autoFocus>
+                닫기
+              </button>
+            </div>
+            <ErdDiagram label="큰 관계도 그림" {...diagramProps} />
+          </div>
+        </div>
+      )}
 
       <div className="legend">
         <span>
@@ -335,19 +278,6 @@ export default function RelationPanel({
       )}
     </>
   )
-}
-
-/** 모든 노드가 보이도록 확대 비율과 위치를 정한다(최대 1배). */
-function fitInto(positions: Record<string, { x: number; y: number }>, w: number, h: number) {
-  const pts = Object.values(positions)
-  if (pts.length === 0) return { x: 0, y: 0, zoom: 1 }
-  const minX = Math.min(...pts.map((p) => p.x))
-  const minY = Math.min(...pts.map((p) => p.y))
-  const bw = Math.max(...pts.map((p) => p.x)) + NODE_W - minX
-  const bh = Math.max(...pts.map((p) => p.y)) + NODE_H - minY
-  const pad = 12
-  const zoom = Math.min(1, (w - pad * 2) / bw, (h - pad * 2) / bh)
-  return { x: (w - bw * zoom) / 2 - minX * zoom, y: (h - bh * zoom) / 2 - minY * zoom, zoom }
 }
 
 function split(value: string): [string, string] {
