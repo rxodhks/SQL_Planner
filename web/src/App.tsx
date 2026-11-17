@@ -1,5 +1,18 @@
-import { useCallback, useEffect, useState } from 'react'
-import { commit, disconnect, getSession, rollback, runQuery, type SessionState } from './api'
+import { useCallback, useEffect, useState, type DragEvent } from 'react'
+import {
+  commit,
+  disconnect,
+  getSession,
+  listTables,
+  previewCsv,
+  rollback,
+  runQuery,
+  type SessionState,
+  type TableInfo,
+} from './api'
+import { isCsvFile } from './columnTypes'
+import ImportDialog, { type ImportState } from './components/ImportDialog'
+import TableList from './components/TableList'
 import ConnectionDialog from './components/ConnectionDialog'
 import ResultGrid, { type ResultState } from './components/ResultGrid'
 import SqlEditor, { sqlToRun } from './components/SqlEditor'
@@ -12,6 +25,56 @@ export default function App() {
   const [selection, setSelection] = useState({ from: 0, to: 0 })
   const [result, setResult] = useState<ResultState>({ kind: 'idle' })
   const running = result.kind === 'running'
+  const [tables, setTables] = useState<TableInfo[] | null>(null)
+  const [tablesError, setTablesError] = useState<string | null>(null)
+  const [importState, setImportState] = useState<ImportState | null>(null)
+  const [dragging, setDragging] = useState(false)
+
+  const refreshTables = useCallback(async () => {
+    try {
+      setTables((await listTables()) ?? [])
+      setTablesError(null)
+    } catch (e) {
+      setTables(null)
+      setTablesError(e instanceof Error ? e.message : String(e))
+    }
+  }, [])
+
+  useEffect(() => {
+    if (session.connected) {
+      void refreshTables()
+    } else {
+      setTables(null)
+      setTablesError(null)
+    }
+  }, [session, refreshTables])
+
+  async function startImport(file: File) {
+    setImportState({ kind: 'loading', fileName: file.name })
+    try {
+      setImportState({ kind: 'ready', preview: await previewCsv(file) })
+    } catch (e) {
+      setImportState({ kind: 'failed', fileName: file.name, message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  function onDragOver(e: DragEvent) {
+    if (!e.dataTransfer?.types?.includes('Files')) return
+    e.preventDefault()
+    setDragging(true)
+  }
+
+  function onDrop(e: DragEvent) {
+    e.preventDefault()
+    setDragging(false)
+    const file = e.dataTransfer?.files?.[0]
+    if (!file) return
+    if (!isCsvFile(file)) {
+      setStatus('CSV(.csv, .tsv, .txt) 파일만 가져올 수 있습니다')
+      return
+    }
+    void startImport(file)
+  }
 
   async function run(sql: string) {
     if (running || sql.trim() === '') return
@@ -21,7 +84,9 @@ export default function App() {
     }
     setResult({ kind: 'running' })
     try {
-      setResult({ kind: 'done', result: await runQuery(sql) })
+      const done = await runQuery(sql)
+      setResult({ kind: 'done', result: done })
+      if (done.columns.length === 0) void refreshTables()
     } catch (e) {
       setResult({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
     }
@@ -45,7 +110,15 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div
+      className="app"
+      data-testid="app"
+      onDragOver={onDragOver}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragging(false)
+      }}
+      onDrop={onDrop}
+    >
       <header className="header">
         <div className="brand">SQL Planner</div>
 
@@ -100,8 +173,7 @@ export default function App() {
         <nav className="stripe" aria-label="도구 창" />
 
         <section className="side" aria-label="테이블">
-          <h2 className="panel-title">테이블</h2>
-          <p className="placeholder">이후 단계에서 추가됩니다</p>
+          <TableList tables={tables} error={session.connected ? tablesError : null} onFile={startImport} />
         </section>
 
         <main className="center">
@@ -138,6 +210,21 @@ export default function App() {
         <span>{session.connected ? session.label : '연결 안 됨'}</span>
         <span role="status">{status}</span>
       </footer>
+
+      {importState && (
+        <ImportDialog
+          key={importState.kind === 'ready' ? importState.preview.id : importState.kind}
+          state={importState}
+          onClose={() => setImportState(null)}
+          onImported={(r) => {
+            setImportState(null)
+            setStatus(`${r.tableName} 테이블을 만들고 ${r.rowCount.toLocaleString('ko-KR')}행을 넣었습니다`)
+            void refreshTables()
+          }}
+        />
+      )}
+
+      {dragging && <div className="drop-hint">CSV를 놓으면 테이블로 가져옵니다</div>}
 
       <ConnectionDialog
         open={dialogOpen}
