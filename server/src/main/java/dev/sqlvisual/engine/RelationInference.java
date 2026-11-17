@@ -73,8 +73,8 @@ public final class RelationInference {
                     continue; // 부모 값이 너무 적어 90%를 채울 수 없다.
                 }
                 int score = nameScore(child, p);
-                if (score == 2 && !checkUnnamed) {
-                    continue;
+                if (score == 2 && (!checkUnnamed || !looksLikeReference(child))) {
+                    continue; // 이름이 안 맞는 숫자 컬럼(수량·금액)은 작은 키 값과 우연히 겹친다.
                 }
                 parents.add(p);
             }
@@ -133,6 +133,15 @@ public final class RelationInference {
             return 1;
         }
         return 2;
+    }
+
+    /** 이름이 안 맞는 후보까지 볼 자식 컬럼: 문자 컬럼이거나 이름이 ID·번호·코드처럼 보이는 숫자 컬럼. */
+    static boolean looksLikeReference(Col child) {
+        if (child.category() == Category.TEXT) {
+            return true;
+        }
+        String c = child.column().toUpperCase(Locale.ROOT);
+        return !stem(c).equals(c) || List.of("ID", "NO", "CODE", "CD", "KEY").contains(c);
     }
 
     private static String stem(String name) {
