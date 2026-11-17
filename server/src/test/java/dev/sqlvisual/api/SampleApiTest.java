@@ -244,7 +244,7 @@ class SampleApiTest {
                 "CSVWRITE('/tmp/x.csv', 'SELECT 1') > 0",
                 "FILE_WRITE('x', '/tmp/x') > 0",
                 "DBMS_LOCK.SLEEP(1) IS NULL",
-                "o.ORDER_NO = 1 UNION SELECT 1 FROM DUAL"}) {
+                "1=1) THEN 1 ELSE 0 END FROM DUAL --"}) {
             String json = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(
                     java.util.Map.of("table", "S_ORDERS", "alias", "o", "where", where));
             call("/api/sample/table", json)
@@ -253,6 +253,12 @@ class SampleApiTest {
         }
         org.assertj.core.api.Assertions.assertThat(manager.current().execute("SELECT COUNT(*) FROM S_ORDERS", 1).rows())
                 .containsExactly(java.util.List.of(6L));
+    }
+
+    @Test
+    void readOnlySubqueriesAreAllowed() throws Exception {
+        body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\",\"where\":"
+                + "\"o.CUSTOMER_ID IN (SELECT CUSTOMER_ID FROM S_CUSTOMERS UNION SELECT 'C9' FROM DUAL)\"}");
     }
 
     @Test
