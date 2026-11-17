@@ -229,6 +229,38 @@
   border-radius: 4px;
 }
 
+.live-info {
+  color: var(--text-soft);
+}
+
+/* WHERE 판정을 기다리는 표: 행 배경이 위에서 아래로 차례로 은은하게 빛나며 걸러질 준비를 한다.
+   행을 움직이면 세로 구분선이 어긋나므로 위치는 바꾸지 않는다. */
+.live-table.awaiting tbody td {
+  animation: live-await 1.4s ease-in-out infinite;
+}
+
+.live-table.awaiting tbody tr:nth-child(2) td {
+  animation-delay: 0.12s;
+}
+
+.live-table.awaiting tbody tr:nth-child(3) td {
+  animation-delay: 0.24s;
+}
+
+.live-table.awaiting tbody tr:nth-child(4) td {
+  animation-delay: 0.36s;
+}
+
+.live-table.awaiting tbody tr:nth-child(5) td {
+  animation-delay: 0.48s;
+}
+
+@keyframes live-await {
+  50% {
+    background-color: rgb(138 180 255 / 0.08);
+  }
+}
+
 .live-note {
   color: var(--text-muted);
 }
@@ -239,6 +271,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .live-table tr.skeleton span,
+  .live-table.awaiting tbody td,
   .live-wait::after {
     animation: none;
   }

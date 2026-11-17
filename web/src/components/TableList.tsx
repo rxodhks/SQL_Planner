@@ -101,7 +101,7 @@ export default function TableList({ tables, groups, selected = null, error, onFi
 
   return (
     <>
-      <div className="tables-head">
+      <div className="tables-head win-head">
         <h2 className="panel-title">테이블</h2>
         {tables && <span className="muted tables-count">{tables.length}개</span>}
         <div className="spacer" />

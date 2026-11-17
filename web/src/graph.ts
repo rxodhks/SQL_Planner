@@ -45,3 +45,21 @@ export function groupOf(table: string | null, g: Groups): string[] {
   if (!table) return []
   return g.groups.find((group) => group.includes(table)) ?? [table]
 }
+
+/**
+ * 관계도에 그릴 범위. 테이블을 고르면 그 테이블이 속한 묶음만, 고르지 않았으면 전부.
+ * 테이블 순서는 원래 목록 순서를 따른다.
+ */
+export function scopeOf(
+  selected: string | null,
+  tables: string[],
+  relations: Relation[],
+  g: Groups,
+): { tables: string[]; relations: Relation[] } {
+  if (!selected || !tables.includes(selected)) return { tables, relations }
+  const keep = new Set(groupOf(selected, g))
+  return {
+    tables: tables.filter((t) => keep.has(t)),
+    relations: relations.filter((r) => keep.has(r.from.table) && keep.has(r.to.table)),
+  }
+}

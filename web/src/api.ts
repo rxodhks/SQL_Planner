@@ -100,19 +100,33 @@ export const removeRelation = async (id: string): Promise<void> => {
   await call(`/api/relations/${encodeURIComponent(id)}`, 'DELETE')
 }
 
-/** 캔버스용 대표 행(최대 5행). */
-export type TableSample = { table: string; columns: string[]; rows: CellValue[][] }
+/** 캔버스용 대표 행(최대 5행). keep: WHERE를 함께 보냈을 때 행마다 DB가 판정한 통과 여부. */
+export type TableSample = { table: string; columns: string[]; rows: CellValue[][]; keep?: boolean[] | null }
 
-export type JoinSampleRequest = { left: string; right: string; leftColumn: string; rightColumn: string }
+/** WHERE 판정을 함께 물을 때. alias는 조건에서 테이블을 부르는 이름(쓴 그대로). */
+export type SampleFilter = { where: string; alias: string | null }
 
-/** 짝 있는 행(실제 INNER JOIN 결과)과 양쪽의 짝 없는 행. */
+export type JoinSampleRequest = {
+  left: string
+  right: string
+  leftColumn: string
+  rightColumn: string
+  where?: string
+  leftAlias?: string | null
+  rightAlias?: string | null
+}
+
+/** 짝 있는 행(실제 INNER JOIN 결과)과 양쪽의 짝 없는 행. keep 값은 WHERE를 보냈을 때만 있다. */
 export type JoinSample = {
   left: { table: string; columns: string[] }
   right: { table: string; columns: string[] }
-  matched: { left: CellValue[]; right: CellValue[] }[]
+  matched: { left: CellValue[]; right: CellValue[]; keep?: boolean | null }[]
   leftOnly: CellValue[][]
   rightOnly: CellValue[][]
+  leftOnlyKeep?: boolean[] | null
+  rightOnlyKeep?: boolean[] | null
 }
 
-export const sampleTable = (table: string) => call<TableSample>('/api/sample/table', 'POST', { table })
+export const sampleTable = (table: string, filter?: SampleFilter) =>
+  call<TableSample>('/api/sample/table', 'POST', filter ? { table, where: filter.where, alias: filter.alias } : { table })
 export const sampleJoin = (request: JoinSampleRequest) => call<JoinSample>('/api/sample/join', 'POST', request)

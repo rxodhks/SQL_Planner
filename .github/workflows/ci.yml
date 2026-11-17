@@ -20,6 +20,23 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: ./gradlew test --no-daemon
 
+  # 사용자 PC처럼 자바 25만 있는 상황: Gradle이 25 위에서 돌고,
+  # 자바 21 툴체인은 자동으로 내려받아야 한다(설치된 JDK 자동 탐지 끔).
+  server-jdk25:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: gradle/actions/setup-gradle@v4
+      - run: java -version
+      - run: ./gradlew test --no-daemon -Dorg.gradle.java.installations.auto-detect=false --warning-mode all
+
 
   web:
     runs-on: ubuntu-latest

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Relation } from './api'
-import { joinSql, onExample } from './sqlBuilders'
+import { joinSql, onExample, whereExample } from './sqlBuilders'
 
 const rel = (ft: string, fc: string, tt: string, tc: string): Relation => ({
   id: `${ft}.${fc}->${tt}.${tc}`,
@@ -45,5 +45,18 @@ describe('onExample', () => {
   })
   it('관계가 없으면 null', () => {
     expect(onExample({ name: 'ORDERS', alias: 'o' }, { name: 'PRODUCTS', alias: 'p' }, rels)).toBeNull()
+  })
+})
+
+describe('whereExample', () => {
+  it('숫자 컬럼이 있으면 대표 행의 가운데 값으로 크기 비교 (id 컬럼은 뒤로)', () => {
+    const sample = { columns: ['ORDER_ID', 'CUSTOMER_ID', 'AMOUNT'], rows: [[1001, 'C01', 52000], [1002, 'C02', 18000], [1003, 'C99', 74000]] }
+    expect(whereExample('o', sample)).toBe('WHERE o.AMOUNT >= 52000')
+  })
+  it('숫자 컬럼이 없으면 첫 글자 컬럼의 값으로 같음 비교', () => {
+    expect(whereExample('c', { columns: ['CUSTOMER_ID', 'NAME'], rows: [['C01', "O'Neil"]] })).toBe("WHERE c.CUSTOMER_ID = 'C01'")
+  })
+  it('행이 없으면 일반 예', () => {
+    expect(whereExample('o', { columns: ['A'], rows: [] })).toBe('WHERE o.컬럼 = 값')
   })
 })

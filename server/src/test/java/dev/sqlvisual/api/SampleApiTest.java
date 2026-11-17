@@ -161,4 +161,129 @@ class SampleApiTest {
         org.assertj.core.api.Assertions.assertThat(matched).as(body).isNotEmpty();
         org.assertj.core.api.Assertions.assertThat(ms).as("join sample took %d ms", ms).isLessThan(1500);
     }
+
+    // ── WHERE: 대표 행마다 DB가 조건 통과 여부(keep)를 판정한다 ──
+
+    private String body(String path, String json) throws Exception {
+        var response = call(path, json).andReturn().getResponse();
+        String text = response.getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
+        org.assertj.core.api.Assertions.assertThat(response.getStatus()).as(text).isEqualTo(200);
+        return text;
+    }
+
+    private static boolean truthy(Object v) {
+        return Boolean.TRUE.equals(v);
+    }
+
+    @Test
+    void tableSampleWithoutWhereHasNoKeep() throws Exception {
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.keep").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test
+    void tableSampleJudgesEachRowWithTheCondition() throws Exception {
+        String b = body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\",\"where\":\"o.ORDER_NO > 3\"}");
+        java.util.List<java.util.List<Object>> rows = com.jayway.jsonpath.JsonPath.read(b, "$.rows");
+        java.util.List<Object> keep = com.jayway.jsonpath.JsonPath.read(b, "$.keep");
+        org.assertj.core.api.Assertions.assertThat(rows).hasSize(5);
+        org.assertj.core.api.Assertions.assertThat(rows.get(0)).hasSize(2);
+        org.assertj.core.api.Assertions.assertThat(keep).hasSize(5);
+        for (int i = 0; i < rows.size(); i++) {
+            boolean expected = ((Number) rows.get(i).get(0)).intValue() > 3;
+            org.assertj.core.api.Assertions.assertThat(truthy(keep.get(i))).as(b).isEqualTo(expected);
+        }
+    }
+
+    @Test
+    void conditionMayCallTheTableByItsName() throws Exception {
+        body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"s_orders\",\"where\":\"s_orders.ORDER_NO = 1\"}");
+    }
+
+    @Test
+    void joinSampleJudgesPairsAndRowsWithoutPartners() throws Exception {
+        String b = body("/api/sample/join", "{\"left\":\"S_ORDERS\",\"right\":\"S_CUSTOMERS\","
+                + "\"leftColumn\":\"CUSTOMER_ID\",\"rightColumn\":\"CUSTOMER_ID\","
+                + "\"leftAlias\":\"o\",\"rightAlias\":\"c\",\"where\":\"c.NAME = 'a'\"}");
+        java.util.List<java.util.Map<String, Object>> matched = com.jayway.jsonpath.JsonPath.read(b, "$.matched");
+        org.assertj.core.api.Assertions.assertThat(matched).isNotEmpty();
+        for (var pair : matched) {
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> right = (java.util.List<Object>) pair.get("right");
+            org.assertj.core.api.Assertions.assertThat(truthy(pair.get("keep"))).as(b).isEqualTo("a".equals(right.get(1)));
+        }
+        // 짝 없는 주문은 고객 열이 NULL이므로 c.NAME = 'a'에 맞지 않는다.
+        java.util.List<Object> leftOnlyKeep = com.jayway.jsonpath.JsonPath.read(b, "$.leftOnlyKeep");
+        org.assertj.core.api.Assertions.assertThat(leftOnlyKeep).hasSize(2).allMatch(v -> !truthy(v));
+        java.util.List<Object> rightOnlyKeep = com.jayway.jsonpath.JsonPath.read(b, "$.rightOnlyKeep");
+        org.assertj.core.api.Assertions.assertThat(rightOnlyKeep).hasSize(1).allMatch(v -> !truthy(v));
+    }
+
+    @Test
+    void rowsWithoutPartnersAreJudgedWithNullsOnTheOtherSide() throws Exception {
+        String b = body("/api/sample/join", "{\"left\":\"S_ORDERS\",\"right\":\"S_CUSTOMERS\","
+                + "\"leftColumn\":\"CUSTOMER_ID\",\"rightColumn\":\"CUSTOMER_ID\","
+                + "\"leftAlias\":\"o\",\"rightAlias\":\"c\",\"where\":\"c.NAME IS NULL\"}");
+        java.util.List<Object> leftOnlyKeep = com.jayway.jsonpath.JsonPath.read(b, "$.leftOnlyKeep");
+        org.assertj.core.api.Assertions.assertThat(leftOnlyKeep).hasSize(2).allMatch(SampleApiTest::truthy);
+        java.util.List<Object> matchedKeep = com.jayway.jsonpath.JsonPath.read(b, "$.matched[*].keep");
+        org.assertj.core.api.Assertions.assertThat(matchedKeep).allMatch(v -> !truthy(v));
+        java.util.List<Object> leftOnlyIds = com.jayway.jsonpath.JsonPath.read(b, "$.leftOnly[*][0]");
+        org.assertj.core.api.Assertions.assertThat(leftOnlyIds).containsExactlyInAnyOrder(5, 6);
+    }
+
+    @Test
+    void conditionsThatCouldChangeDataAreNotRunWhileTyping() throws Exception {
+        sql("CREATE SEQUENCE IF NOT EXISTS S_SEQ");
+        for (String where : new String[] {
+                "1=1; DELETE FROM S_ORDERS",
+                "o.ORDER_NO IN (SELECT 1 FROM DUAL); DROP TABLE S_ORDERS",
+                "S_SEQ.NEXTVAL > 0",
+                "NEXT VALUE FOR S_SEQ > 0",
+                "CSVWRITE('/tmp/x.csv', 'SELECT 1') > 0",
+                "FILE_WRITE('x', '/tmp/x') > 0",
+                "DBMS_LOCK.SLEEP(1) IS NULL",
+                "1=1) THEN 1 ELSE 0 END FROM DUAL --"}) {
+            String json = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(
+                    java.util.Map.of("table", "S_ORDERS", "alias", "o", "where", where));
+            call("/api/sample/table", json)
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error", org.hamcrest.Matchers.startsWith("입력 중에는 미리 실행하지 않는 조건입니다")));
+        }
+        org.assertj.core.api.Assertions.assertThat(manager.current().execute("SELECT COUNT(*) FROM S_ORDERS", 1).rows())
+                .containsExactly(java.util.List.of(6L));
+    }
+
+    @Test
+    void readOnlySubqueriesAreAllowed() throws Exception {
+        body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\",\"where\":"
+                + "\"o.CUSTOMER_ID IN (SELECT CUSTOMER_ID FROM S_CUSTOMERS UNION SELECT 'C9' FROM DUAL)\"}");
+    }
+
+    @Test
+    void lineCommentAtTheEndOfTheConditionDoesNotSwallowTheRest() throws Exception {
+        String b = body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\",\"where\":\"o.ORDER_NO > 3 -- 큰 주문\"}");
+        java.util.List<Object> keep = com.jayway.jsonpath.JsonPath.read(b, "$.keep");
+        org.assertj.core.api.Assertions.assertThat(keep).hasSize(5);
+    }
+
+    @Test
+    void wordsInsideStringsAreAllowed() throws Exception {
+        body("/api/sample/table", "{\"table\":\"S_CUSTOMERS\",\"alias\":\"c\",\"where\":\"c.NAME <> 'delete; drop'\"}");
+    }
+
+    @Test
+    void unfinishedConditionComesBackAsDatabaseError() throws Exception {
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\",\"where\":\"o.ORDER_NO >\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", not(emptyString())));
+    }
+
+    @Test
+    void aliasMustBeAName() throws Exception {
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o WHERE 1=1 --\",\"where\":\"1=1\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("별칭은 이름 형태여야 합니다"));
+    }
 }

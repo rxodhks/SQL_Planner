@@ -1,5 +1,6 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
 import type { CellValue, JoinSample, TableSample } from '../api'
+import { whereExample } from '../sqlBuilders'
 import type { JoinKind, QueryShape, Slot } from './queryShape'
 import type { Load, Samples } from './useSamples'
 import './ChangeCanvas.css'
@@ -21,7 +22,8 @@ type TableView = {
   busy: boolean
   error: string | null
 }
-type Link = { from: number; to: number; kind: 'match' | 'null' }
+/** dropped: WHERE에 맞지 않아 결과에서 빠진 짝 */
+type Link = { from: number; to: number; kind: 'match' | 'null'; dropped?: boolean }
 
 /**
  * 쫀득한 스프링: 목표를 살짝 지나쳤다 돌아온다(감쇠비 약 0.55).
@@ -59,7 +61,15 @@ function tableView(slot: Extract<Slot, { kind: 'table' }>, load: Load<TableSampl
   }
 }
 
-type JoinView = { left: TableView; right: TableView; links: Link[]; combined: { columns: string[]; rows: RowView[] } }
+type JoinView = {
+  left: TableView
+  right: TableView
+  links: Link[]
+  combined: { columns: string[]; rows: RowView[] }
+  /** WHERE 판정 전 합쳐진 행 수와 그중 남은 수 */
+  total: number
+  kept: number
+}
 
 /**
  * DB가 고른 짝(matched)과 짝 없는 행으로 양쪽 테이블, 연결선, 합쳐진 테이블을 만든다.
@@ -73,9 +83,10 @@ function joinView(kind: JoinKind, data: JoinSample, base: TableView, right: Tabl
   const leftIndex = new Map<string, number>()
   const rightIndex = new Map<string, number>()
   const links: Link[] = []
-  const combined: { cells: CellValue[]; tone: Tone }[] = []
+  const combined: { cells: CellValue[]; tone: Tone; keep: boolean }[] = []
 
   for (const pair of data.matched) {
+    const keep = pair.keep !== false
     const lk = JSON.stringify(pair.left)
     const rk = JSON.stringify(pair.right)
     if (!leftIndex.has(lk)) {
@@ -86,8 +97,8 @@ function joinView(kind: JoinKind, data: JoinSample, base: TableView, right: Tabl
       rightIndex.set(rk, rightRows.length)
       rightRows.push({ cells: pair.right, tone: 'match' })
     }
-    links.push({ from: leftIndex.get(lk)!, to: rightIndex.get(rk)!, kind: 'match' })
-    combined.push({ cells: [...pair.left, ...pair.right], tone: 'plain' })
+    links.push({ from: leftIndex.get(lk)!, to: rightIndex.get(rk)!, kind: 'match', dropped: !keep })
+    combined.push({ cells: [...pair.left, ...pair.right], tone: 'plain', keep })
   }
   const lonelyLeft = data.leftOnly.map((cells) => {
     leftRows.push({ cells, tone: keepLeft ? 'lonely' : 'dim' })
@@ -100,32 +111,55 @@ function joinView(kind: JoinKind, data: JoinSample, base: TableView, right: Tabl
   if (keepLeft && lonelyLeft.length > 0) {
     const nullRow = rightRows.length
     rightRows.push({ cells: nulls(data.right.columns.length), tone: 'null' })
-    for (const i of lonelyLeft) {
-      links.push({ from: i, to: nullRow, kind: 'null' })
-      combined.push({ cells: [...leftRows[i].cells, ...nulls(data.right.columns.length)], tone: 'lonely' })
-    }
+    lonelyLeft.forEach((i, n) => {
+      const keep = data.leftOnlyKeep?.[n] !== false
+      links.push({ from: i, to: nullRow, kind: 'null', dropped: !keep })
+      combined.push({ cells: [...leftRows[i].cells, ...nulls(data.right.columns.length)], tone: 'lonely', keep })
+    })
   }
   if (keepRight && lonelyRight.length > 0) {
     const nullRow = leftRows.length
     leftRows.push({ cells: nulls(data.left.columns.length), tone: 'null' })
-    for (const j of lonelyRight) {
-      links.push({ from: nullRow, to: j, kind: 'null' })
-      combined.push({ cells: [...nulls(data.left.columns.length), ...rightRows[j].cells], tone: 'lonely' })
-    }
+    lonelyRight.forEach((j, n) => {
+      const keep = data.rightOnlyKeep?.[n] !== false
+      links.push({ from: nullRow, to: j, kind: 'null', dropped: !keep })
+      combined.push({ cells: [...nulls(data.left.columns.length), ...rightRows[j].cells], tone: 'lonely', keep })
+    })
   }
   return {
     left: { ...base, columns: data.left.columns, rows: keyed(leftRows, 'r'), busy: false, error: null },
     right: { ...right, columns: data.right.columns, rows: keyed(rightRows, 'r'), busy: false, error: null },
     links,
-    combined: { columns: [...data.left.columns, ...data.right.columns], rows: keyed(combined, 'c') },
+    combined: {
+      columns: [...data.left.columns, ...data.right.columns],
+      rows: keyed(
+        combined.filter((r) => r.keep),
+        'c',
+      ),
+    },
+    total: combined.length,
+    kept: combined.filter((r) => r.keep).length,
   }
 }
 
-function Table({ view, label, title, placeholderRows = 3 }: { view: Omit<TableView, 'name' | 'alias'>; label: string; title: React.ReactNode; placeholderRows?: number }) {
+function Table({
+  view,
+  label,
+  title,
+  placeholderRows = 3,
+  awaiting = false,
+}: {
+  view: Omit<TableView, 'name' | 'alias'>
+  label: string
+  title: React.ReactNode
+  placeholderRows?: number
+  /** WHERE 판정을 기다리는 표: 행이 걸러질 준비로 살짝 출렁인다 */
+  awaiting?: boolean
+}) {
   const skeleton = view.busy && view.rows.length === 0
   return (
     <motion.div
-      className="live-table"
+      className={awaiting ? 'live-table awaiting' : 'live-table'}
       layout
       initial={{ opacity: 0, x: -28, scale: 0.92 }}
       animate={{ opacity: 1, x: 0, scale: 1 }}
@@ -212,13 +246,15 @@ function Links({ links, rows }: { links: Link[]; rows: number }) {
           <motion.path
             key={`${l.kind}-${l.from}-${l.to}`}
             data-link={l.kind}
+            data-dropped={l.dropped ? 'true' : undefined}
             d={`M2 ${y1} C${mid} ${y1} ${mid} ${y2} ${LINK_W - 2} ${y2}`}
-            className={l.kind === 'match' ? 'link-match' : 'link-null'}
+            className={`${l.kind === 'match' ? 'link-match' : 'link-null'}${l.dropped ? ' link-dropped' : ''}`}
             // 실선은 그려 나가고, 점선은 왼쪽에서 고무줄처럼 늘어난다.
             // pathLength 애니메이션은 경로 길이를 1로 바꿔 점선 간격(3 5)을 없애므로 점선에는 쓰지 않는다.
             style={l.kind === 'null' ? { originX: 0, transformBox: 'fill-box' } : undefined}
             initial={l.kind === 'match' ? { pathLength: 0, opacity: 0 } : { scaleX: 0, opacity: 0 }}
-            animate={l.kind === 'match' ? { pathLength: 1, opacity: 1 } : { scaleX: 1, opacity: 1 }}
+            // 투명도는 Motion이 인라인으로 정하므로, 빠진 짝을 흐리게 하는 것도 여기서 한다(CSS opacity는 덮인다).
+            animate={l.kind === 'match' ? { pathLength: 1, opacity: l.dropped ? 0.22 : 1 } : { scaleX: 1, opacity: l.dropped ? 0.22 : 1 }}
             transition={{ ...spring(), delay: 0.04 * l.from }}
           />
         )
@@ -280,14 +316,20 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   let links: Link[] = []
   let combined: JoinView['combined'] | null = null
   let status: { text: string; tone: 'wait' | 'error' } | null = null
+  // WHERE를 DB가 판정한 결과가 있으면 그것으로 그린다(행은 판정 전과 같은 방식으로 고른 것).
+  const where = shape.where
+  const judged = where && samples.filtered.status === 'ready' ? samples.filtered.data : null
+  let counts: { total: number; kept: number } | null = null
 
   if (join && left && right && on) {
-    if (samples.join.status === 'ready') {
-      const v = joinView(join.kind, samples.join.data, left, right)
+    const joinData = judged && 'matched' in judged ? judged : samples.join.status === 'ready' ? samples.join.data : null
+    if (joinData) {
+      const v = joinView(join.kind, joinData, left, right)
       left = v.left
       right = v.right
       links = v.links
       combined = v.combined
+      if (joinData === judged) counts = { total: v.total, kept: v.kept }
     } else if (samples.join.status === 'error') {
       status = { text: `조건을 확인할 수 없습니다: ${samples.join.error}`, tone: 'error' }
     } else {
@@ -298,13 +340,57 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   }
   const showOnHelp = !!join && rightSlot?.kind === 'table' && base.kind === 'table' && !on && !join.issue
 
+  // 기준 테이블만 있을 때 WHERE: 조건에 맞지 않는 행이 기준 테이블에서 빠진다.
+  if (!join && left && judged && 'rows' in judged) {
+    const keep = judged.keep ?? []
+    const kept = judged.rows.filter((_, i) => keep[i] !== false)
+    left = { ...left, columns: judged.columns, rows: keyed(kept.map((cells) => ({ cells, tone: 'plain' as Tone })), 'r'), busy: false }
+    counts = { total: judged.rows.length, kept: kept.length }
+  }
+
+  let whereStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
+  let whereHelp: string | null = null
+  let awaiting = false
+  if (where && left) {
+    const joinPending = !!join && !(on && rightSlot?.kind === 'table')
+    if (where.blocked) {
+      whereStatus = {
+        text: `데이터를 바꿀 수 있는 조건(${where.blocked})은 입력 중에 미리 실행하지 않습니다. 실행 버튼으로 확인하세요`,
+        tone: 'error',
+      }
+    } else if (joinPending) {
+      whereStatus = { text: 'ON 조건을 먼저 완성하면 WHERE를 반영합니다', tone: 'wait' }
+    } else if (!where.complete) {
+      whereStatus = { text: 'WHERE 조건 입력 대기', tone: 'wait' }
+      const sample = samples.base.status === 'ready' ? samples.base.data : { columns: left.columns, rows: [] }
+      whereHelp = whereExample(where.baseCall ?? left.name, sample)
+      awaiting = true
+    } else if (samples.filtered.status === 'error') {
+      whereStatus = { text: `WHERE 조건을 아직 확인할 수 없습니다: ${samples.filtered.error}`, tone: 'info' }
+    } else if (counts) {
+      const { total, kept } = counts
+      const text =
+        kept === total
+          ? `대표 행 ${total}개가 모두 조건에 맞습니다`
+          : kept === 0
+            ? '대표 행 중 조건에 맞는 행이 없습니다'
+            : `대표 행 ${total}개 중 ${total - kept}개가 조건에 맞지 않아 빠졌습니다`
+      whereStatus = { text, tone: 'info' }
+    } else {
+      whereStatus = { text: '조건에 맞는 행을 고르는 중', tone: 'wait' }
+      awaiting = true
+    }
+  }
+  const awaitBase = awaiting && !join
+  const awaitCombined = awaiting && !!join
+
   const linkRows = Math.max(left?.rows.length ?? 0, right?.rows.length ?? 0)
   return (
     <>
       <div className="live-stage">
         <AnimatePresence mode="popLayout">
           {base.kind === 'table' && left && (
-            <Table key={`base-${left.name}`} view={left} label={`${left.name} 대표 행`} title={title(left.name, left.alias)} />
+            <Table key={`base-${left.name}`} view={left} label={`${left.name} 대표 행`} title={title(left.name, left.alias)} awaiting={awaitBase} />
           )}
           {base.kind === 'waiting' && <SlotBox key="base-wait" title="테이블 이름 입력 대기" />}
           {base.kind === 'typing' && <SlotBox key="base-typing" title="테이블 이름 입력 중" text={base.text} />}
@@ -325,6 +411,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
               key="combined"
               view={{ columns: combined.columns, rows: combined.rows, keyColumn: -1, busy: false, error: null }}
               label={`합쳐진 테이블 ${join.kind} JOIN 결과`}
+              awaiting={awaitCombined}
               title={
                 <span className="combined-title">
                   합쳐진 테이블 <span className="alias">{join.kind} JOIN 결과 일부</span>
@@ -339,6 +426,16 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
         {showOnHelp && (
           <p className="live-help">
             두 테이블에서 같은 값을 가진 컬럼끼리 =로 이어 주세요. 예: <code>{onExample ?? 'ON 기준.컬럼 = 조인.컬럼'}</code>
+          </p>
+        )}
+        {whereStatus && (
+          <p className={whereStatus.tone === 'error' ? 'live-error' : whereStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>
+            {whereStatus.text}
+          </p>
+        )}
+        {whereHelp && (
+          <p className="live-help">
+            조건에 맞는 행만 남습니다. 예: <code>{whereHelp}</code>
           </p>
         )}
         {shape.note && <p className="live-note">{shape.note}</p>}

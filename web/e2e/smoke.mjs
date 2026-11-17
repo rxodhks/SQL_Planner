@@ -41,6 +41,8 @@ page.on('console', (m) => m.type() === 'error' && consoleErrors.push(m.text()))
 page.on('pageerror', (e) => consoleErrors.push(String(e)))
 
 const header = page.getByRole('banner')
+// 실행·커밋·롤백은 쿼리 입력창 왼쪽 위 툴바에 있다.
+const tools = page.getByRole('toolbar', { name: '쿼리 실행' })
 const resultPanel = page.getByRole('region', { name: '결과' })
 const editor = page.locator('.cm-content')
 const shot = (name) => page.screenshot({ path: `${SHOT_DIR}/${name}.png` })
@@ -62,7 +64,8 @@ page.on('response', async (r) => {
 async function setSql(sql) {
   // 자동 완성 목록이 열려 있으면 편집기 위를 덮으므로 먼저 닫는다.
   if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
-  await editor.click({ position: { x: 4, y: 4 } })
+  // 긴 줄 때문에 입력창이 가로로 스크롤되면 내용의 왼쪽 위는 줄번호 영역 아래로 밀려 클릭할 수 없다. 초점을 직접 준다.
+  await editor.focus()
   if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText(sql)
@@ -71,7 +74,7 @@ async function setSql(sql) {
 async function run(sql, how = 'button') {
   await setSql(sql)
   const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
-  if (how === 'button') await header.getByRole('button', { name: /실행/ }).click()
+  if (how === 'button') await tools.getByRole('button', { name: '실행' }).click()
   else await page.keyboard.press('Control+Enter')
   await response
   await page.waitForTimeout(150)
@@ -88,7 +91,7 @@ await shot('01-initial')
 // ── 1. 외부 DB 없이: 켜자마자 내장 H2 ─────────────────────────────
 await check('시작하자마자 내장 H2에 연결됨', async () => {
   await header.getByText('내장 H2 · 오라클식').waitFor({ timeout: 15000 })
-  expect(await header.getByRole('button', { name: /실행/ }).isEnabled(), '실행 버튼 비활성')
+  expect(await tools.getByRole('button', { name: '실행' }).isEnabled(), '실행 버튼 비활성')
 })
 
 await check('H2: 테이블 만들기, 넣기, 커밋', async () => {
@@ -102,7 +105,7 @@ await check('H2: 테이블 만들기, 넣기, 커밋', async () => {
   expect(text.includes('2행이 변경되었습니다'), text)
   text = await run("INSERT INTO h2_orders VALUES (1001, 'C01', 52000), (1002, 'C02', 18000.5), (1003, 'C09', 74000)")
   expect(text.includes('3행이 변경되었습니다'), text)
-  await header.getByRole('button', { name: '커밋' }).click()
+  await tools.getByRole('button', { name: '커밋' }).click()
   await page.getByRole('status').getByText('커밋했습니다').waitFor()
 })
 
@@ -120,7 +123,7 @@ ORDER BY o.order_id`)
 
 await check('H2: 롤백', async () => {
   await run("INSERT INTO h2_customers VALUES ('C03', '박서연')")
-  await header.getByRole('button', { name: '롤백' }).click()
+  await tools.getByRole('button', { name: '롤백' }).click()
   await page.getByRole('status').getByText('롤백했습니다').waitFor()
   await run('SELECT COUNT(*) AS cnt FROM h2_customers')
   const r = await cellTexts(0)
@@ -163,6 +166,10 @@ await check('같은 이름으로 다시 가져오면 오류를 보여 주고 창
   await dialog.waitFor({ state: 'detached' })
 })
 
+// 관계도 상자: 머리(테이블 이름)가 정확히 일치하는 것만. 컬럼 이름(예: DEPTNO)에 걸리지 않게 한다.
+const box = (scope, name, state = '') =>
+  scope.locator(`.table-node${state}`).filter({ has: page.locator('.erd-head', { hasText: new RegExp(`^${name}$`) }) })
+
 await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', async () => {
   for (const sql of [
     'DROP TABLE IF EXISTS EMP', 'DROP TABLE IF EXISTS DEPT', 'DROP TABLE IF EXISTS R_ORDERS', 'DROP TABLE IF EXISTS R_CUSTOMERS',
@@ -176,7 +183,7 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
     const text = await run(sql)
     expect(!text.includes('ORA-') && !text.includes('Error') && !text.includes('오류'), `${sql}: ${text}`)
   }
-  await header.getByRole('button', { name: '커밋' }).click()
+  await tools.getByRole('button', { name: '커밋' }).click()
   const relationList = page.getByRole('list', { name: '관계 목록' })
   const inferred = relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS\.CUSTOMER_ID/ })
   await inferred.waitFor({ timeout: 30000 })
@@ -187,11 +194,36 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
   const list = page.getByRole('region', { name: '테이블' })
   await list.getByRole('button', { name: 'R_ORDERS', exact: true }).click()
   const diagram = page.getByRole('group', { name: '관계도 그림' })
-  await diagram.locator('.table-node.selected', { hasText: 'R_ORDERS' }).waitFor()
-  expect(await diagram.locator('.table-node.linked', { hasText: 'R_CUSTOMERS' }).count() === 1, 'R_CUSTOMERS 강조 안 됨')
-  expect(await diagram.locator('.table-node.dim', { hasText: 'DEPT' }).count() >= 1, 'DEPT가 흐려지지 않음')
+  await box(diagram, 'R_ORDERS', '.selected').waitFor()
+  expect(await box(diagram, 'R_CUSTOMERS', '.linked').count() === 1, 'R_CUSTOMERS 강조 안 됨')
+  expect(await box(diagram, 'DEPT').count() === 0, '다른 묶음의 DEPT가 관계도에 보임')
+  // ERD: 상자 안에 관계 컬럼 줄, 선은 직각 + 까마귀발
+  const orders = box(diagram, 'R_ORDERS')
+  expect(await orders.locator('.erd-row.fk', { hasText: 'CUSTOMER_ID' }).count() === 1, 'R_ORDERS의 FK 줄이 없음')
+  const line = diagram.locator('[data-relation="R_ORDERS.CUSTOMER_ID->R_CUSTOMERS.CUSTOMER_ID"]')
+  await line.locator('.erd-foot').waitFor({ state: 'attached' })
+  const d = await line.locator('.erd-line').getAttribute('d')
+  expect(/^M [\d.-]+ [\d.-]+( L [\d.-]+ [\d.-]+)+$/.test(d ?? ''), `선 경로: ${d}`)
   expect((await list.innerText()).includes('연결된 묶음 · 2'), await list.innerText())
   await shot('02d-relations')
+
+  // 다른 묶음의 테이블을 고르면 그 묶음만
+  await list.getByRole('button', { name: 'EMP', exact: true }).click()
+  await box(diagram, 'EMP', '.selected').waitFor()
+  await box(diagram, 'R_ORDERS').waitFor({ state: 'detached' })
+  expect(await box(diagram, 'DEPT', '.linked').count() === 1, 'EMP 묶음에 DEPT가 없음')
+  await shot('02e-relations-other-group')
+
+  // 크게 보기
+  const panel = page.getByRole('region', { name: '관계도' })
+  await panel.getByRole('button', { name: '관계도 크게 보기' }).click()
+  const large = page.getByRole('dialog', { name: '관계도 크게 보기' })
+  await box(large, 'DEPT').waitFor()
+  await shot('02f-relations-large')
+  await page.keyboard.press('Escape')
+  await large.waitFor({ state: 'detached' })
+  await list.getByRole('button', { name: 'R_ORDERS', exact: true }).click()
+  await box(diagram, 'R_ORDERS', '.selected').waitFor()
 })
 
 await check('H2: 추정 관계 지우기와 직접 추가', async () => {
@@ -218,7 +250,7 @@ await check('H2: 관계로 JOIN 쓰기 → 실행하면 짝 없는 행이 NULL',
   const sql = await editor.innerText()
   expect(sql.includes('FROM R_ORDERS r') && sql.includes('LEFT JOIN R_CUSTOMERS r2 ON r.CUSTOMER_ID = r2.CUSTOMER_ID'), sql)
   const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
-  await header.getByRole('button', { name: /실행/ }).click()
+  await tools.getByRole('button', { name: '실행' }).click()
   await response
   await page.waitForTimeout(150)
   const text = (await resultPanel.innerText()).trim()
@@ -268,6 +300,89 @@ await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT J
     .then(() => true, () => false)
   const inner = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).innerText()
   expect(innerGone && !inner.includes('C99'), inner)
+})
+
+await check('H2: WHERE를 쓰면 걸러질 준비, 조건이 완성되면 맞지 않는 행이 빠짐', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  const status = canvas.locator('.live-status')
+  await setSql('SELECT * FROM R_ORDERS o WHERE')
+  await canvas.getByText('WHERE 조건 입력 대기').waitFor({ timeout: 10000 })
+  await page.keyboard.type(' o.ORDER_ID > 3', { delay: 10 })
+  if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
+  await canvas.getByText(/대표 행 5개 중 3개가 조건에 맞지 않아 빠졌습니다/).waitFor({ timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('[aria-label="R_ORDERS 대표 행"] tbody tr').length === 2, null, { timeout: 5000 })
+  const kept = await canvas.getByRole('table', { name: 'R_ORDERS 대표 행' }).innerText()
+  expect(!/\b1\tC01\b/.test(kept) && kept.includes('C04') && kept.includes('C05'), [kept, ...sampleLog].join('\n'))
+
+  await setSql('SELECT * FROM R_ORDERS o LEFT JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID WHERE c.NAME IS NULL')
+  await canvas.getByText(/대표 행 \d+개 중 \d+개가 조건에 맞지 않아 빠졌습니다/).waitFor({ timeout: 10000 })
+  await page.waitForFunction(
+    () => document.querySelectorAll('[aria-label="합쳐진 테이블 LEFT JOIN 결과"] tbody tr').length === 1,
+    null,
+    { timeout: 5000 },
+  ).catch(() => {})
+  const combined = await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).innerText()
+  const rows = combined.trim().split('\n').slice(1)
+  expect(rows.length === 1 && rows[0].includes('C99'), [combined, await status.innerText(), ...sampleLog].join('\n'))
+  await shot('02f-live-where')
+})
+
+await check('H2: 데이터를 바꿀 수 있는 조건은 입력 중에 실행하지 않음', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT * FROM R_ORDERS o WHERE o.ORDER_ID IN (SELECT ORDER_ID FROM FINAL TABLE (DELETE FROM R_ORDERS))')
+  await canvas.getByText(/데이터를 바꿀 수 있는 조건\(DELETE\)/).waitFor({ timeout: 10000 })
+  await page.waitForTimeout(600)
+  const text = await run('SELECT COUNT(*) AS N FROM R_ORDERS')
+  expect(text.includes('10'), text)
+})
+
+await check('화면: 페이지가 창보다 넓어지지 않음(넓은 캔버스는 안에서 스크롤)', async () => {
+  await setSql('SELECT * FROM R_ORDERS o LEFT JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID')
+  await page.getByRole('region', { name: '변화' }).getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).waitFor({ timeout: 10000 })
+  const size = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, window: window.innerWidth }))
+  expect(size.page <= size.window, `페이지 ${size.page}px > 창 ${size.window}px`)
+  const relations = await page.getByRole('region', { name: '관계도' }).boundingBox()
+  expect(relations && relations.x + relations.width <= size.window + 1, `관계도가 잘림: ${JSON.stringify(relations)}`)
+})
+
+await check('화면: 경계선을 끌어 영역 크기 조절, 새로고침해도 유지, 더블클릭하면 기본 크기', async () => {
+  const editorPanel = page.getByRole('region', { name: 'SQL 입력' })
+  const height = async () => Math.round((await editorPanel.boundingBox()).height)
+  const before = await height()
+  const handle = page.getByRole('separator', { name: '쿼리 입력창 높이 조절' })
+  const box = await handle.boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 80, { steps: 8 })
+  await page.mouse.up()
+  const dragged = await height()
+  expect(Math.abs(dragged - before - 80) <= 3, `끈 뒤 높이 ${before} → ${dragged}`)
+
+  const side = page.getByRole('region', { name: '테이블' })
+  const sideBefore = Math.round((await side.boundingBox()).width)
+  await page.getByRole('separator', { name: '테이블 목록 너비 조절' }).focus()
+  await page.keyboard.press('ArrowRight')
+  const sideAfter = Math.round((await side.boundingBox()).width)
+  expect(sideAfter > sideBefore, `키보드로 너비 ${sideBefore} → ${sideAfter}`)
+
+  await page.waitForTimeout(300)
+  await page.reload()
+  await header.getByText('내장 H2 · 오라클식').waitFor({ timeout: 15000 })
+  expect(Math.abs((await height()) - dragged) <= 3, `새로고침 뒤 높이 ${await height()} (기대 ${dragged})`)
+
+  // 사용자처럼 선에서 2px 떨어진 곳(잡는 영역 안)을 더블클릭한다.
+  for (const name of ['쿼리 입력창 높이 조절', '테이블 목록 너비 조절']) {
+    const bb = await page.getByRole('separator', { name }).boundingBox()
+    const horizontal = bb.width > bb.height
+    await page.mouse.dblclick(horizontal ? bb.x + bb.width / 2 : bb.x + 2, horizontal ? bb.y + 2 : bb.y + bb.height / 2)
+  }
+  await page.waitForTimeout(200)
+  expect(Math.abs((await height()) - before) <= 3, `더블클릭 뒤 높이 ${await height()} (기본 ${before})`)
+  expect(Math.abs(Math.round((await side.boundingBox()).width) - sideBefore) <= 3, '테이블 목록 기본 너비로 돌아오지 않음')
+
+  // 크기를 바꾼 뒤에도 입력창 클릭과 Ctrl+Enter 실행이 된다.
+  const text = await run('SELECT 1 AS ONE FROM DUAL', 'keys')
+  expect(text.includes('1행'), text)
 })
 
 async function switchEngine(radioName, fill) {
@@ -359,7 +474,7 @@ SELECT * FROM dual`)
 })
 
 await check('커밋 버튼', async () => {
-  await header.getByRole('button', { name: '커밋' }).click()
+  await tools.getByRole('button', { name: '커밋' }).click()
   await page.getByRole('status').getByText('커밋했습니다').waitFor()
 })
 
@@ -380,6 +495,15 @@ ORDER BY o.order_id`)
   expect(nullCells === 2, `NULL 칸 수 ${nullCells}`)
 })
 
+await check('오라클: JOIN 뒤 WHERE도 DB가 판정', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id WHERE c.city IS NOT NULL')
+  const done = canvas.getByText(/대표 행 .*(빠졌습니다|모두 조건에 맞습니다|조건에 맞는 행이 없습니다)/)
+  await done.waitFor({ timeout: 15000 }).catch(() => {})
+  const status = await canvas.locator('.live-status').innerText()
+  expect(/대표 행/.test(status) && !status.includes('확인할 수 없습니다'), [status, ...sampleLog].join('\n'))
+})
+
 await check('고객 테이블의 NULL city', async () => {
   await run("SELECT * FROM customers WHERE customer_id = 'C03'")
   const r = await cellTexts(0)
@@ -396,7 +520,7 @@ await check('없는 테이블 → ORA-00942', async () => {
 await check('롤백 버튼이 커밋 안 된 변경을 취소', async () => {
   let text = await run("INSERT INTO customers VALUES ('C04', '최유진', '광주')")
   expect(text.includes('1행이 변경되었습니다'), text)
-  await header.getByRole('button', { name: '롤백' }).click()
+  await tools.getByRole('button', { name: '롤백' }).click()
   await page.getByRole('status').getByText('롤백했습니다').waitFor()
   text = await run('SELECT COUNT(*) AS cnt FROM customers')
   const r = await cellTexts(0)

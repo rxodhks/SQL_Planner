@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from './api'
@@ -10,6 +10,15 @@ vi.mock('./api')
 beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(api.getSession).mockResolvedValue({ connected: false })
+  // 캔버스가 입력 뒤 150ms에 대표 행을 묻는다. 가짜도 항상 Promise를 돌려줘야 테스트가 끝난 뒤 오류가 나지 않는다.
+  vi.mocked(api.sampleTable).mockResolvedValue({ table: '', columns: [], rows: [] })
+  vi.mocked(api.sampleJoin).mockResolvedValue({
+    left: { table: '', columns: [] },
+    right: { table: '', columns: [] },
+    matched: [],
+    leftOnly: [],
+    rightOnly: [],
+  })
 })
 
 describe('App layout', () => {
@@ -29,8 +38,13 @@ describe('App session header', () => {
     render(<App />)
     const header = screen.getByRole('banner')
     expect(await within(header).findByText('내장 H2 · 오라클식')).toBeInTheDocument()
-    expect(within(header).getByRole('button', { name: /실행/ })).toBeEnabled()
     expect(within(header).getByRole('button', { name: '엔진 변경' })).toBeInTheDocument()
+    // 실행·커밋·롤백은 쿼리 입력창 왼쪽 위 툴바에 있다(상단 바에는 없다).
+    const toolbar = screen.getByRole('toolbar', { name: '쿼리 실행' })
+    expect(within(toolbar).getByRole('button', { name: '실행' })).toBeEnabled()
+    expect(within(toolbar).getByRole('button', { name: '실행' })).toHaveAttribute('aria-keyshortcuts', 'Control+Enter')
+    expect(within(header).queryByRole('button', { name: /실행/ })).not.toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'SQL 입력' })).getByRole('toolbar')).toBe(toolbar)
   })
 
   it('shows a disconnected state with run, commit and rollback disabled', async () => {
@@ -38,9 +52,10 @@ describe('App session header', () => {
     const header = screen.getByRole('banner')
     expect(await within(header).findByText('연결 안 됨')).toBeInTheDocument()
     expect(within(header).getByRole('button', { name: /^연결$/ })).toBeInTheDocument()
-    expect(within(header).getByRole('button', { name: /실행/ })).toBeDisabled()
-    expect(within(header).getByRole('button', { name: '커밋' })).toBeDisabled()
-    expect(within(header).getByRole('button', { name: '롤백' })).toBeDisabled()
+    const toolbar = screen.getByRole('toolbar', { name: '쿼리 실행' })
+    expect(within(toolbar).getByRole('button', { name: '실행' })).toBeDisabled()
+    expect(within(toolbar).getByRole('button', { name: '커밋' })).toBeDisabled()
+    expect(within(toolbar).getByRole('button', { name: '롤백' })).toBeDisabled()
   })
 
   it('switches engine from the header', async () => {
@@ -116,7 +131,8 @@ describe('App run without a connection', () => {
   it('tells the user to connect first when Ctrl+Enter is pressed', async () => {
     render(<App />)
     await within(screen.getByRole('banner')).findByText('연결 안 됨')
-    await userEvent.click(screen.getByRole('textbox', { name: 'SQL 입력창' }))
+    // jsdom은 모든 요소 크기가 0이라 클릭 좌표가 경계선의 잡는 영역에 걸린다. 입력창에 직접 초점을 준다.
+    act(() => screen.getByRole('textbox', { name: 'SQL 입력창' }).focus())
     await userEvent.keyboard('{Control>}{Enter}{/Control}')
     expect(await screen.findByRole('alert')).toHaveTextContent('먼저 데이터베이스에 연결하세요')
     expect(api.runQuery).not.toHaveBeenCalled()
@@ -203,7 +219,7 @@ describe('App JOIN from a relation', () => {
     expect(view.state.doc.toString()).toBe(join)
 
     vi.mocked(api.runQuery).mockResolvedValue({ columns: [], rows: [], truncated: false, updateCount: 0, elapsedMs: 1 })
-    await userEvent.click(within(screen.getByRole('banner')).getByRole('button', { name: /실행/ }))
+    await userEvent.click(within(screen.getByRole('toolbar', { name: '쿼리 실행' })).getByRole('button', { name: '실행' }))
     expect(api.runQuery).toHaveBeenCalledWith(join)
   })
 })
@@ -249,5 +265,16 @@ describe('App ON example', () => {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'SELECT * FROM orders o LEFT JOIN customers c' }, userEvent: 'input.type' })
     const canvas = screen.getByRole('region', { name: '변화' })
     expect(await within(canvas).findByText('ON o.CUSTOMER_ID = c.CUSTOMER_ID')).toBeInTheDocument()
+  })
+})
+
+describe('App resizable areas', () => {
+  it('has a resize handle between every area, usable from the keyboard', async () => {
+    render(<App />)
+    for (const name of ['테이블 목록 너비 조절', '관계도 너비 조절', '쿼리 입력창 높이 조절', '결과 높이 조절']) {
+      const handle = screen.getByRole('separator', { name })
+      expect(handle).toHaveAttribute('tabindex', '0')
+      expect(handle).toHaveAttribute('aria-valuenow')
+    }
   })
 })

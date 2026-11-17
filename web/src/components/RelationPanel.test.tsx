@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../api'
@@ -49,20 +49,64 @@ describe('RelationPanel', () => {
     expect(screen.getByText('관계를 찾을 테이블이 2개 이상 필요합니다')).toBeInTheDocument()
   })
 
-  it('draws every table and lists relations with their kind', () => {
+  it('draws every table as an ERD box with its related columns and lists relations with their kind', async () => {
     renderPanel()
     const diagram = screen.getByRole('group', { name: '관계도 그림' })
-    for (const t of ['CUSTOMERS', 'ORDERS', 'HOLIDAYS']) expect(within(diagram).getByText(t)).toBeInTheDocument()
+    for (const t of ['CUSTOMERS', 'ORDERS', 'HOLIDAYS']) expect(await within(diagram).findByText(t)).toBeInTheDocument()
+    const orders = within(diagram).getByText('ORDERS').closest('.table-node') as HTMLElement
+    expect(within(orders).getByText('CUSTOMER_ID').closest('.erd-row')).toHaveClass('fk')
+    expect(within(orders).queryByText('ORDER_ID')).not.toBeInTheDocument()
+    expect(within(orders).getByRole('button', { name: 'ORDERS 컬럼 1개 더 보기' })).toBeInTheDocument()
+    const customers = within(diagram).getByText('CUSTOMERS').closest('.table-node') as HTMLElement
+    expect(within(customers).getByText('CUSTOMER_ID').closest('.erd-row')).toHaveClass('key')
     const list = screen.getByRole('list', { name: '관계 목록' })
     expect(within(list).getByRole('button', { name: /ORDERS\.CUSTOMER_ID → CUSTOMERS\.CUSTOMER_ID/ })).toHaveTextContent('추정 96%')
   })
 
-  it('marks the selected table and its group', () => {
-    renderPanel('ORDERS')
+  it('draws each relation as a right-angled line with a crow foot on the child side', async () => {
+    renderPanel()
     const diagram = screen.getByRole('group', { name: '관계도 그림' })
-    expect(within(diagram).getByText('ORDERS').closest('.table-node')).toHaveClass('selected')
+    await within(diagram).findByText('ORDERS')
+    const line = await waitFor(() => {
+      const el = diagram.querySelector('[data-relation="ORDERS.CUSTOMER_ID->CUSTOMERS.CUSTOMER_ID"]')
+      if (!el) throw new Error('선이 아직 없음')
+      return el
+    })
+    expect(line.querySelector('.erd-line')?.getAttribute('d')).toMatch(/^M [\d.-]+ [\d.-]+( L [\d.-]+ [\d.-]+)+/)
+    expect(line.querySelector('.erd-foot')).not.toBeNull()
+    expect(line.querySelector('.erd-one')).not.toBeNull()
+  })
+
+  it('opens a folded box to show every column and folds it back', async () => {
+    renderPanel()
+    const diagram = screen.getByRole('group', { name: '관계도 그림' })
+    await userEvent.click(await within(diagram).findByRole('button', { name: 'ORDERS 컬럼 1개 더 보기' }))
+    const orders = within(diagram).getByText('ORDERS').closest('.table-node') as HTMLElement
+    expect(await within(orders).findByText('ORDER_ID')).toBeInTheDocument()
+    await userEvent.click(within(orders).getByRole('button', { name: 'ORDERS 관계 컬럼만 보기' }))
+    await waitFor(() => expect(within(orders).queryByText('ORDER_ID')).not.toBeInTheDocument())
+  })
+
+  it('a selected table shows only its own group in the diagram', async () => {
+    const props = { tables, relations, groups, onSelect: () => {}, onChanged: () => {} }
+    const { rerender } = render(<RelationPanel {...props} selected="ORDERS" />)
+    const diagram = screen.getByRole('group', { name: '관계도 그림' })
+    expect((await within(diagram).findByText('ORDERS')).closest('.table-node')).toHaveClass('selected')
     expect(within(diagram).getByText('CUSTOMERS').closest('.table-node')).toHaveClass('linked')
-    expect(within(diagram).getByText('HOLIDAYS').closest('.table-node')).toHaveClass('dim')
+    expect(within(diagram).queryByText('HOLIDAYS')).not.toBeInTheDocument()
+    rerender(<RelationPanel {...props} selected="HOLIDAYS" />)
+    expect((await within(diagram).findByText('HOLIDAYS')).closest('.table-node')).toHaveClass('selected')
+    await waitFor(() => expect(within(diagram).queryByText('ORDERS')).not.toBeInTheDocument())
+    expect(within(diagram).queryByText('CUSTOMERS')).not.toBeInTheDocument()
+  })
+
+  it('shows the diagram large and closes it with Escape', async () => {
+    renderPanel()
+    await userEvent.click(screen.getByRole('button', { name: '관계도 크게 보기' }))
+    const dialog = screen.getByRole('dialog', { name: '관계도 크게 보기' })
+    expect(await within(dialog).findByText('ORDERS')).toBeInTheDocument()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog', { name: '관계도 크게 보기' })).not.toBeInTheDocument()
   })
 
   it('choosing a relation explains it and spotlights it in the diagram', async () => {
@@ -73,9 +117,9 @@ describe('RelationPanel', () => {
       screen.getByText('ORDERS.CUSTOMER_ID 값의 96%가 CUSTOMERS.CUSTOMER_ID에 있어서 이어진 것으로 추정했습니다'),
     ).toBeInTheDocument()
     const diagram = screen.getByRole('group', { name: '관계도 그림' })
-    expect(within(diagram).getByText('ORDERS').closest('.table-node')).toHaveClass('linked')
+    expect((await within(diagram).findByText('ORDERS')).closest('.table-node')).toHaveClass('linked')
     expect(within(diagram).getByText('CUSTOMERS').closest('.table-node')).toHaveClass('linked')
-    expect(within(diagram).getByText('HOLIDAYS').closest('.table-node')).toHaveClass('dim')
+    await waitFor(() => expect(within(diagram).queryByText('HOLIDAYS')).not.toBeInTheDocument())
   })
 
   it('explains declared and manual relations too', async () => {

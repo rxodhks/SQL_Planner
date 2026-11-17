@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { JoinSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
-import type { JoinKind, JoinShape, QueryShape, Slot } from './queryShape'
+import type { JoinKind, JoinShape, QueryShape, Slot, WhereShape } from './queryShape'
 import type { Load, Samples } from './useSamples'
 
 const t = (name: string, ...cols: string[]): TableInfo => ({ name, columns: cols.map((c) => ({ name: c, type: 'VARCHAR' })) })
@@ -33,17 +33,18 @@ const joinSample: JoinSample = {
 }
 
 const table = (tbl: TableInfo, alias: string | null = null): Slot => ({ kind: 'table', table: tbl, alias })
-const select = (base: Slot, join: JoinShape | null = null, note: string | null = null): QueryShape => ({
+const select = (base: Slot, join: JoinShape | null = null, note: string | null = null, where: WhereShape | null = null): QueryShape => ({
   state: 'select',
   base,
   join,
+  where,
   note,
 })
 const joined = (kind: JoinKind): QueryShape =>
   select(table(ORDERS, 'o'), { kind, table: table(CUSTOMERS, 'c'), on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null })
 
-const none: Samples = { base: idle, right: idle, join: idle }
-const all: Samples = { base: ready(ordersSample), right: ready(customersSample), join: ready(joinSample) }
+const none: Samples = { base: idle, right: idle, join: idle, filtered: idle }
+const all: Samples = { base: ready(ordersSample), right: ready(customersSample), join: ready(joinSample), filtered: idle }
 
 const show = (shape: QueryShape, samples: Samples = none, connected = true) =>
   render(<ChangeCanvas shape={shape} samples={samples} connected={connected} />)
@@ -204,5 +205,90 @@ describe('ChangeCanvas 조인 결과', () => {
     show(joined('LEFT'), { ...all, join: { status: 'error', error: 'Data conversion error' } })
     expect(screen.getByText(/Data conversion error/)).toBeInTheDocument()
     expect(screen.getByRole('table', { name: 'ORDERS 대표 행' })).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas WHERE', () => {
+  const w = (text: string, complete = true, extra: Partial<WhereShape> = {}): WhereShape => ({
+    text,
+    complete,
+    blocked: null,
+    baseCall: 'o',
+    joinCall: null,
+    ...extra,
+  })
+  const filtered = (keep: boolean[]): Load<TableSample> => ready({ ...ordersSample, keep })
+  const withFilter = (f: Samples['filtered']): Samples => ({ ...none, base: ready(ordersSample), filtered: f })
+
+  it('WHERE만 쓰면 걸러질 준비를 하고 무엇을 쓰면 되는지 보여 준다', () => {
+    const { container } = show(select(table(ORDERS, 'o'), null, null, w('', false)), withFilter(idle))
+    expect(screen.getByText('WHERE 조건 입력 대기')).toBeInTheDocument()
+    expect(screen.getByText(/조건에 맞는 행만 남습니다/)).toBeInTheDocument()
+    expect(screen.getByText('WHERE o.ORDER_ID >= 1002')).toBeInTheDocument()
+    expect(container.querySelector('.live-table.awaiting')).not.toBeNull()
+  })
+
+  it('판정을 기다리는 동안', () => {
+    show(select(table(ORDERS, 'o'), null, null, w('o.ORDER_ID > 1001')), withFilter({ status: 'loading' }))
+    expect(screen.getByText('조건에 맞는 행을 고르는 중')).toBeInTheDocument()
+    expect(rowsOf('ORDERS 대표 행')).toHaveLength(3)
+  })
+
+  it('조건에 맞지 않는 행이 빠진다', () => {
+    show(select(table(ORDERS, 'o'), null, null, w('o.ORDER_ID > 1001')), withFilter(filtered([false, true, true])))
+    expect(rowsOf('ORDERS 대표 행').map(cells)).toEqual([
+      ['1002', 'C02'],
+      ['1003', 'C99'],
+    ])
+    expect(screen.getByText('대표 행 3개 중 1개가 조건에 맞지 않아 빠졌습니다')).toBeInTheDocument()
+  })
+
+  it('모두 빠지면 비어 보이지 않게 알린다', () => {
+    show(select(table(ORDERS, 'o'), null, null, w('o.ORDER_ID > 9999')), withFilter(filtered([false, false, false])))
+    expect(screen.getByRole('table', { name: 'ORDERS 대표 행' })).toBeInTheDocument()
+    expect(screen.getByText('대표 행 중 조건에 맞는 행이 없습니다')).toBeInTheDocument()
+  })
+
+  it('모두 맞으면 그렇게 알린다', () => {
+    show(select(table(ORDERS, 'o'), null, null, w('o.ORDER_ID > 0')), withFilter(filtered([true, true, true])))
+    expect(screen.getByText('대표 행 3개가 모두 조건에 맞습니다')).toBeInTheDocument()
+  })
+
+  it('DB가 조건을 받아들이지 않으면 걸러지기 전 행을 두고 이유를 보여 준다', () => {
+    show(select(table(ORDERS, 'o'), null, null, w('o.ORDER_ID > x')), withFilter({ status: 'error', error: 'Column "X" not found' }))
+    expect(screen.getByText('WHERE 조건을 아직 확인할 수 없습니다: Column "X" not found')).toBeInTheDocument()
+    expect(rowsOf('ORDERS 대표 행')).toHaveLength(3)
+  })
+
+  it('입력 중에 실행하지 않는 조건은 안내만', () => {
+    show(select(table(ORDERS, 'o'), null, null, w('seq.NEXTVAL > 0', true, { blocked: 'NEXTVAL' })), withFilter(idle))
+    expect(screen.getByText('데이터를 바꿀 수 있는 조건(NEXTVAL)은 입력 중에 미리 실행하지 않습니다. 실행 버튼으로 확인하세요')).toBeInTheDocument()
+  })
+
+  it('JOIN의 ON이 아직이면 WHERE보다 ON이 먼저', () => {
+    show(
+      select(table(ORDERS, 'o'), { kind: 'LEFT', table: table(CUSTOMERS, 'c'), on: null, issue: null }, null, w("c.NAME = 'a'")),
+      { ...withFilter(idle), right: ready(customersSample) },
+    )
+    expect(screen.getByText('ON 조건을 먼저 완성하면 WHERE를 반영합니다')).toBeInTheDocument()
+  })
+
+  it('JOIN 뒤 WHERE: 합쳐진 테이블에서 조건에 맞지 않는 행이 빠지고 그 짝의 선이 흐려진다', () => {
+    const judged: JoinSample = {
+      ...joinSample,
+      matched: [
+        { ...joinSample.matched[0], keep: true },
+        { ...joinSample.matched[1], keep: false },
+      ],
+      leftOnlyKeep: [false],
+      rightOnlyKeep: [false],
+    }
+    const { container } = show(
+      { ...joined('LEFT'), where: w("c.NAME = '김하늘'", true, { joinCall: 'c' }) } as QueryShape,
+      { ...all, filtered: ready(judged) },
+    )
+    expect(rowsOf('합쳐진 테이블 LEFT JOIN 결과').map(cells)).toEqual([['1001', 'C01', 'C01', '김하늘']])
+    expect(container.querySelectorAll('[data-link][data-dropped="true"]')).toHaveLength(2)
+    expect(screen.getByText('대표 행 3개 중 2개가 조건에 맞지 않아 빠졌습니다')).toBeInTheDocument()
   })
 })
