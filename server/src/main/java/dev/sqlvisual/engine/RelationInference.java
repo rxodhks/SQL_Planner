@@ -73,6 +73,9 @@ public final class RelationInference {
                     continue; // 부모 값이 너무 적어 90%를 채울 수 없다.
                 }
                 int score = nameScore(child, p);
+                if (score == 0 && owns(child) && !owns(p)) {
+                    continue; // 자식 쪽 테이블 이름이 컬럼의 주인(CUSTOMERS.CUSTOMER_ID)이면 방향이 반대다.
+                }
                 if (score == 2 && (!checkUnnamed || !looksLikeReference(child))) {
                     continue; // 이름이 안 맞는 숫자 컬럼(수량·금액)은 작은 키 값과 우연히 겹친다.
                 }
@@ -133,6 +136,15 @@ public final class RelationInference {
             return 1;
         }
         return 2;
+    }
+
+    /** 테이블 이름이 컬럼 이름의 앞부분을 담고 있는가(CUSTOMERS ↔ CUSTOMER_ID). */
+    static boolean owns(Col c) {
+        String stem = stem(c.column().toUpperCase(Locale.ROOT));
+        if (stem.equals(c.column().toUpperCase(Locale.ROOT)) || stem.length() < 3) {
+            return false;
+        }
+        return c.table().toUpperCase(Locale.ROOT).contains(stem);
     }
 
     /** 이름이 안 맞는 후보까지 볼 자식 컬럼: 문자 컬럼이거나 이름이 ID·번호·코드처럼 보이는 숫자 컬럼. */
