@@ -262,6 +262,13 @@ class SampleApiTest {
     }
 
     @Test
+    void lineCommentAtTheEndOfTheConditionDoesNotSwallowTheRest() throws Exception {
+        String b = body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\",\"where\":\"o.ORDER_NO > 3 -- 큰 주문\"}");
+        java.util.List<Object> keep = com.jayway.jsonpath.JsonPath.read(b, "$.keep");
+        org.assertj.core.api.Assertions.assertThat(keep).hasSize(5);
+    }
+
+    @Test
     void wordsInsideStringsAreAllowed() throws Exception {
         body("/api/sample/table", "{\"table\":\"S_CUSTOMERS\",\"alias\":\"c\",\"where\":\"c.NAME <> 'delete; drop'\"}");
     }
