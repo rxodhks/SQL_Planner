@@ -8,10 +8,12 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class SampleController {
 
-    public record TableRequest(String table) {
+    /** where·alias는 선택. where가 있으면 행마다 통과 여부(keep)를 함께 준다. */
+    public record TableRequest(String table, String where, String alias) {
     }
 
-    public record JoinRequest(String left, String right, String leftColumn, String rightColumn) {
+    public record JoinRequest(String left, String right, String leftColumn, String rightColumn,
+                              String where, String leftAlias, String rightAlias) {
     }
 
     private final SampleService service;
@@ -22,11 +24,12 @@ public class SampleController {
 
     @PostMapping("/api/sample/table")
     public SampleService.TableSample table(@RequestBody TableRequest request) {
-        return service.table(request.table());
+        return service.table(request.table(), request.where(), request.alias());
     }
 
     @PostMapping("/api/sample/join")
     public SampleService.JoinSample join(@RequestBody JoinRequest request) {
-        return service.join(request.left(), request.right(), request.leftColumn(), request.rightColumn());
+        return service.join(request.left(), request.right(), request.leftColumn(), request.rightColumn(),
+                request.where(), request.leftAlias(), request.rightAlias());
     }
 }

@@ -10,6 +10,15 @@ vi.mock('./api')
 beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(api.getSession).mockResolvedValue({ connected: false })
+  // 캔버스가 입력 뒤 150ms에 대표 행을 묻는다. 가짜도 항상 Promise를 돌려줘야 테스트가 끝난 뒤 오류가 나지 않는다.
+  vi.mocked(api.sampleTable).mockResolvedValue({ table: '', columns: [], rows: [] })
+  vi.mocked(api.sampleJoin).mockResolvedValue({
+    left: { table: '', columns: [] },
+    right: { table: '', columns: [] },
+    matched: [],
+    leftOnly: [],
+    rightOnly: [],
+  })
 })
 
 describe('App layout', () => {
