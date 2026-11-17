@@ -288,7 +288,7 @@ public abstract class JdbcEngine implements SqlEngine {
     private static final int BATCH_SIZE = 1000;
 
     /** 따옴표로 감싼 이름. 이름은 대문자로 넘어오므로 따옴표 없이 써도 같은 테이블·컬럼을 가리킨다. */
-    static String quote(String name) {
+    public static String quote(String name) {
         return '"' + name.replace("\"", "\"\"") + '"';
     }
 
