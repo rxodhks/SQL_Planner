@@ -327,6 +327,34 @@ await check('H2: WHERE를 쓰면 걸러질 준비, 조건이 완성되면 맞지
   await shot('02f-live-where')
 })
 
+await check('H2: ORDER BY를 쓰면 행이 DB가 정한 순서로, SELECT 컬럼은 강조·나머지 흐림', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  const table = canvas.getByRole('table', { name: 'R_ORDERS 대표 행' })
+  await setSql('SELECT o.ORDER_ID FROM R_ORDERS o ORDER BY')
+  await canvas.getByText('ORDER BY 기준 입력 대기').waitFor({ timeout: 10000 })
+  await page.keyboard.type(' o.ORDER_ID DESC', { delay: 10 })
+  if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
+  await canvas.getByText('대표 행을 ORDER BY o.ORDER_ID DESC 순서로 놓았습니다').waitFor({ timeout: 10000 })
+  await page.waitForTimeout(700) // 행이 자리를 옮기는 애니메이션
+  const ids = await table.locator('tbody tr').evaluateAll((trs) => trs.map((tr) => tr.querySelector('td')?.textContent))
+  expect(JSON.stringify(ids) === JSON.stringify(['5', '4', '3', '2', '1']), [JSON.stringify(ids), ...sampleLog].join('\n'))
+  const picked = await table.getByRole('columnheader', { name: 'ORDER_ID' }).getAttribute('class')
+  const dim = await table.getByRole('columnheader', { name: 'CUSTOMER_ID' }).getAttribute('class')
+  expect(picked?.includes('col-picked') && dim?.includes('col-dim'), `${picked} / ${dim}`)
+  await shot('02h-live-order-select')
+
+  // 조인: 짝 없는 행도 같은 줄에서, NULLS FIRST면 고객 이름이 NULL인 행이 맨 앞
+  await setSql('SELECT * FROM R_ORDERS o LEFT JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID ORDER BY c.NAME NULLS FIRST')
+  await canvas.getByText(/대표 행을 ORDER BY c\.NAME NULLS FIRST 순서로 놓았습니다/).waitFor({ timeout: 10000 })
+  await page.waitForTimeout(700)
+  const first = await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).locator('tbody tr').first().innerText()
+  expect(first.includes('C99'), [first, ...sampleLog].join('\n'))
+
+  // 위치 번호는 SELECT 항목으로, 없는 번호는 이유를 보여 준다
+  await setSql('SELECT o.ORDER_ID FROM R_ORDERS o ORDER BY 2')
+  await canvas.getByText('ORDER BY 2: SELECT에 2번째 항목이 없습니다').waitFor({ timeout: 10000 })
+})
+
 await check('H2: 데이터를 바꿀 수 있는 조건은 입력 중에 실행하지 않음', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('SELECT * FROM R_ORDERS o WHERE o.ORDER_ID IN (SELECT ORDER_ID FROM FINAL TABLE (DELETE FROM R_ORDERS))')
@@ -502,6 +530,17 @@ await check('오라클: JOIN 뒤 WHERE도 DB가 판정', async () => {
   await done.waitFor({ timeout: 15000 }).catch(() => {})
   const status = await canvas.locator('.live-status').innerText()
   expect(/대표 행/.test(status) && !status.includes('확인할 수 없습니다'), [status, ...sampleLog].join('\n'))
+})
+
+await check('오라클: ORDER BY 순서도 DB가 정함(NULL은 오라클 기본대로 뒤)', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id ORDER BY c.city')
+  await canvas.getByText(/대표 행을 ORDER BY c\.city 순서로 놓았습니다/).waitFor({ timeout: 15000 })
+  await page.waitForTimeout(700)
+  const rows = await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).locator('tbody tr').allInnerTexts()
+  // 오라클은 오름차순에서 NULL이 맨 뒤: 짝 없는 주문(C09, 도시 NULL)이 끝에 온다.
+  const last = rows[rows.length - 1] ?? ''
+  expect(rows.length > 1 && last.includes('NULL') && !rows[0].includes('NULL'), [JSON.stringify(rows), ...sampleLog].join('\n'))
 })
 
 await check('고객 테이블의 NULL city', async () => {

@@ -1,7 +1,7 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
 import type { CellValue, JoinSample, TableSample } from '../api'
 import { whereExample } from '../sqlBuilders'
-import type { JoinKind, QueryShape, Slot } from './queryShape'
+import type { JoinKind, Picked, QueryShape, Slot } from './queryShape'
 import type { Load, Samples } from './useSamples'
 import './ChangeCanvas.css'
 
@@ -19,6 +19,8 @@ type TableView = {
   rows: RowView[]
   /** 짝을 이루는 컬럼 위치(강조용) */
   keyColumn: number
+  /** SELECT에서 고른 컬럼이면 true. null이면 고르지 않음(모두 보통). */
+  pick?: boolean[] | null
   busy: boolean
   error: string | null
 }
@@ -48,9 +50,21 @@ function keyed(rows: { cells: CellValue[]; tone: Tone }[], prefix: string): RowV
 const sampleRows = (load: Load<TableSample>): RowView[] =>
   load.status === 'ready' ? keyed(load.data.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), 'r') : []
 
-function tableView(slot: Extract<Slot, { kind: 'table' }>, load: Load<TableSample>, keyName: string | null): TableView {
+/** 컬럼마다 고른 것인지. 고르지 않았으면 null('all'은 모두 고름). */
+function pickFlags(columns: string[], side: 'all' | string[] | null): boolean[] | null {
+  if (side === null) return null
+  return columns.map((c) => side === 'all' || side.includes(c))
+}
+
+function tableView(
+  slot: Extract<Slot, { kind: 'table' }>,
+  load: Load<TableSample>,
+  keyName: string | null,
+  side: 'all' | string[] | null = null,
+): TableView {
   const columns = load.status === 'ready' ? load.data.columns : slot.table.columns.map((c) => c.name)
   return {
+    pick: pickFlags(columns, side),
     name: slot.table.name,
     alias: slot.alias,
     columns,
@@ -69,6 +83,7 @@ type JoinView = {
   /** WHERE 판정 전 합쳐진 행 수와 그중 남은 수 */
   total: number
   kept: number
+  order: 'none' | 'sorted' | 'unknown'
 }
 
 /**
@@ -83,7 +98,7 @@ function joinView(kind: JoinKind, data: JoinSample, base: TableView, right: Tabl
   const leftIndex = new Map<string, number>()
   const rightIndex = new Map<string, number>()
   const links: Link[] = []
-  const combined: { cells: CellValue[]; tone: Tone; keep: boolean }[] = []
+  const combined: { cells: CellValue[]; tone: Tone; keep: boolean; rank: number | null | undefined }[] = []
 
   for (const pair of data.matched) {
     const keep = pair.keep !== false
@@ -98,7 +113,7 @@ function joinView(kind: JoinKind, data: JoinSample, base: TableView, right: Tabl
       rightRows.push({ cells: pair.right, tone: 'match' })
     }
     links.push({ from: leftIndex.get(lk)!, to: rightIndex.get(rk)!, kind: 'match', dropped: !keep })
-    combined.push({ cells: [...pair.left, ...pair.right], tone: 'plain', keep })
+    combined.push({ cells: [...pair.left, ...pair.right], tone: 'plain', keep, rank: pair.rank })
   }
   const lonelyLeft = data.leftOnly.map((cells) => {
     leftRows.push({ cells, tone: keepLeft ? 'lonely' : 'dim' })
@@ -114,7 +129,7 @@ function joinView(kind: JoinKind, data: JoinSample, base: TableView, right: Tabl
     lonelyLeft.forEach((i, n) => {
       const keep = data.leftOnlyKeep?.[n] !== false
       links.push({ from: i, to: nullRow, kind: 'null', dropped: !keep })
-      combined.push({ cells: [...leftRows[i].cells, ...nulls(data.right.columns.length)], tone: 'lonely', keep })
+      combined.push({ cells: [...leftRows[i].cells, ...nulls(data.right.columns.length)], tone: 'lonely', keep, rank: data.leftOnlyRank?.[n] })
     })
   }
   if (keepRight && lonelyRight.length > 0) {
@@ -123,22 +138,38 @@ function joinView(kind: JoinKind, data: JoinSample, base: TableView, right: Tabl
     lonelyRight.forEach((j, n) => {
       const keep = data.rightOnlyKeep?.[n] !== false
       links.push({ from: nullRow, to: j, kind: 'null', dropped: !keep })
-      combined.push({ cells: [...nulls(data.left.columns.length), ...rightRows[j].cells], tone: 'lonely', keep })
+      combined.push({ cells: [...nulls(data.left.columns.length), ...rightRows[j].cells], tone: 'lonely', keep, rank: data.rightOnlyRank?.[n] })
     })
   }
+  const kept = combined.filter((r) => r.keep)
+  const sorted = byRank(kept)
   return {
     left: { ...base, columns: data.left.columns, rows: keyed(leftRows, 'r'), busy: false, error: null },
     right: { ...right, columns: data.right.columns, rows: keyed(rightRows, 'r'), busy: false, error: null },
     links,
     combined: {
       columns: [...data.left.columns, ...data.right.columns],
-      rows: keyed(
-        combined.filter((r) => r.keep),
-        'c',
-      ),
+      rows: keyed(sorted.rows, 'c'),
     },
     total: combined.length,
-    kept: combined.filter((r) => r.keep).length,
+    kept: kept.length,
+    order: sorted.order,
+  }
+}
+
+/**
+ * DB가 준 순위대로 세운다(같은 순위는 원래 순서). 순위가 하나도 없으면 그대로(none),
+ * 모르는 행이 있으면 옮기지 않는다(unknown).
+ */
+function byRank<T extends { rank?: number | null }>(rows: T[]): { rows: T[]; order: 'none' | 'sorted' | 'unknown' } {
+  if (rows.every((r) => r.rank === undefined)) return { rows, order: 'none' }
+  if (rows.some((r) => r.rank === null || r.rank === undefined)) return { rows, order: 'unknown' }
+  return {
+    rows: rows
+      .map((r, i) => ({ r, i }))
+      .sort((a, b) => a.r.rank! - b.r.rank! || a.i - b.i)
+      .map((x) => x.r),
+    order: 'sorted',
   }
 }
 
@@ -171,7 +202,7 @@ function Table({
         <thead>
           <tr>
             {view.columns.map((c, i) => (
-              <th key={`${c}-${i}`} scope="col" title={c}>
+              <th key={`${c}-${i}`} scope="col" title={c} className={pickClass(view.pick, i)}>
                 {c}
               </th>
             ))}
@@ -190,7 +221,11 @@ function Table({
                 transition={spring(view.rows.length)}
               >
                 {r.cells.map((v, i) => (
-                  <td key={i} className={[v === null ? 'null' : '', i === view.keyColumn ? 'key' : ''].join(' ').trim() || undefined} title={show(v)}>
+                  <td
+                    key={i}
+                    className={[v === null ? 'null' : '', i === view.keyColumn ? 'key' : '', pickClass(view.pick, i) ?? ''].join(' ').trim() || undefined}
+                    title={show(v)}
+                  >
                     {show(v)}
                   </td>
                 ))}
@@ -213,6 +248,8 @@ function Table({
     </motion.div>
   )
 }
+
+const pickClass = (pick: boolean[] | null | undefined, i: number) => (pick ? (pick[i] ? 'col-picked' : 'col-dim') : undefined)
 
 function SlotBox({ title, text }: { title: string; text?: string }) {
   return (
@@ -311,25 +348,31 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   const base = shape.base
   const rightSlot = join?.table
 
-  let left: TableView | null = base.kind === 'table' ? tableView(base, samples.base, on?.left ?? null) : null
-  let right: TableView | null = rightSlot?.kind === 'table' ? tableView(rightSlot, samples.right, on?.right ?? null) : null
+  // 양쪽 모두 *이면 강조할 것이 없으므로 고르지 않은 것과 같이 본다.
+  const picked = shape.picked && !(shape.picked.base === 'all' && shape.picked.join === 'all') ? shape.picked : null
+  let left: TableView | null = base.kind === 'table' ? tableView(base, samples.base, on?.left ?? null, picked?.base ?? null) : null
+  let right: TableView | null = rightSlot?.kind === 'table' ? tableView(rightSlot, samples.right, on?.right ?? null, picked?.join ?? null) : null
   let links: Link[] = []
   let combined: JoinView['combined'] | null = null
   let status: { text: string; tone: 'wait' | 'error' } | null = null
   // WHERE를 DB가 판정한 결과가 있으면 그것으로 그린다(행은 판정 전과 같은 방식으로 고른 것).
   const where = shape.where
-  const judged = where && samples.filtered.status === 'ready' ? samples.filtered.data : null
+  const judged = (where || shape.order) && samples.filtered.status === 'ready' ? samples.filtered.data : null
   let counts: { total: number; kept: number } | null = null
+  let ordered: 'none' | 'sorted' | 'unknown' = 'none'
 
   if (join && left && right && on) {
     const joinData = judged && 'matched' in judged ? judged : samples.join.status === 'ready' ? samples.join.data : null
     if (joinData) {
       const v = joinView(join.kind, joinData, left, right)
-      left = v.left
-      right = v.right
+      left = { ...v.left, pick: pickFlags(v.left.columns, picked?.base ?? null) }
+      right = { ...v.right, pick: pickFlags(v.right.columns, picked?.join ?? null) }
       links = v.links
       combined = v.combined
-      if (joinData === judged) counts = { total: v.total, kept: v.kept }
+      if (joinData === judged) {
+        counts = { total: v.total, kept: v.kept }
+        ordered = v.order
+      }
     } else if (samples.join.status === 'error') {
       status = { text: `조건을 확인할 수 없습니다: ${samples.join.error}`, tone: 'error' }
     } else {
@@ -341,12 +384,29 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   const showOnHelp = !!join && rightSlot?.kind === 'table' && base.kind === 'table' && !on && !join.issue
 
   // 기준 테이블만 있을 때 WHERE: 조건에 맞지 않는 행이 기준 테이블에서 빠진다.
+  // ORDER BY가 있으면 남은 행을 DB가 정한 순위대로 세운다.
   if (!join && left && judged && 'rows' in judged) {
     const keep = judged.keep ?? []
-    const kept = judged.rows.filter((_, i) => keep[i] !== false)
-    left = { ...left, columns: judged.columns, rows: keyed(kept.map((cells) => ({ cells, tone: 'plain' as Tone })), 'r'), busy: false }
+    const kept = judged.rows
+      .map((cells, i) => ({ cells, keep: keep[i] !== false, rank: judged.rank ? judged.rank[i] : undefined }))
+      .filter((r) => r.keep)
+    const sorted = byRank(kept)
+    ordered = sorted.order
+    left = {
+      ...left,
+      columns: judged.columns,
+      pick: pickFlags(judged.columns, picked?.base ?? null),
+      rows: keyed(sorted.rows.map((r) => ({ cells: r.cells, tone: 'plain' as Tone })), 'r'),
+      busy: false,
+    }
     counts = { total: judged.rows.length, kept: kept.length }
   }
+
+  // 무엇을 DB에 물었는지(useSamples와 같은 판단). 오류 문구를 맞게 붙인다.
+  const order = shape.order
+  const sentWhere = !!where && where.complete && !where.blocked && !!where.text
+  const sentOrder = !!order && order.complete && !order.blocked && !order.issue && order.items.length > 0
+  const askedWhat = sentWhere && sentOrder ? 'WHERE·ORDER BY를' : sentWhere ? 'WHERE 조건을' : 'ORDER BY를'
 
   let whereStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
   let whereHelp: string | null = null
@@ -366,7 +426,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       whereHelp = whereExample(where.baseCall ?? left.name, sample)
       awaiting = true
     } else if (samples.filtered.status === 'error') {
-      whereStatus = { text: `WHERE 조건을 아직 확인할 수 없습니다: ${samples.filtered.error}`, tone: 'info' }
+      whereStatus = { text: `${askedWhat} 아직 확인할 수 없습니다: ${samples.filtered.error}`, tone: 'info' }
     } else if (counts) {
       const { total, kept } = counts
       const text =
@@ -381,6 +441,40 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       awaiting = true
     }
   }
+  let orderStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
+  if (order && left) {
+    const joinPending = !!join && !(on && rightSlot?.kind === 'table')
+    if (joinPending) {
+      orderStatus = { text: 'ON 조건을 먼저 완성하면 ORDER BY를 반영합니다', tone: 'wait' }
+    } else if (order.blocked) {
+      orderStatus = {
+        text: `데이터를 바꿀 수 있는 기준(${order.blocked})은 입력 중에 미리 실행하지 않습니다. 실행 버튼으로 확인하세요`,
+        tone: 'error',
+      }
+    } else if (order.issue) {
+      orderStatus = { text: order.issue, tone: 'error' }
+    } else if (!order.complete || order.items.length === 0) {
+      orderStatus = { text: 'ORDER BY 기준 입력 대기', tone: 'wait' }
+    } else if (samples.filtered.status === 'error') {
+      // WHERE와 함께 물었으면 WHERE 줄에 이미 나온다.
+      orderStatus = sentWhere ? null : { text: `${askedWhat} 아직 확인할 수 없습니다: ${samples.filtered.error}`, tone: 'info' }
+    } else if (ordered === 'sorted') {
+      orderStatus = { text: `대표 행을 ORDER BY ${order.text} 순서로 놓았습니다`, tone: 'info' }
+    } else if (ordered === 'unknown') {
+      orderStatus = { text: '이 기준으로는 대표 행의 순서를 정하지 못했습니다', tone: 'info' }
+    } else {
+      orderStatus = { text: '순서를 정하는 중', tone: 'wait' }
+    }
+  }
+
+  let pickStatus: string | null = null
+  if (picked && left) {
+    const count = (side: Picked['base'], slot: Slot | undefined) =>
+      side === 'all' ? (slot?.kind === 'table' ? slot.table.columns.length : 0) : side.length
+    const n = count(picked.base, base) + (join ? count(picked.join, rightSlot) : 0)
+    pickStatus = n > 0 ? `SELECT: 고른 컬럼 ${n}개는 진하게, 나머지는 흐리게 보입니다` : 'SELECT: 테이블 컬럼을 직접 고르지 않아 모두 흐리게 보입니다'
+  }
+
   const awaitBase = awaiting && !join
   const awaitCombined = awaiting && !!join
 
@@ -409,7 +503,20 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           {join && combined && (
             <Table
               key="combined"
-              view={{ columns: combined.columns, rows: combined.rows, keyColumn: -1, busy: false, error: null }}
+              view={{
+                columns: combined.columns,
+                rows: combined.rows,
+                keyColumn: -1,
+                busy: false,
+                error: null,
+                pick:
+                  left?.pick || right?.pick
+                    ? [
+                        ...(left?.pick ?? Array<boolean>(left?.columns.length ?? 0).fill(true)),
+                        ...(right?.pick ?? Array<boolean>(right?.columns.length ?? 0).fill(true)),
+                      ]
+                    : null,
+              }}
               label={`합쳐진 테이블 ${join.kind} JOIN 결과`}
               awaiting={awaitCombined}
               title={
@@ -438,6 +545,12 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
             조건에 맞는 행만 남습니다. 예: <code>{whereHelp}</code>
           </p>
         )}
+        {orderStatus && (
+          <p className={orderStatus.tone === 'error' ? 'live-error' : orderStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>
+            {orderStatus.text}
+          </p>
+        )}
+        {pickStatus && <p className="live-info">{pickStatus}</p>}
         {shape.note && <p className="live-note">{shape.note}</p>}
       </div>
     </>

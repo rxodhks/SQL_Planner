@@ -36,10 +36,35 @@ export type WhereShape = {
   joinCall: string | null
 }
 
+/** SELECT에서 고른 컬럼. 'all'은 전부. null이면 아직 고르지 않음(전부 보통으로 보인다). */
+export type Picked = { base: 'all' | string[]; join: 'all' | string[] }
+
+export type OrderItem = { expr: string; dir: 'ASC' | 'DESC' | null; nulls: 'FIRST' | 'LAST' | null }
+
+/** ORDER BY 절. call/joinCall은 기준에서 테이블을 부르는 이름. */
+export type OrderShape = {
+  text: string
+  items: OrderItem[]
+  complete: boolean
+  blocked: string | null
+  /** 위치 번호가 맞지 않는 등, 다 쓴 것 같지만 쓸 수 없는 이유 */
+  issue: string | null
+  call: string | null
+  joinCall: string | null
+}
+
 export type QueryShape =
   | { state: 'empty' }
   | { state: 'other'; keyword: string }
-  | { state: 'select'; base: Slot; join: JoinShape | null; where: WhereShape | null; note: string | null }
+  | {
+      state: 'select'
+      base: Slot
+      join: JoinShape | null
+      where: WhereShape | null
+      order: OrderShape | null
+      picked: Picked | null
+      note: string | null
+    }
 
 const parser = sql({ dialect: PLSQL }).language.parser
 
@@ -421,7 +446,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
   if (ts.length === 0) return { state: 'empty' }
   const first = ts[0]
   const firstWord = first.type === 'name' && first.parts.length === 1 ? first.parts[0].text.toUpperCase() : null
-  if (firstWord === 'WITH') return { state: 'select', base: { kind: 'none' }, join: null, where: null, note: later('WITH') }
+  if (firstWord === 'WITH') return { state: 'select', base: { kind: 'none' }, join: null, where: null, order: null, picked: null, note: later('WITH') }
   if (firstWord !== 'SELECT') return firstWord ? { state: 'other', keyword: firstWord } : { state: 'empty' }
 
   let note: string | null = null
@@ -476,6 +501,8 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
   }
 
   let where: WhereShape | null = null
+  let order: OrderShape | null = null
+  const selectItems = readSelectItems(doc, ts.slice(1, fromIdx))
   for (; i < ts.length; i++) {
     if (readJoinStart(ts, i)) {
       noteOnce(later(join ? '두 번째 JOIN' : 'JOIN'))
@@ -497,7 +524,165 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
       i = end - 1
       continue
     }
+    if (w === 'ORDER' && word(ts[i + 1]) === 'BY' && !order) {
+      let end = i + 2
+      while (end < ts.length && !ORDER_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
+      order = readOrder(doc, ts.slice(i + 2, end), selectItems, baseRead.call, joinCall)
+      i = end - 1
+      continue
+    }
     if (w && ROW_CLAUSES[w]) noteOnce(later(ROW_CLAUSES[w]))
   }
-  return { state: 'select', base, join, where, note }
+  return { state: 'select', base, join, where, order, picked: pick(selectItems, base, join?.table ?? null), note }
+}
+
+/** ORDER BY가 끝나는 단어 */
+const ORDER_END = new Set(['FETCH', 'LIMIT', 'OFFSET', 'FOR'])
+
+/** SELECT 목록의 항목 하나: 식의 토큰, 쓴 그대로의 식, 결과 별칭 */
+type SelectItem = { ts: Tok[]; expr: string; alias: string | null }
+
+const isComma = (t: Tok | undefined) => t?.type === 'punct' && t.text === ','
+
+function splitTop(ts: Tok[]): Tok[][] {
+  const out: Tok[][] = [[]]
+  for (const t of ts) {
+    if (isComma(t)) out.push([])
+    else out[out.length - 1].push(t)
+  }
+  return out
+}
+
+const sliceText = (doc: string, ts: Tok[]) => (ts.length ? stripComments(doc.slice(ts[0].from, ts[ts.length - 1].to)).trim() : '')
+
+/** SELECT와 FROM 사이를 항목으로 나눈다. 결과 별칭(AS 이름, 또는 식 뒤의 이름)은 따로 둔다. */
+function readSelectItems(doc: string, ts: Tok[]): SelectItem[] {
+  let list = ts
+  while (list.length && ['DISTINCT', 'ALL', 'UNIQUE'].includes(word(list[0]) ?? plainWord(list[0]) ?? '')) list = list.slice(1)
+  if (list.length === 0) return []
+  return splitTop(list)
+    .filter((it) => it.length > 0)
+    .map((it) => {
+      let body = it
+      let alias: string | null = null
+      const asAt = it.findIndex((t) => word(t) === 'AS')
+      if (asAt >= 0) {
+        const a = it[asAt + 1]
+        alias = a && a.type === 'name' ? a.parts[a.parts.length - 1].text : null
+        body = it.slice(0, asAt)
+      } else if (it.length >= 2) {
+        const last = it[it.length - 1]
+        const prev = it[it.length - 2]
+        const prevEndsExpr = prev.type === 'name' ? !prev.open : prev.type === 'literal' || prev.type === 'parens'
+        if (last.type === 'name' && last.parts.length === 1 && !last.open && prevEndsExpr) {
+          alias = last.parts[0].text
+          body = it.slice(0, -1)
+        }
+      }
+      return { ts: body, expr: sliceText(doc, body), alias }
+    })
+}
+
+const IDENT = String.raw`(?:"(?:[^"]|"")+"|[\p{L}_][\p{L}\p{N}_$#]*)`
+const REF = new RegExp(String.raw`(${IDENT})\s*\.\s*(${IDENT})|(${IDENT})`, 'gu')
+
+function part(text: string): NamePart {
+  return text.startsWith('"') ? { text: text.slice(1, -1).replace(/""/g, '"'), quoted: true } : { text, quoted: false }
+}
+
+/** 고른 컬럼을 테이블별로 모은다. 식 속 컬럼도 센다. 문자열·함수 이름은 컬럼이 아니다. */
+function pick(items: SelectItem[], base: Slot, join: Slot | null): Picked | null {
+  if (items.length === 0) return null
+  const sides: { key: 'base' | 'join'; slot: Extract<Slot, { kind: 'table' }> }[] = []
+  if (base.kind === 'table') sides.push({ key: 'base', slot: base })
+  if (join?.kind === 'table') sides.push({ key: 'join', slot: join })
+  const out: { base: 'all' | Set<string>; join: 'all' | Set<string> } = { base: new Set(), join: new Set() }
+  const add = (key: 'base' | 'join', col: string) => {
+    const set = out[key]
+    if (set !== 'all') set.add(col)
+  }
+  const callName = (s: (typeof sides)[number]) => s.slot.alias ?? s.slot.table.name
+  for (const it of items) {
+    const only = it.ts
+    if (only.length === 1 && only[0].type === 'op' && only[0].text === '*') {
+      out.base = 'all'
+      out.join = 'all'
+      continue
+    }
+    if (only.length === 2 && only[0].type === 'name' && only[0].open && only[1].type === 'op' && only[1].text === '*') {
+      const q = only[0].parts[only[0].parts.length - 1]
+      const side = sides.find((s) => sameName(q, callName(s)))
+      if (side) out[side.key] = 'all'
+      continue
+    }
+    // 문자열은 지우고, 이름 뒤에 (가 오면 함수 이름이므로 건너뛴다.
+    const code = it.expr.replace(/'(?:[^']|'')*'?/g, (m) => ' '.repeat(m.length))
+    for (const m of code.matchAll(REF)) {
+      const after = code.slice((m.index ?? 0) + m[0].length).trimStart()
+      if (after.startsWith('(')) continue
+      if (m[1] && m[2]) {
+        const q = part(m[1])
+        const side = sides.find((s) => sameName(q, callName(s)))
+        const col = side ? findByName(side.slot.table.columns, part(m[2])) : null
+        if (side && col) add(side.key, col.name)
+      } else if (m[3]) {
+        for (const s of sides) {
+          const col = findByName(s.slot.table.columns, part(m[3]))
+          if (col) add(s.key, col.name)
+        }
+      }
+    }
+  }
+  const order = (key: 'base' | 'join', v: 'all' | Set<string>): 'all' | string[] => {
+    if (v === 'all') return 'all'
+    const side = sides.find((s) => s.key === key)
+    return side ? side.slot.table.columns.map((c) => c.name).filter((c) => v.has(c)) : []
+  }
+  return { base: order('base', out.base), join: order('join', out.join) }
+}
+
+/** ORDER BY 항목을 읽는다. 위치 번호와 SELECT 별칭은 그 식으로 바꾼다. */
+function readOrder(doc: string, ct: Tok[], select: SelectItem[], call: string | null, joinCall: string | null): OrderShape {
+  const text = sliceText(doc, ct)
+  let issue: string | null = null
+  let complete = looksComplete(ct)
+  const items: OrderItem[] = []
+  for (const raw of ct.length ? splitTop(ct) : []) {
+    let body = raw
+    let dir: OrderItem['dir'] = null
+    let nulls: OrderItem['nulls'] = null
+    const tail = (k: number) => plainWord(body[body.length - k])
+    if ((tail(1) === 'FIRST' || tail(1) === 'LAST') && tail(2) === 'NULLS') {
+      nulls = tail(1) as 'FIRST' | 'LAST'
+      body = body.slice(0, -2)
+    } else if (tail(1) === 'NULLS') {
+      complete = false
+      body = body.slice(0, -1)
+    }
+    if (tail(1) === 'ASC' || tail(1) === 'DESC') {
+      dir = tail(1) as 'ASC' | 'DESC'
+      body = body.slice(0, -1)
+    }
+    if (body.length === 0) {
+      complete = false
+      continue
+    }
+    let expr = sliceText(doc, body)
+    const only = body.length === 1 ? body[0] : null
+    if (only?.type === 'literal' && /^\d+$/.test(only.text)) {
+      const n = Number(only.text)
+      const target = select[n - 1]
+      if (!target || target.ts.length === 1 && target.ts[0].type === 'op') {
+        issue ??= `ORDER BY ${n}: SELECT에 ${n}번째 항목이 없습니다`
+        complete = false
+        continue
+      }
+      expr = target.expr
+    } else if (only?.type === 'name' && only.parts.length === 1 && !only.open) {
+      const aliased = select.find((s) => s.alias !== null && sameName(only.parts[0], s.alias))
+      if (aliased) expr = aliased.expr
+    }
+    items.push({ expr, dir, nulls })
+  }
+  return { text, items, complete: complete && items.length > 0, blocked: blockedWord(text), issue, call, joinCall }
 }

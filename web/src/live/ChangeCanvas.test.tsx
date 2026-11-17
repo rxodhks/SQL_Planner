@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { JoinSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
-import type { JoinKind, JoinShape, QueryShape, Slot, WhereShape } from './queryShape'
+import type { JoinKind, JoinShape, OrderShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
 import type { Load, Samples } from './useSamples'
 
 const t = (name: string, ...cols: string[]): TableInfo => ({ name, columns: cols.map((c) => ({ name: c, type: 'VARCHAR' })) })
@@ -33,11 +33,19 @@ const joinSample: JoinSample = {
 }
 
 const table = (tbl: TableInfo, alias: string | null = null): Slot => ({ kind: 'table', table: tbl, alias })
-const select = (base: Slot, join: JoinShape | null = null, note: string | null = null, where: WhereShape | null = null): QueryShape => ({
+const select = (
+  base: Slot,
+  join: JoinShape | null = null,
+  note: string | null = null,
+  where: WhereShape | null = null,
+  more: { order?: OrderShape | null; picked?: Picked | null } = {},
+): QueryShape => ({
   state: 'select',
   base,
   join,
   where,
+  order: more.order ?? null,
+  picked: more.picked ?? null,
   note,
 })
 const joined = (kind: JoinKind): QueryShape =>
@@ -290,5 +298,107 @@ describe('ChangeCanvas WHERE', () => {
     expect(rowsOf('합쳐진 테이블 LEFT JOIN 결과').map(cells)).toEqual([['1001', 'C01', 'C01', '김하늘']])
     expect(container.querySelectorAll('[data-link][data-dropped="true"]')).toHaveLength(2)
     expect(screen.getByText('대표 행 3개 중 2개가 조건에 맞지 않아 빠졌습니다')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas SELECT 컬럼', () => {
+  const headerClass = (table: string, col: string) =>
+    within(screen.getByRole('table', { name: table })).getByRole('columnheader', { name: col }).className
+
+  it('고른 컬럼은 강조하고 나머지는 흐린다', () => {
+    show(select(table(ORDERS), null, null, null, { picked: { base: ['CUSTOMER_ID'], join: [] } }), { ...none, base: ready(ordersSample) })
+    expect(headerClass('ORDERS 대표 행', 'CUSTOMER_ID')).toContain('col-picked')
+    expect(headerClass('ORDERS 대표 행', 'ORDER_ID')).toContain('col-dim')
+    const first = rowsOf('ORDERS 대표 행')[0]
+    expect(within(first).getAllByRole('cell')[0].className).toContain('col-dim')
+    expect(within(first).getAllByRole('cell')[1].className).toContain('col-picked')
+    expect(screen.getByText('SELECT: 고른 컬럼 1개는 진하게, 나머지는 흐리게 보입니다')).toBeInTheDocument()
+  })
+
+  it('*이거나 아직 고르지 않았으면 모두 보통으로', () => {
+    for (const picked of [null, { base: 'all', join: 'all' } as Picked]) {
+      const { unmount } = show(select(table(ORDERS), null, null, null, { picked }), { ...none, base: ready(ordersSample) })
+      expect(headerClass('ORDERS 대표 행', 'ORDER_ID')).not.toMatch(/col-(dim|picked)/)
+      unmount()
+    }
+  })
+
+  it('조인이면 양쪽 테이블과 합쳐진 테이블에 함께 적용된다', () => {
+    show({ ...joined('INNER'), picked: { base: ['ORDER_ID'], join: 'all' } } as QueryShape, all)
+    expect(headerClass('ORDERS 대표 행', 'CUSTOMER_ID')).toContain('col-dim')
+    expect(headerClass('CUSTOMERS 대표 행', 'NAME')).toContain('col-picked')
+    const heads = within(screen.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' })).getAllByRole('columnheader')
+    expect(heads.map((h) => h.className.match(/col-(dim|picked)/)?.[0])).toEqual(['col-picked', 'col-dim', 'col-picked', 'col-picked'])
+  })
+})
+
+describe('ChangeCanvas ORDER BY', () => {
+  const o = (complete = true, extra: Partial<OrderShape> = {}): OrderShape => ({
+    text: 'o.ORDER_ID DESC',
+    items: complete ? [{ expr: 'o.ORDER_ID', dir: 'DESC', nulls: null }] : [],
+    complete,
+    blocked: null,
+    issue: null,
+    call: 'o',
+    joinCall: null,
+    ...extra,
+  })
+  const withOrder = (f: Samples['filtered']): Samples => ({ ...none, base: ready(ordersSample), filtered: f })
+
+  it('DB가 정한 순위대로 행이 자리를 옮긴다', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { order: o() }), withOrder(ready({ ...ordersSample, rank: [2, 1, 0] })))
+    expect(rowsOf('ORDERS 대표 행').map(cells)).toEqual([
+      ['1003', 'C99'],
+      ['1002', 'C02'],
+      ['1001', 'C01'],
+    ])
+    expect(screen.getByText('대표 행을 ORDER BY o.ORDER_ID DESC 순서로 놓았습니다')).toBeInTheDocument()
+  })
+
+  it('같은 순위는 원래 순서를 지킨다', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { order: o() }), withOrder(ready({ ...ordersSample, rank: [1, 0, 1] })))
+    expect(rowsOf('ORDERS 대표 행').map((r) => cells(r)[0])).toEqual(['1002', '1001', '1003'])
+  })
+
+  it('순위를 모르는 행이 있으면 옮기지 않고 알린다', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { order: o() }), withOrder(ready({ ...ordersSample, rank: [1, null, 0] })))
+    expect(rowsOf('ORDERS 대표 행').map((r) => cells(r)[0])).toEqual(['1001', '1002', '1003'])
+    expect(screen.getByText('이 기준으로는 대표 행의 순서를 정하지 못했습니다')).toBeInTheDocument()
+  })
+
+  it('쓰는 중·막힌 단어·잘못된 위치 번호·DB 오류', () => {
+    const cases: [OrderShape, Samples['filtered'], string][] = [
+      [o(false), idle, 'ORDER BY 기준 입력 대기'],
+      [o(true, { blocked: 'NEXTVAL' }), idle, '데이터를 바꿀 수 있는 기준(NEXTVAL)은 입력 중에 미리 실행하지 않습니다. 실행 버튼으로 확인하세요'],
+      [o(false, { issue: 'ORDER BY 3: SELECT에 3번째 항목이 없습니다' }), idle, 'ORDER BY 3: SELECT에 3번째 항목이 없습니다'],
+      [o(), { status: 'loading' }, '순서를 정하는 중'],
+      [o(), { status: 'error', error: 'Column "X" not found' }, 'ORDER BY를 아직 확인할 수 없습니다: Column "X" not found'],
+    ]
+    for (const [order, f, text] of cases) {
+      const { unmount } = show(select(table(ORDERS, 'o'), null, null, null, { order }), withOrder(f))
+      expect(screen.getByText(text)).toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it('WHERE와 함께면 남은 행만 순서대로', () => {
+    const where: WhereShape = { text: 'o.ORDER_ID > 1001', complete: true, blocked: null, baseCall: 'o', joinCall: null }
+    show(select(table(ORDERS, 'o'), null, null, where, { order: o() }), withOrder(ready({ ...ordersSample, keep: [false, true, true], rank: [2, 1, 0] })))
+    expect(rowsOf('ORDERS 대표 행').map((r) => cells(r)[0])).toEqual(['1003', '1002'])
+    expect(screen.getByText('대표 행 3개 중 1개가 조건에 맞지 않아 빠졌습니다')).toBeInTheDocument()
+  })
+
+  it('조인이면 합쳐진 테이블의 행이 순위대로, 짝 없는 행도 같은 줄에서', () => {
+    const ranked: JoinSample = {
+      ...joinSample,
+      matched: [
+        { ...joinSample.matched[0], rank: 1 },
+        { ...joinSample.matched[1], rank: 2 },
+      ],
+      leftOnlyRank: [0],
+      rightOnlyRank: [3],
+    }
+    show({ ...joined('FULL'), order: o() } as QueryShape, { ...all, filtered: ready(ranked) })
+    expect(rowsOf('합쳐진 테이블 FULL JOIN 결과').map((r) => cells(r)[0])).toEqual(['1003', '1001', '1002', 'NULL'])
   })
 })

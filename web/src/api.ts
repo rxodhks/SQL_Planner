@@ -101,10 +101,20 @@ export const removeRelation = async (id: string): Promise<void> => {
 }
 
 /** 캔버스용 대표 행(최대 5행). keep: WHERE를 함께 보냈을 때 행마다 DB가 판정한 통과 여부. */
-export type TableSample = { table: string; columns: string[]; rows: CellValue[][]; keep?: boolean[] | null }
+/** keep: WHERE 판정(있을 때), rank: ORDER BY 순위(0부터, 같은 값은 같은 순위, 모르면 null) */
+export type TableSample = {
+  table: string
+  columns: string[]
+  rows: CellValue[][]
+  keep?: boolean[] | null
+  rank?: (number | null)[] | null
+}
 
-/** WHERE 판정을 함께 물을 때. alias는 조건에서 테이블을 부르는 이름(쓴 그대로). */
-export type SampleFilter = { where: string; alias: string | null }
+/** ORDER BY 항목 하나. dir·nulls를 비우면 DB 기본값 */
+export type OrderItem = { expr: string; dir: 'ASC' | 'DESC' | null; nulls: 'FIRST' | 'LAST' | null }
+
+/** WHERE 판정이나 ORDER BY 순위를 함께 물을 때. alias는 조건에서 테이블을 부르는 이름(쓴 그대로). */
+export type SampleFilter = { where?: string; alias: string | null; orderBy?: OrderItem[] }
 
 export type JoinSampleRequest = {
   left: string
@@ -114,19 +124,22 @@ export type JoinSampleRequest = {
   where?: string
   leftAlias?: string | null
   rightAlias?: string | null
+  orderBy?: OrderItem[]
 }
 
 /** 짝 있는 행(실제 INNER JOIN 결과)과 양쪽의 짝 없는 행. keep 값은 WHERE를 보냈을 때만 있다. */
 export type JoinSample = {
   left: { table: string; columns: string[] }
   right: { table: string; columns: string[] }
-  matched: { left: CellValue[]; right: CellValue[]; keep?: boolean | null }[]
+  matched: { left: CellValue[]; right: CellValue[]; keep?: boolean | null; rank?: number | null }[]
   leftOnly: CellValue[][]
   rightOnly: CellValue[][]
   leftOnlyKeep?: boolean[] | null
   rightOnlyKeep?: boolean[] | null
+  leftOnlyRank?: (number | null)[] | null
+  rightOnlyRank?: (number | null)[] | null
 }
 
 export const sampleTable = (table: string, filter?: SampleFilter) =>
-  call<TableSample>('/api/sample/table', 'POST', filter ? { table, where: filter.where, alias: filter.alias } : { table })
+  call<TableSample>('/api/sample/table', 'POST', filter ? { table, ...filter } : { table })
 export const sampleJoin = (request: JoinSampleRequest) => call<JoinSample>('/api/sample/join', 'POST', request)

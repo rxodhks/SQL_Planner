@@ -321,3 +321,126 @@ describe('readShape: WHERE', () => {
     expect(where("SELECT * FROM orders o WHERE o.city <> 'delete; drop'")?.blocked).toBeNull()
   })
 })
+
+describe('readShape: SELECT 컬럼', () => {
+  const picked = (sql: string) => base(sql).picked
+
+  it('고른 컬럼이 없거나 *이면 전부', () => {
+    expect(picked('SELECT FROM orders')).toBeNull()
+    expect(picked('SELECT * FROM orders')).toEqual({ base: 'all', join: 'all' })
+  })
+
+  it('이름을 쓰면 그 컬럼만, 대소문자와 별칭을 따른다', () => {
+    expect(picked('SELECT order_id, amount FROM orders')).toEqual({ base: ['ORDER_ID', 'AMOUNT'], join: [] })
+    expect(picked('SELECT o.amount AS total FROM orders o')).toEqual({ base: ['AMOUNT'], join: [] })
+  })
+
+  it('식과 함수 안의 컬럼도 고른 것으로 본다. 함수 이름과 결과 별칭은 컬럼이 아니다', () => {
+    expect(picked("SELECT UPPER(o.customer_id) cid, amount * 2 doubled FROM orders o")).toEqual({
+      base: ['CUSTOMER_ID', 'AMOUNT'],
+      join: [],
+    })
+    expect(picked("SELECT 'amount' FROM orders")).toEqual({ base: [], join: [] })
+  })
+
+  it('COUNT(*)의 *는 모든 컬럼이 아니다', () => {
+    expect(picked('SELECT COUNT(*) FROM orders')).toEqual({ base: [], join: [] })
+  })
+
+  it('조인이면 별칭으로 어느 쪽 컬럼인지 가리고, 별칭.*는 그쪽 전부', () => {
+    expect(picked('SELECT o.order_id, c.name FROM orders o JOIN customers c ON o.customer_id = c.customer_id')).toEqual({
+      base: ['ORDER_ID'],
+      join: ['NAME'],
+    })
+    expect(picked('SELECT c.*, o.amount FROM orders o JOIN customers c ON o.customer_id = c.customer_id')).toEqual({
+      base: ['AMOUNT'],
+      join: 'all',
+    })
+  })
+
+  it('양쪽에 있는 이름을 그냥 쓰면 양쪽 모두 고른 것으로 본다', () => {
+    expect(picked('SELECT customer_id FROM orders o JOIN customers c ON o.customer_id = c.customer_id')).toEqual({
+      base: ['CUSTOMER_ID'],
+      join: ['CUSTOMER_ID'],
+    })
+  })
+
+  it('SELECT를 먼저 쓰고 FROM을 나중에 써도 적용된다', () => {
+    expect(readShape('SELECT amount FROM orders', 'SELECT amount'.length, tables)).toMatchObject({ picked: { base: ['AMOUNT'] } })
+  })
+
+  it('DISTINCT는 건너뛰고 컬럼을 읽는다', () => {
+    expect(picked('SELECT DISTINCT customer_id FROM orders')).toEqual({ base: ['CUSTOMER_ID'], join: [] })
+  })
+})
+
+describe('readShape: ORDER BY', () => {
+  const order = (sql: string) => base(sql).order
+
+  it('ORDER BY가 없으면 null, 쓰기 시작하면 입력 대기', () => {
+    expect(order('SELECT * FROM orders')).toBeNull()
+    expect(order('SELECT * FROM orders ORDER BY')).toMatchObject({ items: [], complete: false })
+    expect(order('SELECT * FROM orders ORDER BY amount,')).toMatchObject({ complete: false })
+  })
+
+  it('기준·방향·NULL 순서를 항목별로 읽는다', () => {
+    expect(order('SELECT * FROM orders o ORDER BY o.amount DESC NULLS LAST, order_id')).toEqual({
+      text: 'o.amount DESC NULLS LAST, order_id',
+      items: [
+        { expr: 'o.amount', dir: 'DESC', nulls: 'LAST' },
+        { expr: 'order_id', dir: null, nulls: null },
+      ],
+      complete: true,
+      blocked: null,
+      issue: null,
+      call: 'o',
+      joinCall: null,
+    })
+  })
+
+  it('괄호와 함수가 든 기준도 하나로 읽는다', () => {
+    expect(order('SELECT * FROM orders ORDER BY NVL(amount, 0) asc')?.items).toEqual([{ expr: 'NVL(amount, 0)', dir: 'ASC', nulls: null }])
+  })
+
+  it('쓰다 만 기준은 완성되지 않은 것으로 본다', () => {
+    expect(order('SELECT * FROM orders ORDER BY amount NULLS')?.complete).toBe(false)
+    expect(order('SELECT * FROM orders ORDER BY amount +')?.complete).toBe(false)
+    expect(order('SELECT * FROM orders ORDER BY NVL(amount')?.complete).toBe(false)
+    expect(order('SELECT * FROM orders o ORDER BY o.')?.complete).toBe(false)
+  })
+
+  it('위치 번호와 SELECT 별칭은 그 식으로 바꾼다', () => {
+    expect(order('SELECT order_id, amount * 2 AS doubled FROM orders ORDER BY 2 DESC')?.items).toEqual([
+      { expr: 'amount * 2', dir: 'DESC', nulls: null },
+    ])
+    expect(order('SELECT order_id, amount * 2 AS doubled FROM orders ORDER BY doubled')?.items).toEqual([
+      { expr: 'amount * 2', dir: null, nulls: null },
+    ])
+  })
+
+  it('없는 위치 번호는 완성되지 않은 것으로 보고 이유를 남긴다', () => {
+    const o = order('SELECT order_id FROM orders ORDER BY 3')
+    expect(o?.complete).toBe(false)
+    expect(o?.issue).toBe('ORDER BY 3: SELECT에 3번째 항목이 없습니다')
+  })
+
+  it('데이터를 바꿀 수 있는 단어는 막는다', () => {
+    expect(order('SELECT * FROM orders ORDER BY seq.NEXTVAL')?.blocked).toBe('NEXTVAL')
+  })
+
+  it('ORDER BY 뒤 FETCH는 끝으로 보고 안내한다', () => {
+    const s = base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS ONLY')
+    expect(s.order?.items).toEqual([{ expr: 'amount', dir: null, nulls: null }])
+    expect(s.note).toBe('FETCH 부분은 아직 시각화하지 않습니다')
+  })
+
+  it('WHERE 뒤 ORDER BY도 읽고 WHERE는 그대로', () => {
+    const s = base("SELECT * FROM orders WHERE amount > 10 ORDER BY amount")
+    expect(s.where?.text).toBe('amount > 10')
+    expect(s.order?.items).toEqual([{ expr: 'amount', dir: null, nulls: null }])
+  })
+
+  it('괄호 속 ORDER BY(분석 함수)는 문장의 ORDER BY가 아니다', () => {
+    expect(order('SELECT ROW_NUMBER() OVER (ORDER BY amount) FROM orders')).toBeNull()
+  })
+})
