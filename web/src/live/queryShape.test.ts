@@ -34,8 +34,10 @@ describe('readShape: 입력 상태표', () => {
     expect(s.note).toBeNull()
   })
 
-  it('이름을 치는 중이면 typing', () => {
+  it('이름을 치는 중이면 typing, 목록에 없는 이름이면 unknown', () => {
     expect(base('SELECT * FROM ord').base).toEqual({ kind: 'typing', text: 'ord' })
+    expect(base('SELECT * FROM dual').base).toEqual({ kind: 'unknown', text: 'dual' })
+    expect(base('SELECT * FROM orders o LEFT JOIN cus').join?.table).toEqual({ kind: 'typing', text: 'cus' })
   })
 
   it('LEFT JOIN만 쓰면 조인할 테이블 자리가 열린다', () => {
@@ -123,7 +125,8 @@ describe('readShape: 이름과 별칭', () => {
     expect(base('SELECT * FROM "My Table" m').base).toEqual({ kind: 'table', table: MIXED, alias: 'm' })
     expect(base('SELECT * FROM "ORDERS"').base).toMatchObject({ table: ORDERS })
     // 큰따옴표 이름은 대소문자가 정확해야 한다
-    expect(base('SELECT * FROM "orders"').base).toEqual({ kind: 'typing', text: 'orders' })
+    expect(base('SELECT * FROM "orders"').base).toEqual({ kind: 'unknown', text: 'orders' })
+    expect(base('SELECT * FROM "My').base).toEqual({ kind: 'typing', text: 'My' })
   })
 
   it('스키마 이름이 붙어도 테이블을 찾는다', () => {

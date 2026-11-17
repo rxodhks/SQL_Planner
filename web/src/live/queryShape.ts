@@ -5,8 +5,10 @@ import type { TableInfo } from '../api'
 /** 캔버스에 놓일 테이블 자리 하나. */
 export type Slot =
   | { kind: 'table'; table: TableInfo; alias: string | null }
-  /** 이름을 치는 중이거나 없는 테이블 이름 */
+  /** 이름을 치는 중(어떤 테이블 이름의 앞부분) */
   | { kind: 'typing'; text: string }
+  /** 테이블 목록에 없는 이름(dual 같은 시스템 테이블 포함). 미리 볼 수 없다. */
+  | { kind: 'unknown'; text: string }
   /** 키워드는 썼고 테이블 이름을 기다리는 중 */
   | { kind: 'waiting' }
   /** 시각화하지 않는 형태(서브쿼리 등). note에 이유가 있다. */
@@ -222,7 +224,11 @@ function readTable(ts: Tok[], i: number, tables: TableInfo[]): { slot: Slot; nex
     alias = a.parts[0].text
     next++
   }
-  return { slot: table ? { kind: 'table', table, alias } : { kind: 'typing', text: last.text }, next, note: null }
+  if (table) return { slot: { kind: 'table', table, alias }, next, note: null }
+  const partial = tables.some((tb) =>
+    last.quoted ? tb.name.startsWith(last.text) : tb.name.toUpperCase().startsWith(last.text.toUpperCase()),
+  )
+  return { slot: { kind: partial ? 'typing' : 'unknown', text: last.text }, next, note: null }
 }
 
 type Side = 'base' | 'join'

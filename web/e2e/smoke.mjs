@@ -207,6 +207,42 @@ await check('H2: 관계로 JOIN 쓰기 → 실행하면 짝 없는 행이 NULL',
   expect((await resultPanel.locator('td.null').count()) >= 2, 'C99 주문의 고객 칸이 NULL이 아님')
 })
 
+await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT JOIN → 테이블 → ON → INNER)', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  const typeMore = async (text) => {
+    await page.keyboard.type(text, { delay: 10 })
+    if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
+  }
+  await setSql('SELECT * FROM R_ORDERS o')
+  const orders = canvas.getByRole('table', { name: 'R_ORDERS 대표 행' })
+  await orders.waitFor({ timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('[aria-label="R_ORDERS 대표 행"] tbody tr:not(.skeleton)').length === 5, null, { timeout: 10000 })
+
+  await typeMore(' LEFT JOIN')
+  await canvas.getByText('조인할 테이블 입력 대기').waitFor({ timeout: 5000 })
+
+  await typeMore(' R_CUSTOMERS c')
+  await canvas.getByRole('table', { name: 'R_CUSTOMERS 대표 행' }).waitFor({ timeout: 10000 })
+  await canvas.getByText('ON 조건 입력 대기').waitFor({ timeout: 5000 })
+
+  await typeMore(' ON o.CUSTOMER_ID = c.CUSTOMER_ID')
+  const combined = canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' })
+  await combined.waitFor({ timeout: 10000 })
+  const combinedText = await combined.innerText()
+  expect(combinedText.includes('C99') && combinedText.includes('NULL'), combinedText)
+  expect((await canvas.locator('[data-link="null"]').count()) === 1, 'NULL 행으로 가는 점선이 1개가 아님')
+  expect((await canvas.locator('[data-link="match"]').count()) >= 1, '짝 연결선이 없음')
+  const customers = await canvas.getByRole('table', { name: 'R_CUSTOMERS 대표 행' }).innerText()
+  expect(customers.trim().split('\n').pop().includes('NULL'), customers)
+  await shot('02e-live-left-join')
+
+  await setSql('SELECT * FROM R_ORDERS o INNER JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID')
+  await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).waitFor({ timeout: 10000 })
+  await page.waitForFunction(() => document.querySelectorAll('[data-link="null"]').length === 0, null, { timeout: 5000 })
+  const inner = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).innerText()
+  expect(!inner.includes('C99'), inner)
+})
+
 async function switchEngine(radioName, fill) {
   await header.getByRole('button', { name: '엔진 변경' }).click()
   const dialog = page.getByRole('dialog')

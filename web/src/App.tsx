@@ -20,6 +20,9 @@ import TableList from './components/TableList'
 import ConnectionDialog from './components/ConnectionDialog'
 import ResultGrid, { type ResultState } from './components/ResultGrid'
 import SqlEditor, { type SqlEditorHandle, sqlToRun } from './components/SqlEditor'
+import ChangeCanvas from './live/ChangeCanvas'
+import { readShape } from './live/queryShape'
+import { useSamples } from './live/useSamples'
 
 export default function App() {
   const [session, setSession] = useState<SessionState>({ connected: false })
@@ -38,6 +41,8 @@ export default function App() {
   const [relations, setRelations] = useState<Relation[]>([])
   const [relationsLoading, setRelationsLoading] = useState(false)
   const [selectedTable, setSelectedTable] = useState<string | null>(null)
+  // 캔버스 대표 행의 기준. 테이블 목록을 새로 받을 때(실행·가져오기·연결·롤백 후) 올려 다시 묻게 한다.
+  const [dataVersion, setDataVersion] = useState(0)
 
   const refreshRelations = useCallback(async () => {
     setRelationsLoading(true)
@@ -54,6 +59,7 @@ export default function App() {
     try {
       const list = (await listTables()) ?? []
       setTables(list)
+      setDataVersion((v) => v + 1)
       setTablesError(null)
       setSelectedTable((s) => (s && list.some((t) => t.name === s) ? s : null))
       void refreshRelations()
@@ -64,6 +70,10 @@ export default function App() {
   }, [refreshRelations])
 
   const groups = useMemo(() => connectedGroups((tables ?? []).map((t) => t.name), relations), [tables, relations])
+
+  // 입력하는 대로 캔버스가 바뀐다. 구조는 즉시 읽고, 값은 대표 행 API로 채운다.
+  const shape = useMemo(() => readShape(sqlText, selection.to, tables ?? []), [sqlText, selection.to, tables])
+  const samples = useSamples(shape, session.connected && tables !== null, dataVersion)
 
   useEffect(() => {
     if (session.connected) {
@@ -191,7 +201,12 @@ export default function App() {
         <button className="btn" disabled={!session.connected} onClick={() => act(commit, '커밋했습니다')}>
           커밋
         </button>
-        <button className="btn" disabled={!session.connected} onClick={() => act(rollback, '롤백했습니다')}>
+        <button className="btn" disabled={!session.connected} onClick={() =>
+            act(async () => {
+              await rollback()
+              void refreshTables()
+            }, '롤백했습니다')
+          }>
           롤백
         </button>
         <div className="spacer" />
@@ -226,7 +241,7 @@ export default function App() {
           </section>
           <section className="canvas-panel" aria-label="변화">
             <h2 className="panel-title">변화</h2>
-            <p className="placeholder">이후 단계에서 추가됩니다</p>
+            <ChangeCanvas shape={shape} samples={samples} connected={session.connected} />
           </section>
           <section className="result-panel" aria-label="결과">
             <div className="panel-tabs">
