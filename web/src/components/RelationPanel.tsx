@@ -45,10 +45,22 @@ const nodeTypes = { table: TableNode }
 type EdgeState = 'normal' | 'active' | 'faded'
 type FlowEdgeData = { state: EdgeState }
 
-/** 고른 테이블의 묶음 안에 있는 관계는 흐르고(active), 묶음 밖은 흐려진다(faded). */
-export function edgeState(r: Relation, selected: string | null, linked: Set<string>): EdgeState {
+/**
+ * 관계를 하나 고르면 그 선만 흐르고 나머지는 흐려진다.
+ * 그렇지 않으면 고른 테이블의 묶음 안에 있는 관계가 흐른다.
+ */
+export function edgeState(r: Relation, selected: string | null, linked: Set<string>, chosen: string | null = null): EdgeState {
+  if (chosen) return r.id === chosen ? 'active' : 'faded'
   if (!selected) return 'normal'
   return linked.has(r.from.table) && linked.has(r.to.table) ? 'active' : 'faded'
+}
+
+/** 관계를 눌렀을 때 보여 줄 설명. */
+export function explain(r: Relation): string {
+  if (r.kind === 'DECLARED') return 'DB에 외래 키로 정의된 관계입니다. 여기서는 지울 수 없습니다'
+  if (r.kind === 'MANUAL') return '직접 추가한 관계입니다'
+  const pct = Math.round((r.matchRate ?? 0) * 100)
+  return `${r.from.table}.${r.from.column} 값의 ${pct}%가 ${r.to.table}.${r.to.column}에 있어서 이어진 것으로 추정했습니다`
 }
 
 /** 기본 선(실선·점선은 종류대로) 위에, 강조할 때만 빛나는 점이 부모에서 자식 쪽으로 흐르는 선을 겹쳐 그린다. */
@@ -92,6 +104,9 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
 
   const names = useMemo(() => tables.map((t) => t.name), [tables])
   const linked = useMemo(() => new Set(groupOf(selected, groups)), [selected, groups])
+  // 다른 테이블을 고르면 고른 관계는 풀린다.
+  useEffect(() => setChosen(null), [selected])
+  const chosenRel = relations.find((r) => r.id === chosen) ?? null
   const positions = useMemo(() => layoutTables(names, relations, groups), [names, relations, groups])
   const box = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 240, h: 300 })
@@ -117,7 +132,17 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
     height: NODE_H,
     data: {
       label: name,
-      state: !selected ? 'normal' : name === selected ? 'selected' : linked.has(name) ? 'linked' : 'dim',
+      state: chosenRel
+        ? name === chosenRel.from.table || name === chosenRel.to.table
+          ? 'linked'
+          : 'dim'
+        : !selected
+          ? 'normal'
+          : name === selected
+            ? 'selected'
+            : linked.has(name)
+              ? 'linked'
+              : 'dim',
     },
     draggable: true,
   }))
@@ -125,7 +150,7 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
   const edges: Edge[] = relations
     .filter((r) => r.from.table !== r.to.table && positions[r.from.table] && positions[r.to.table])
     .map((r) => {
-      const state = edgeState(r, selected, linked)
+      const state = edgeState(r, selected, linked, chosen)
       // 위에 있는 노드의 아래쪽에서 나가 아래 노드의 위쪽으로 들어가게 해 선이 꼬이지 않게 한다.
       const down = positions[r.to.table].y <= positions[r.from.table].y
       return {
@@ -150,8 +175,6 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
       </>
     )
   }
-
-  const chosenRelation = relations.find((r) => r.id === chosen) ?? null
 
   async function remove(r: Relation) {
     setError(null)
@@ -216,6 +239,8 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
         </span>
       </div>
 
+      {relations.length > 0 && <p className="muted relation-hint">관계를 누르면 관계도에서 그 선과 두 테이블을 보여 줍니다</p>}
+
       <ul className="relation-list" aria-label="관계 목록">
         {relations.length === 0 && !loading && <li className="muted">찾은 관계가 없습니다</li>}
         {relations.map((r) => (
@@ -230,21 +255,19 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
               </span>
               <span className="muted">{describe(r)}</span>
             </button>
+            {chosen === r.id && (
+              <div className="relation-detail">
+                <p>{explain(r)}</p>
+                {r.kind !== 'DECLARED' && (
+                  <button className="btn small danger" onClick={() => remove(r)}>
+                    이 관계 지우기
+                  </button>
+                )}
+              </div>
+            )}
           </li>
         ))}
       </ul>
-
-      {chosenRelation && (
-        <div className="relation-detail">
-          {chosenRelation.kind === 'DECLARED' ? (
-            <p className="muted">DB에 정의된 외래 키입니다</p>
-          ) : (
-            <button className="btn small" onClick={() => remove(chosenRelation)}>
-              이 관계 지우기
-            </button>
-          )}
-        </div>
-      )}
 
       {adding ? (
         <form className="relation-form" onSubmit={submit}>

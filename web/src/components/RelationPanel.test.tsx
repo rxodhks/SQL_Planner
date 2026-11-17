@@ -65,6 +65,34 @@ describe('RelationPanel', () => {
     expect(within(diagram).getByText('HOLIDAYS').closest('.table-node')).toHaveClass('dim')
   })
 
+  it('choosing a relation explains it and spotlights it in the diagram', async () => {
+    renderPanel()
+    expect(screen.getByText('관계를 누르면 관계도에서 그 선과 두 테이블을 보여 줍니다')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /ORDERS\.CUSTOMER_ID → CUSTOMERS\.CUSTOMER_ID/ }))
+    expect(
+      screen.getByText('ORDERS.CUSTOMER_ID 값의 96%가 CUSTOMERS.CUSTOMER_ID에 있어서 이어진 것으로 추정했습니다'),
+    ).toBeInTheDocument()
+    const diagram = screen.getByRole('group', { name: '관계도 그림' })
+    expect(within(diagram).getByText('ORDERS').closest('.table-node')).toHaveClass('linked')
+    expect(within(diagram).getByText('CUSTOMERS').closest('.table-node')).toHaveClass('linked')
+    expect(within(diagram).getByText('HOLIDAYS').closest('.table-node')).toHaveClass('dim')
+  })
+
+  it('explains declared and manual relations too', async () => {
+    const extra: api.Relation[] = [
+      { ...relations[0], id: 'a', kind: 'DECLARED', matchRate: null },
+      { ...relations[0], id: 'b', from: { table: 'HOLIDAYS', column: 'DAY' }, kind: 'MANUAL', matchRate: null },
+    ]
+    render(
+      <RelationPanel tables={tables} relations={extra} groups={groups} selected={null} onSelect={() => {}} onChanged={() => {}} />,
+    )
+    const [fk, manual] = screen.getAllByRole('button', { name: /→/ })
+    await userEvent.click(fk)
+    expect(screen.getByText('DB에 외래 키로 정의된 관계입니다. 여기서는 지울 수 없습니다')).toBeInTheDocument()
+    await userEvent.click(manual)
+    expect(screen.getByText('직접 추가한 관계입니다')).toBeInTheDocument()
+  })
+
   it('removes an inferred relation after choosing it', async () => {
     vi.mocked(api.removeRelation).mockResolvedValue(undefined)
     const { onChanged } = renderPanel()
@@ -98,6 +126,10 @@ describe('edgeState', () => {
   const r = relations[0]
   it('is calm when no table is chosen', () => {
     expect(edgeState(r, null, new Set())).toBe('normal')
+  })
+  it('a chosen relation flows alone', () => {
+    expect(edgeState(r, null, new Set(), r.id)).toBe('active')
+    expect(edgeState(r, 'ORDERS', new Set(['ORDERS', 'CUSTOMERS']), 'other')).toBe('faded')
   })
   it('flows inside the chosen group and fades elsewhere', () => {
     expect(edgeState(r, 'ORDERS', new Set(['ORDERS', 'CUSTOMERS']))).toBe('active')

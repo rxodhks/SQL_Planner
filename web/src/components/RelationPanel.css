@@ -129,7 +129,7 @@
 
 .relation-list {
   list-style: none;
-  margin: 16px 0 0;
+  margin: 8px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -162,8 +162,32 @@
   word-break: break-all;
 }
 
+.relation-hint {
+  margin: 14px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.relation.chosen {
+  border-radius: 8px 8px 0 0;
+}
+
 .relation-detail {
-  margin-top: 8px;
+  margin: 0 0 8px;
+  padding: 0 8px 10px;
+  border-radius: 0 0 8px 8px;
+  background: var(--surface-raised);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-soft);
+}
+
+.relation-detail p {
+  margin: 0 0 6px;
+}
+
+.btn.danger {
+  color: var(--null);
 }
 
 .btn.small {
