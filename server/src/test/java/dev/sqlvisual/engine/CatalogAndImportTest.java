@@ -72,6 +72,18 @@ class CatalogAndImportTest {
     }
 
     @Test
+    void listingTablesKeepsUncommittedChangesRollbackable() {
+        engine = new H2Engine(tmp);
+        engine.connect(null);
+        engine.execute("CREATE TABLE PENDING(a NUMBER)", 10);
+        engine.commit();
+        engine.execute("INSERT INTO PENDING VALUES (1)", 10);
+        engine.listTables();
+        engine.rollback();
+        assertThat(engine.execute("SELECT COUNT(*) FROM PENDING", 10).rows().get(0).get(0)).isEqualTo(0L);
+    }
+
+    @Test
     void listIsSortedByName() {
         engine = new H2Engine(tmp);
         engine.connect(null);
