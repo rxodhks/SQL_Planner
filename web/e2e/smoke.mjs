@@ -19,7 +19,9 @@ async function check(name, fn) {
     results.push(`PASS  ${name}`)
   } catch (e) {
     failed++
-    results.push(`FAIL  ${name}\n      ${String(e?.message ?? e).split('\n')[0]}`)
+    const lines = String(e?.message ?? e).split('\n').map((l) => l.trim()).filter(Boolean)
+    const detail = lines.filter((l) => /intercepts|element is|not stable|waiting for|resolved to|retrying/.test(l)).slice(0, 6)
+    results.push(`FAIL  ${name}\n      ${lines[0]}${detail.length ? '\n      ' + detail.join('\n      ') : ''}`)
   }
 }
 
