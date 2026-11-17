@@ -41,7 +41,10 @@ const editor = page.locator('.cm-content')
 const shot = (name) => page.screenshot({ path: `${SHOT_DIR}/${name}.png` })
 
 async function setSql(sql) {
-  await editor.click()
+  // 자동 완성 목록이 열려 있으면 편집기 위를 덮으므로 먼저 닫는다.
+  if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
+  await editor.click({ position: { x: 4, y: 4 } })
+  if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText(sql)
 }
