@@ -75,7 +75,12 @@ public abstract class JdbcEngine implements SqlEngine {
     }
 
     @Override
-    public synchronized QueryResult execute(String sql, int maxRows) {
+    public QueryResult execute(String sql, int maxRows) {
+        return execute(sql, maxRows, 0);
+    }
+
+    @Override
+    public synchronized QueryResult execute(String sql, int maxRows, int timeoutSeconds) {
         Connection c = requireConnection();
         String statementText = stripTrailingSemicolon(sql == null ? "" : sql);
         if (statementText.isEmpty()) {
@@ -83,6 +88,13 @@ public abstract class JdbcEngine implements SqlEngine {
         }
         long started = System.nanoTime();
         try (Statement st = c.createStatement()) {
+            if (timeoutSeconds > 0) {
+                try {
+                    st.setQueryTimeout(timeoutSeconds);
+                } catch (SQLException unsupported) {
+                    // 시간 제한을 지원하지 않는 드라이버는 그대로 실행한다.
+                }
+            }
             try {
                 st.setMaxRows(maxRows + 1);
             } catch (SQLException unsupported) {
@@ -119,6 +131,52 @@ public abstract class JdbcEngine implements SqlEngine {
         }
     }
 
+    private static List<String> tableNames(DatabaseMetaData md, String catalog, String schema) throws SQLException {
+        List<String> names = new ArrayList<>();
+        try (ResultSet rs = md.getTables(catalog, schema, "%", null)) {
+            while (rs.next()) {
+                String type = rs.getString("TABLE_TYPE");
+                String name = rs.getString("TABLE_NAME");
+                if (("TABLE".equals(type) || "BASE TABLE".equals(type)) && !name.startsWith("BIN$")) {
+                    names.add(name);
+                }
+            }
+        }
+        names.sort(Comparator.naturalOrder());
+        return names;
+    }
+
+    @Override
+    public synchronized List<Relation> declaredRelations() {
+        Connection c = requireConnection();
+        List<Relation> out = new ArrayList<>();
+        try {
+            DatabaseMetaData md = c.getMetaData();
+            String catalog = c.getCatalog();
+            String schema = c.getSchema();
+            for (String name : tableNames(md, catalog, schema)) {
+                try (ResultSet rs = md.getImportedKeys(catalog, schema, name)) {
+                    while (rs.next()) {
+                        String pkSchema = rs.getString("PKTABLE_SCHEM");
+                        if (schema != null && pkSchema != null && !schema.equalsIgnoreCase(pkSchema)) {
+                            continue;
+                        }
+                        out.add(Relation.of(
+                                new Relation.Endpoint(rs.getString("FKTABLE_NAME"), rs.getString("FKCOLUMN_NAME")),
+                                new Relation.Endpoint(rs.getString("PKTABLE_NAME"), rs.getString("PKCOLUMN_NAME")),
+                                Relation.Kind.DECLARED, null));
+                    }
+                } catch (SQLException unsupported) {
+                    // 외래 키 정보를 주지 않는 드라이버(DuckDB 일부 버전)는 건너뛴다.
+                }
+            }
+        } catch (SQLException e) {
+            throw new SqlEngineException(e.getMessage(), e);
+        }
+        out.sort(Comparator.comparing(Relation::id));
+        return out;
+    }
+
     @Override
     public synchronized List<TableInfo> listTables() {
         Connection c = requireConnection();
@@ -126,17 +184,7 @@ public abstract class JdbcEngine implements SqlEngine {
             DatabaseMetaData md = c.getMetaData();
             String catalog = c.getCatalog();
             String schema = c.getSchema();
-            List<String> names = new ArrayList<>();
-            try (ResultSet rs = md.getTables(catalog, schema, "%", null)) {
-                while (rs.next()) {
-                    String type = rs.getString("TABLE_TYPE");
-                    String name = rs.getString("TABLE_NAME");
-                    if (("TABLE".equals(type) || "BASE TABLE".equals(type)) && !name.startsWith("BIN$")) {
-                        names.add(name);
-                    }
-                }
-            }
-            names.sort(Comparator.naturalOrder());
+            List<String> names = tableNames(md, catalog, schema);
             List<TableInfo> tables = new ArrayList<>(names.size());
             for (String name : names) {
                 List<TableInfo.Column> columns = new ArrayList<>();

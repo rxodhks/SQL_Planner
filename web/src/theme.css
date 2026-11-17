@@ -12,6 +12,8 @@
   --line: #30343e;
   --null: #f2a65a;
   --ok: #5fd0a0;
+  --flow: #6fe3ff;
+  --flow-glow: #e6fbff;
   --font-ui: Inter, 'Noto Sans KR', system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
   color-scheme: dark;

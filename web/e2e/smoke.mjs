@@ -19,7 +19,9 @@ async function check(name, fn) {
     results.push(`PASS  ${name}`)
   } catch (e) {
     failed++
-    results.push(`FAIL  ${name}\n      ${String(e?.message ?? e).split('\n')[0]}`)
+    const lines = String(e?.message ?? e).split('\n').map((l) => l.trim()).filter(Boolean)
+    const detail = lines.filter((l) => /intercepts|element is|not stable|waiting for|resolved to|retrying/.test(l)).slice(0, 6)
+    results.push(`FAIL  ${name}\n      ${lines[0]}${detail.length ? '\n      ' + detail.join('\n      ') : ''}`)
   }
 }
 
@@ -39,7 +41,10 @@ const editor = page.locator('.cm-content')
 const shot = (name) => page.screenshot({ path: `${SHOT_DIR}/${name}.png` })
 
 async function setSql(sql) {
-  await editor.click()
+  // 자동 완성 목록이 열려 있으면 편집기 위를 덮으므로 먼저 닫는다.
+  if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
+  await editor.click({ position: { x: 4, y: 4 } })
+  if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText(sql)
 }
@@ -137,6 +142,69 @@ await check('같은 이름으로 다시 가져오면 오류를 보여 주고 창
   expect(text.length > 0, '오류 없음')
   await dialog.getByRole('button', { name: '취소' }).click()
   await dialog.waitFor({ state: 'detached' })
+})
+
+await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', async () => {
+  for (const sql of [
+    'DROP TABLE IF EXISTS EMP', 'DROP TABLE IF EXISTS DEPT', 'DROP TABLE IF EXISTS R_ORDERS', 'DROP TABLE IF EXISTS R_CUSTOMERS',
+    'CREATE TABLE DEPT(DEPTNO NUMBER PRIMARY KEY, DNAME VARCHAR2(20))',
+    'CREATE TABLE EMP(EMPNO NUMBER PRIMARY KEY, DEPTNO NUMBER REFERENCES DEPT(DEPTNO))',
+    'CREATE TABLE R_CUSTOMERS(CUSTOMER_ID VARCHAR2(5), NAME VARCHAR2(20))',
+    "INSERT INTO R_CUSTOMERS VALUES ('C01','a'),('C02','b'),('C03','c'),('C04','d'),('C05','e'),('C06','f'),('C07','g'),('C08','h'),('C09','i'),('C10','j')",
+    'CREATE TABLE R_ORDERS(ORDER_ID NUMBER, CUSTOMER_ID VARCHAR2(5))',
+    "INSERT INTO R_ORDERS VALUES (1,'C01'),(2,'C02'),(3,'C03'),(4,'C04'),(5,'C05'),(6,'C06'),(7,'C07'),(8,'C08'),(9,'C09'),(10,'C99')",
+  ]) {
+    const text = await run(sql)
+    expect(!text.includes('ORA-') && !text.includes('Error') && !text.includes('오류'), `${sql}: ${text}`)
+  }
+  await header.getByRole('button', { name: '커밋' }).click()
+  const relationList = page.getByRole('list', { name: '관계 목록' })
+  const inferred = relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS\.CUSTOMER_ID/ })
+  await inferred.waitFor({ timeout: 30000 })
+  expect((await inferred.innerText()).includes('추정 90%'), await inferred.innerText())
+  const fk = relationList.getByRole('button', { name: /EMP\.DEPTNO → DEPT\.DEPTNO/ })
+  expect((await fk.innerText()).includes('외래 키'), await fk.innerText())
+
+  const list = page.getByRole('region', { name: '테이블' })
+  await list.getByRole('button', { name: 'R_ORDERS', exact: true }).click()
+  const diagram = page.getByRole('group', { name: '관계도 그림' })
+  await diagram.locator('.table-node.selected', { hasText: 'R_ORDERS' }).waitFor()
+  expect(await diagram.locator('.table-node.linked', { hasText: 'R_CUSTOMERS' }).count() === 1, 'R_CUSTOMERS 강조 안 됨')
+  expect(await diagram.locator('.table-node.dim', { hasText: 'DEPT' }).count() >= 1, 'DEPT가 흐려지지 않음')
+  expect((await list.innerText()).includes('연결된 묶음 · 2'), await list.innerText())
+  await shot('02d-relations')
+})
+
+await check('H2: 추정 관계 지우기와 직접 추가', async () => {
+  const relationList = page.getByRole('list', { name: '관계 목록' })
+  const panel = page.getByRole('region', { name: '관계도' })
+  await relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS\.CUSTOMER_ID/ }).click()
+  await panel.getByRole('button', { name: '이 관계 지우기' }).click()
+  await relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS/ }).waitFor({ state: 'detached', timeout: 30000 })
+  await panel.getByRole('button', { name: '관계 추가' }).click()
+  await panel.getByLabel('참조하는 컬럼').selectOption('R_ORDERS.CUSTOMER_ID')
+  await panel.getByLabel('참조되는 컬럼').selectOption('R_CUSTOMERS.CUSTOMER_ID')
+  await panel.getByRole('button', { name: '추가', exact: true }).click()
+  const manual = relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS\.CUSTOMER_ID/ })
+  await manual.waitFor({ timeout: 30000 })
+  expect((await manual.innerText()).includes('직접'), await manual.innerText())
+})
+
+await check('H2: 관계로 JOIN 쓰기 → 실행하면 짝 없는 행이 NULL', async () => {
+  const relationList = page.getByRole('list', { name: '관계 목록' })
+  const panel = page.getByRole('region', { name: '관계도' })
+  const item = relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS\.CUSTOMER_ID/ })
+  if ((await item.getAttribute('aria-pressed')) !== 'true') await item.click()
+  await panel.getByRole('button', { name: '이 관계로 JOIN 쓰기' }).click()
+  const sql = await editor.innerText()
+  expect(sql.includes('FROM R_ORDERS r') && sql.includes('LEFT JOIN R_CUSTOMERS r2 ON r.CUSTOMER_ID = r2.CUSTOMER_ID'), sql)
+  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
+  await header.getByRole('button', { name: /실행/ }).click()
+  await response
+  await page.waitForTimeout(150)
+  const text = (await resultPanel.innerText()).trim()
+  expect(text.includes('10행'), text)
+  expect((await resultPanel.locator('td.null').count()) >= 2, 'C99 주문의 고객 칸이 NULL이 아님')
 })
 
 async function switchEngine(radioName, fill) {

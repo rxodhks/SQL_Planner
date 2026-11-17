@@ -17,6 +17,7 @@
     "@codemirror/view": "^6.43.15",
     "@lezer/highlight": "^1.2.5",
     "@uiw/react-codemirror": "^4.25.12",
+    "@xyflow/react": "^13.0.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

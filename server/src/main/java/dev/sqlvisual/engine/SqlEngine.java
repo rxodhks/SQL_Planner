@@ -20,9 +20,15 @@ public interface SqlEngine {
 
     QueryResult execute(String sql, int maxRows);
 
+    /** 시간 제한(초)을 둔 실행. 0이면 제한 없음. */
+    QueryResult execute(String sql, int maxRows, int timeoutSeconds);
+
     void commit();
 
     void rollback();
+
+    /** DB에 정의된 외래 키. 지원하지 않는 엔진은 빈 목록. */
+    List<Relation> declaredRelations();
 
     /** 현재 스키마의 테이블과 컬럼, 이름순. */
     List<TableInfo> listTables();
