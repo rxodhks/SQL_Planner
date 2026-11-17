@@ -254,7 +254,9 @@ await check('연결 해제 후 Ctrl+Enter → 연결 안내', async () => {
 
 await check('다시 내장 H2에 연결하면 커밋한 테이블이 남아 있음', async () => {
   await header.getByRole('button', { name: '연결', exact: true }).click()
-  await page.getByRole('dialog').getByRole('button', { name: '연결', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('radio', { name: /내장 H2/ }).check()
+  await dialog.getByRole('button', { name: '연결', exact: true }).click()
   await header.getByText('내장 H2 · 오라클식').waitFor({ timeout: 15000 })
   await run('SELECT COUNT(*) AS cnt FROM h2_orders')
   const r = await cellTexts(0)
