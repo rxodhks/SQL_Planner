@@ -165,14 +165,14 @@ public abstract class JdbcEngine implements SqlEngine {
     @Override
     public synchronized long importRows(String table, List<CsvColumn> columns, Iterator<List<String>> rows) {
         Connection c = requireConnection();
-        StringBuilder ddl = new StringBuilder("CREATE TABLE ").append(table).append(" (");
-        StringBuilder insert = new StringBuilder("INSERT INTO ").append(table).append(" (");
+        StringBuilder ddl = new StringBuilder("CREATE TABLE ").append(quote(table)).append(" (");
+        StringBuilder insert = new StringBuilder("INSERT INTO ").append(quote(table)).append(" (");
         StringBuilder marks = new StringBuilder();
         for (int i = 0; i < columns.size(); i++) {
             CsvColumn col = columns.get(i);
             String sep = i == 0 ? "" : ", ";
-            ddl.append(sep).append(col.name()).append(' ').append(sqlType(col.type(), col.maxLength(), col.scale()));
-            insert.append(sep).append(col.name());
+            ddl.append(sep).append(quote(col.name())).append(' ').append(sqlType(col.type(), col.maxLength(), col.scale()));
+            insert.append(sep).append(quote(col.name()));
             marks.append(i == 0 ? "?" : ", ?");
         }
         ddl.append(')');
@@ -240,6 +240,11 @@ public abstract class JdbcEngine implements SqlEngine {
 
     private static final int BATCH_SIZE = 1000;
 
+    /** 따옴표로 감싼 이름. 이름은 대문자로 넘어오므로 따옴표 없이 써도 같은 테이블·컬럼을 가리킨다. */
+    static String quote(String name) {
+        return '"' + name.replace("\"", "\"\"") + '"';
+    }
+
     private static void bind(PreparedStatement ps, int index, CsvColumn col, String raw, long rowNumber)
             throws SQLException {
         Object v;
@@ -286,7 +291,7 @@ public abstract class JdbcEngine implements SqlEngine {
             c.rollback();
             if (created) {
                 try (Statement st = c.createStatement()) {
-                    st.execute("DROP TABLE " + table);
+                    st.execute("DROP TABLE " + quote(table));
                 }
                 c.commit();
             }

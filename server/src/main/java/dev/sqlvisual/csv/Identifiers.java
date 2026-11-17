@@ -9,7 +9,7 @@ public final class Identifiers {
     static final int MAX_LENGTH = 30;
 
     private static final Set<String> RESERVED = Set.of(
-            "ACCESS", "ADD", "ALL", "ALTER", "AND", "ANY", "ARRAY", "AS", "ASC", "AUDIT", "BETWEEN", "BY", "CASE",
+            "ACCESS", "ADD", "ALL", "ALTER", "ANALYSE", "ANALYZE", "AND", "ANTI", "ANY", "ARRAY", "AS", "ASC", "ASOF", "AT", "AUDIT", "BOTH", "COLLATE", "COLUMNS", "DEFERRABLE", "DESCRIBE", "DO", "GLOB", "ILIKE", "LATERAL", "LEADING", "LOCALTIME", "LOCALTIMESTAMP", "ONLY", "PIVOT", "PLACING", "POSITIONAL", "RETURNING", "SEMI", "SHOW", "SIMILAR", "SOME", "SUMMARIZE", "SYMMETRIC", "TRAILING", "UNPIVOT", "VARIADIC", "WINDOW", "BETWEEN", "BY", "CASE",
             "CAST", "CHAR", "CHECK", "CLUSTER", "COLUMN", "COMMENT", "COMPRESS", "CONNECT", "CONSTRAINT", "CREATE",
             "CROSS", "CURRENT", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "CURRENT_USER", "DATE", "DAY",
             "DECIMAL", "DEFAULT", "DELETE", "DESC", "DISTINCT", "DROP", "ELSE", "END", "EXCEPT", "EXCLUSIVE", "EXISTS",
