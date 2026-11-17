@@ -1,5 +1,7 @@
 :root {
   --bg: #15161a;
+  /* 창 바깥(상단 바·도구 줄·상태 줄·창 사이 틈) */
+  --frame: #0f1013;
   --surface: #1a1b20;
   --surface-editor: #1e2026;
   --surface-raised: #262b3a;
@@ -31,7 +33,7 @@ body,
 }
 
 body {
-  background: var(--bg);
+  background: var(--frame);
   color: var(--text);
   font-family: var(--font-ui);
   font-size: 13px;
@@ -67,7 +69,7 @@ button:disabled {
   align-items: center;
   gap: 20px;
   padding: 0 16px;
-  background: var(--surface);
+  background: var(--frame);
 }
 
 .brand {
@@ -138,27 +140,24 @@ button:disabled {
 .body {
   display: flex;
   min-height: 0;
+  padding-right: 6px;
 }
 
 .stripe {
   width: 56px;
   flex-shrink: 0;
-  background: var(--surface);
+  background: var(--frame);
 }
 
 .side {
   height: 100%;
-  box-sizing: border-box;
   background: var(--surface);
-  padding: 16px 20px 16px 12px;
   overflow: auto;
 }
 
 .relations {
   height: 100%;
-  box-sizing: border-box;
   background: var(--surface);
-  padding: 16px 20px;
   overflow: auto;
 }
 
@@ -187,55 +186,81 @@ button:disabled {
   min-width: 0;
 }
 
-/* 경계선: 평소엔 패널 사이 1px 선, 올리거나 끌거나 키보드로 고르면 파랗게 굵어진다(더블클릭: 기본 크기). */
+/* 경계선: 창 사이 6px 틈. 올리거나 끌거나 키보드로 고르면 가운데에 파란 선(더블클릭: 기본 크기).
+   라이브러리가 인라인으로 flex: 0 0 auto를 주므로 두께는 너비·높이로 정한다. */
 .resize-handle {
-  background: var(--bg);
+  position: relative;
+  background: transparent;
   outline: none;
-  transition:
-    background-color 0.15s,
-    box-shadow 0.15s;
 }
 
-/* 라이브러리가 인라인으로 flex: 0 0 auto를 주므로 두께는 너비·높이로 정한다(안 그러면 0px). */
 .resize-handle[aria-orientation='vertical'] {
-  width: 1px;
+  width: 6px;
 }
 
 .resize-handle[aria-orientation='horizontal'] {
-  height: 1px;
+  height: 6px;
 }
 
-.resize-handle[data-separator='hover'],
-.resize-handle[data-separator='active'],
-.resize-handle[data-separator='focus'] {
+.resize-handle::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 0.15s;
+}
+
+.resize-handle[aria-orientation='vertical']::after {
+  width: 2px;
+}
+
+.resize-handle[aria-orientation='horizontal']::after {
+  height: 2px;
+}
+
+.resize-handle[data-separator='hover']::after,
+.resize-handle[data-separator='active']::after,
+.resize-handle[data-separator='focus']::after {
   background: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
 }
 
 .editor-panel {
   height: 100%;
-  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   background: var(--surface-editor);
-  padding: 14px 24px 0;
 }
 
 .canvas-panel {
   height: 100%;
-  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
   background: var(--bg);
-  padding: 20px 24px;
+}
+
+/* 머리글은 고정하고 캔버스만 스크롤한다 */
+.canvas-panel.win {
+  padding: 0;
+}
+
+.canvas-panel.win > .win-head {
+  margin: 0;
+}
+
+.canvas-scroll {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
+  padding: 14px 16px 16px;
 }
 
 .result-panel {
   height: 100%;
-  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   background: var(--surface);
-  padding: 16px 24px 0;
 }
 
 .statusbar {
@@ -243,7 +268,7 @@ button:disabled {
   align-items: center;
   gap: 20px;
   padding: 0 16px;
-  background: var(--surface);
+  background: var(--frame);
   color: var(--text-muted);
   font-size: 12px;
 }
@@ -382,4 +407,36 @@ button:disabled {
   font-size: 16px;
   font-weight: 600;
   pointer-events: none;
+}
+
+/* 각 영역은 테두리와 둥근 모서리가 있는 독립된 창. 머리글 아래에도 선을 두고, 내용을 스크롤해도 머리글은 고정. */
+.win {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0 16px 12px;
+}
+
+.editor-panel.win,
+.result-panel.win {
+  overflow: hidden;
+}
+
+.win > .win-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  margin: 0 -16px 12px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  background: inherit;
+}
+
+.win > .win-head .panel-title {
+  margin: 0;
+  font-size: 13px;
 }

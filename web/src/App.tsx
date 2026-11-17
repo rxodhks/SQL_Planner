@@ -207,7 +207,7 @@ export default function App() {
         <nav className="stripe" aria-label="도구 창" />
         <Group id="sqlp-main" orientation="horizontal" className="main-group" {...mainLayout}>
           <Panel id="side" defaultSize={232} minSize={160} maxSize={480} groupResizeBehavior="preserve-pixel-size">
-            <section className="side" aria-label="테이블">
+            <section className="side win" aria-label="테이블">
               <TableList
                 tables={tables}
                 groups={groups}
@@ -223,8 +223,8 @@ export default function App() {
             <main className="center">
               <Group id="sqlp-center" orientation="vertical" {...centerLayout}>
                 <Panel id="editor" defaultSize={190} minSize={110} groupResizeBehavior="preserve-pixel-size">
-                <section className="editor-panel" aria-label="SQL 입력">
-                  <div className="editor-toolbar">
+                <section className="editor-panel win" aria-label="SQL 입력">
+                  <div className="editor-toolbar win-head">
                     <span className="tab active">쿼리 1</span>
                     <div className="run-tools" role="toolbar" aria-label="쿼리 실행">
                       <button
@@ -279,17 +279,26 @@ export default function App() {
                 </Panel>
                 <Separator className="resize-handle" aria-label="쿼리 입력창 높이 조절" />
                 <Panel id="canvas" minSize={120}>
-                <section className="canvas-panel" aria-label="변화">
-                  <h2 className="panel-title">변화</h2>
-                  <ChangeCanvas shape={shape} samples={samples} connected={session.connected} tablesLoading={tables === null && !tablesError}
-                    onExample={joinOnExample}
-                  />
+                <section className="canvas-panel win" aria-label="변화">
+                  <div className="win-head">
+                    <h2 className="panel-title">변화</h2>
+                  </div>
+                  {/* 머리글은 고정하고 캔버스만 스크롤한다 */}
+                  <div className="canvas-scroll">
+                    <ChangeCanvas
+                      shape={shape}
+                      samples={samples}
+                      connected={session.connected}
+                      tablesLoading={tables === null && !tablesError}
+                      onExample={joinOnExample}
+                    />
+                  </div>
                 </section>
                 </Panel>
                 <Separator className="resize-handle" aria-label="결과 높이 조절" />
                 <Panel id="result" defaultSize={196} minSize={90} groupResizeBehavior="preserve-pixel-size">
-                <section className="result-panel" aria-label="결과">
-                  <div className="panel-tabs">
+                <section className="result-panel win" aria-label="결과">
+                  <div className="panel-tabs win-head">
                     <span className="tab active">결과</span>
                   </div>
                   <ResultGrid state={result} />
@@ -300,7 +309,7 @@ export default function App() {
           </Panel>
           <Separator className="resize-handle" aria-label="관계도 너비 조절" />
           <Panel id="relations" defaultSize={264} minSize={200} maxSize={560} groupResizeBehavior="preserve-pixel-size">
-            <section className="relations" aria-label="관계도">
+            <section className="relations win" aria-label="관계도">
               <RelationPanel
                 tables={tables ?? []}
                 relations={relations}

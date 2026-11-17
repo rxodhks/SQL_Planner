@@ -183,7 +183,9 @@ export default function RelationPanel({
   if (tables.length < 2) {
     return (
       <>
-        <h2 className="panel-title">관계도</h2>
+        <div className="relations-head win-head">
+          <h2 className="panel-title">관계도</h2>
+        </div>
         <p className="placeholder">관계를 찾을 테이블이 2개 이상 필요합니다</p>
       </>
     )
@@ -216,7 +218,7 @@ export default function RelationPanel({
 
   return (
     <>
-      <div className="relations-head">
+      <div className="relations-head win-head">
         <h2 className="panel-title">관계도</h2>
         {loading && <span className="muted relations-loading">관계를 찾는 중…</span>}
       </div>
