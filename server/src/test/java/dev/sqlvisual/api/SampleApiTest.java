@@ -137,4 +137,22 @@ class SampleApiTest {
         call("/api/sample/table", "{\"table\":\"S_CUSTOMERS\"}")
                 .andExpect(jsonPath("$.rows", hasSize(4)));
     }
+
+    @Test
+    void largeTablesWithoutIndexesStillSampleQuickly() throws Exception {
+        // 가져온 CSV처럼 인덱스가 없는 3만 행 테이블 두 개. 짝 없는 행은 끝쪽에만 있다.
+        sql("DROP TABLE IF EXISTS BIG_L");
+        sql("DROP TABLE IF EXISTS BIG_R");
+        sql("CREATE TABLE BIG_L(ID NUMBER, REF VARCHAR2(10))");
+        sql("CREATE TABLE BIG_R(REF VARCHAR2(10), NAME VARCHAR2(10))");
+        sql("INSERT INTO BIG_L SELECT X, 'K' || X FROM SYSTEM_RANGE(1, 30000)");
+        sql("INSERT INTO BIG_R SELECT 'K' || X, 'n' FROM SYSTEM_RANGE(5, 30005)");
+        manager.current().commit();
+        long started = System.nanoTime();
+        call("/api/sample/join", "{\"left\":\"BIG_L\",\"right\":\"BIG_R\",\"leftColumn\":\"REF\",\"rightColumn\":\"REF\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.matched", org.hamcrest.Matchers.not(org.hamcrest.Matchers.empty())));
+        long ms = (System.nanoTime() - started) / 1_000_000;
+        org.assertj.core.api.Assertions.assertThat(ms).as("join sample took %d ms", ms).isLessThan(1500);
+    }
 }
