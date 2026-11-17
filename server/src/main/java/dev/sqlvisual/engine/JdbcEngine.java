@@ -155,8 +155,7 @@ public abstract class JdbcEngine implements SqlEngine {
                 }
                 tables.add(new TableInfo(name, columns));
             }
-            c.commit();
-            return tables;
+            return tables; // 커밋하지 않는다: 사용자의 커밋 안 된 변경을 건드리면 안 된다.
         } catch (SQLException e) {
             throw new SqlEngineException(e.getMessage(), e);
         }
