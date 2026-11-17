@@ -15,12 +15,14 @@ const only = (table: TableInfo): QueryShape => ({
   state: 'select',
   base: { kind: 'table', table, alias: null },
   join: null,
+  where: null,
   note: null,
 })
 const joined: QueryShape = {
   state: 'select',
   base: { kind: 'table', table: ORDERS, alias: 'o' },
   join: { kind: 'LEFT', table: { kind: 'table', table: CUSTOMERS, alias: 'c' }, on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null },
+  where: null,
   note: null,
 }
 const sample = (table: string) => ({ table, columns: ['A'], rows: [[1]] })
@@ -119,5 +121,59 @@ describe('useSamples', () => {
     await flush()
     expect(api.sampleTable).not.toHaveBeenCalled()
     expect(result.current.base.status).toBe('idle')
+  })
+
+  it('asks the database to judge the rows once a WHERE condition looks finished', async () => {
+    vi.mocked(api.sampleTable).mockImplementation(async (name, filter) => ({ ...sample(name), keep: filter ? [true] : null }))
+    const whereShape = (text: string, complete: boolean): QueryShape => ({
+      ...only(ORDERS),
+      where: { text, complete, blocked: null, baseCall: 'o', joinCall: null },
+    } as QueryShape)
+    const { result, rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), {
+      initialProps: { shape: whereShape('o.ORDER_ID >', false) },
+    })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(result.current.filtered.status).toBe('idle')
+    rerender({ shape: whereShape('o.ORDER_ID > 1', true) })
+    expect(result.current.filtered.status).toBe('loading')
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS', { where: 'o.ORDER_ID > 1', alias: 'o' })
+    expect(result.current.filtered).toEqual({ status: 'ready', data: { ...sample('ORDERS'), keep: [true] } })
+  })
+
+  it('judges the joined rows when the join is complete, and waits for ON otherwise', async () => {
+    vi.mocked(api.sampleJoin).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: { table: 'CUSTOMERS', columns: [] }, matched: [], leftOnly: [], rightOnly: [] })
+    const withWhere = (shape: QueryShape): QueryShape =>
+      ({ ...shape, where: { text: "c.NAME = 'a'", complete: true, blocked: null, baseCall: 'o', joinCall: 'c' } }) as QueryShape
+    const pending = withWhere({ ...joined, join: { ...(joined as { join: object }).join, on: null } } as QueryShape)
+    const { result, rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), { initialProps: { shape: pending } })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(result.current.filtered.status).toBe('idle')
+    rerender({ shape: withWhere(joined) })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleJoin).toHaveBeenCalledWith({
+      left: 'ORDERS',
+      right: 'CUSTOMERS',
+      leftColumn: 'CUSTOMER_ID',
+      rightColumn: 'CUSTOMER_ID',
+      where: "c.NAME = 'a'",
+      leftAlias: 'o',
+      rightAlias: 'c',
+    })
+    expect(result.current.filtered.status).toBe('ready')
+  })
+
+  it('never sends a condition that could change data', async () => {
+    const blocked = { ...only(ORDERS), where: { text: 'seq.NEXTVAL > 0', complete: true, blocked: 'NEXTVAL', baseCall: null, joinCall: null } } as QueryShape
+    const { result } = renderHook(() => useSamples(blocked, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleTable).toHaveBeenCalledTimes(1)
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS')
+    expect(result.current.filtered.status).toBe('idle')
   })
 })

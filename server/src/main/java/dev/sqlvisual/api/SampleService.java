@@ -140,7 +140,8 @@ public class SampleService {
     }
 
     private static String keepColumn(String where) {
-        return "CASE WHEN (" + where + ") THEN 1 ELSE 0 END AS " + KEEP;
+        // 조건 끝에 -- 주석이 있어도 닫는 괄호가 주석이 되지 않도록 줄을 바꾼다.
+        return "CASE WHEN (" + where + "\n) THEN 1 ELSE 0 END AS " + KEEP;
     }
 
     private record Split(List<String> columns, List<List<Object>> rows, List<Boolean> keep) {

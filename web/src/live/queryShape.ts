@@ -25,20 +25,36 @@ export type JoinShape = {
   issue: string | null
 }
 
+/** WHERE 절. text는 쓴 그대로의 조건, baseCall/joinCall은 조건에서 테이블을 부르는 이름(별칭 또는 쓴 테이블 이름). */
+export type WhereShape = {
+  text: string
+  /** 쓰다 만 상태가 아닌 것 같으면 true. true일 때만 DB에 판정을 묻는다. */
+  complete: boolean
+  /** 입력 중에 미리 실행하지 않는 조건이면 걸린 단어 */
+  blocked: string | null
+  baseCall: string | null
+  joinCall: string | null
+}
+
 export type QueryShape =
   | { state: 'empty' }
   | { state: 'other'; keyword: string }
-  | { state: 'select'; base: Slot; join: JoinShape | null; note: string | null }
+  | { state: 'select'; base: Slot; join: JoinShape | null; where: WhereShape | null; note: string | null }
 
 const parser = sql({ dialect: PLSQL }).language.parser
 
 type NamePart = { text: string; quoted: boolean }
-type Tok =
-  | { type: 'name'; parts: NamePart[]; open: boolean }
-  | { type: 'parens' }
-  | { type: 'op'; text: string }
-  | { type: 'punct'; text: string }
-  | { type: 'literal' }
+/** 유니언의 각 종류에서 따로 필드를 뺀다(그냥 Omit은 종류별 필드를 잃는다). */
+type OmitEach<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+type Span = { from: number; to: number }
+type Tok = Span &
+  (
+    | { type: 'name'; parts: NamePart[]; open: boolean }
+    | { type: 'parens'; closed: boolean }
+    | { type: 'op'; text: string }
+    | { type: 'punct'; text: string }
+    | { type: 'literal'; text: string }
+  )
 
 /** 다른 문맥에서 이름이 아니라 키워드로 보는 단어들. */
 const RESERVED = new Set([
@@ -49,7 +65,6 @@ const RESERVED = new Set([
 
 /** 행 집합을 바꾸는 절. 아직 시각화하지 않으므로 안내한다. */
 const ROW_CLAUSES: Record<string, string> = {
-  WHERE: 'WHERE',
   GROUP: 'GROUP BY',
   HAVING: 'HAVING',
   CONNECT: 'CONNECT BY',
@@ -65,6 +80,85 @@ const ROW_CLAUSES: Record<string, string> = {
 
 const later = (what: string) => `${what} 부분은 아직 시각화하지 않습니다`
 
+/** 이 단어가 나오면 앞 절(ON, WHERE)이 끝난다. */
+const CLAUSE_END = new Set([...Object.keys(ROW_CLAUSES), 'WHERE', 'ORDER', 'OFFSET', 'WINDOW', 'QUALIFY', 'FOR'])
+
+/** 조건이 이 단어로 끝나면 아직 쓰는 중이다. */
+const INCOMPLETE_END = new Set(['AND', 'OR', 'NOT', 'IS', 'IN', 'LIKE', 'BETWEEN', 'ESCAPE', 'EXISTS', 'ANY', 'ALL', 'SOME', 'WHERE'])
+
+/** 입력 중 미리 실행하지 않는 단어(서버 WhereGuard와 같은 목록). */
+const FORBIDDEN = new Set([
+  'INSERT', 'UPDATE', 'DELETE', 'MERGE', 'DROP', 'CREATE', 'ALTER', 'TRUNCATE', 'GRANT', 'REVOKE',
+  'COMMIT', 'ROLLBACK', 'EXECUTE', 'CALL', 'NEXTVAL', 'CSVWRITE', 'FILE_WRITE', 'LINK_SCHEMA',
+  'CANCEL_SESSION', 'ABORT_SESSION',
+])
+
+/** 문자열('…')과 따옴표 이름("…")은 남기고 주석만 지운다. */
+export function stripComments(sql: string): string {
+  let out = ''
+  let i = 0
+  while (i < sql.length) {
+    const c = sql[i]
+    if (c === "'" || c === '"') {
+      let j = i + 1
+      while (j < sql.length) {
+        if (sql[j] === c) {
+          if (sql[j + 1] === c) {
+            j += 2
+            continue
+          }
+          break
+        }
+        j++
+      }
+      out += sql.slice(i, j + 1)
+      i = j + 1
+    } else if (c === '-' && sql[i + 1] === '-') {
+      const nl = sql.indexOf('\n', i)
+      i = nl < 0 ? sql.length : nl
+    } else if (c === '/' && sql[i + 1] === '*') {
+      const end = sql.indexOf('*/', i + 2)
+      i = end < 0 ? sql.length : end + 2
+      out += ' '
+    } else {
+      out += c
+      i++
+    }
+  }
+  return out
+}
+
+/** 데이터를 바꿀 수 있는 단어가 있으면 그 단어. 문자열·따옴표 이름 속 글자는 보지 않는다. */
+function blockedWord(condition: string): string | null {
+  const code = stripComments(condition).replace(/'(?:[^']|'')*'?|"(?:[^"]|"")*"?/g, ' ')
+  const words = code.match(/[\p{L}_][\p{L}\p{N}_$#]*/gu) ?? []
+  for (let k = 0; k < words.length; k++) {
+    const w = words[k].toUpperCase()
+    if (FORBIDDEN.has(w) || w.startsWith('DBMS_') || w.startsWith('UTL_')) return w
+    if (w === 'FOR' && words[k - 1]?.toUpperCase() === 'VALUE' && words[k - 2]?.toUpperCase() === 'NEXT') return 'NEXT VALUE FOR'
+  }
+  return null
+}
+
+const plainWord = (t: Tok | undefined) =>
+  t && t.type === 'name' && t.parts.length === 1 && !t.parts[0].quoted ? t.parts[0].text.toUpperCase() : null
+
+/** 쓰다 만 조건이 아닌 것 같은지. 아니라고 보면 DB에 묻지 않는다. */
+function looksComplete(ct: Tok[]): boolean {
+  if (ct.length === 0) return false
+  if (ct.some((t) => t.type === 'parens' && !t.closed)) return false
+  const last = ct[ct.length - 1]
+  if (last.type === 'op') return false
+  if (last.type === 'punct' && (last.text === ',' || last.text === '.')) return false
+  if (last.type === 'name' && last.open) return false
+  if (last.type === 'literal' && last.text.startsWith("'") && (last.text.length < 2 || !last.text.endsWith("'"))) return false
+  const lastWord = plainWord(last)
+  if (lastWord && INCOMPLETE_END.has(lastWord)) return false
+  const between = ct.findIndex((t) => plainWord(t) === 'BETWEEN')
+  if (between >= 0 && !ct.slice(between + 1).some((t) => plainWord(t) === 'AND')) return false
+  return true
+}
+
 function statementAt(doc: string, cursor: number): SyntaxNode | null {
   const statements: SyntaxNode[] = []
   for (let n = parser.parse(doc).topNode.firstChild; n; n = n.nextSibling) {
@@ -79,47 +173,50 @@ function statementAt(doc: string, cursor: number): SyntaxNode | null {
 
 /** 문장의 토큰. 괄호는 통째로 하나, 점으로 이은 이름은 하나로 합친다. 주석은 뺀다. */
 function tokens(doc: string, statement: SyntaxNode): Tok[] {
-  type Raw = { kind: 'part'; part: NamePart } | { kind: 'dot' } | { kind: 'tok'; tok: Tok }
+  type Raw = ({ kind: 'part'; part: NamePart } | { kind: 'dot' } | { kind: 'tok'; tok: Tok }) & Span
   const raw: Raw[] = []
   const leaf = (n: SyntaxNode) => {
     const text = doc.slice(n.from, n.to)
     // 쓰다 만 곳에 분석기가 넣는 빈 오류 표시(⚠)는 건너뛴다.
     if (n.type.isError || text.trim() === '') return
+    const at = { from: n.from, to: n.to }
+    const push = (r: OmitEach<Raw, 'from' | 'to'>) => raw.push({ ...r, ...at } as Raw)
+    const tok = (t: OmitEach<Tok, 'from' | 'to'>) => push({ kind: 'tok', tok: { ...t, ...at } as Tok })
     switch (n.name) {
       case 'LineComment':
       case 'BlockComment':
         return
       case 'Parens':
-        raw.push({ kind: 'tok', tok: { type: 'parens' } })
+        tok({ type: 'parens', closed: n.lastChild?.name === ')' })
         return
       case '.':
-        raw.push({ kind: 'dot' })
+        push({ kind: 'dot' })
         return
       case 'String':
         if (text.startsWith('"')) {
-          raw.push({ kind: 'part', part: { text: text.slice(1, text.endsWith('"') && text.length > 1 ? -1 : undefined).replace(/""/g, '"'), quoted: true } })
+          push({ kind: 'part', part: { text: text.slice(1, text.endsWith('"') && text.length > 1 ? -1 : undefined).replace(/""/g, '"'), quoted: true } })
         } else {
-          raw.push({ kind: 'tok', tok: { type: 'literal' } })
+          tok({ type: 'literal', text })
         }
         return
       case 'QuotedIdentifier':
-        raw.push({ kind: 'part', part: { text: text.slice(1, -1), quoted: true } })
+        push({ kind: 'part', part: { text: text.slice(1, -1), quoted: true } })
         return
       case 'Number':
-        raw.push({ kind: 'tok', tok: { type: 'literal' } })
+        tok({ type: 'literal', text })
         return
       case 'Operator':
-        raw.push({ kind: 'tok', tok: { type: 'op', text } })
+        tok({ type: 'op', text })
         return
       case 'Punctuation':
       case ';':
       case '(':
       case ')':
-        raw.push({ kind: 'tok', tok: { type: 'punct', text } })
+        tok({ type: 'punct', text })
         return
       default:
-        if (/^[\p{L}_$#@][\p{L}\p{N}_$#@]*$/u.test(text)) raw.push({ kind: 'part', part: { text, quoted: false } })
-        else raw.push({ kind: 'tok', tok: { type: 'op', text } })
+        if (/^[\p{L}_$#@][\p{L}\p{N}_$#@]*$/u.test(text)) push({ kind: 'part', part: { text, quoted: false } })
+        else tok({ type: 'op', text })
     }
   }
   for (let n = statement.firstChild; n; n = n.nextSibling) {
@@ -137,23 +234,27 @@ function tokens(doc: string, statement: SyntaxNode): Tok[] {
       continue
     }
     if (r.kind === 'dot') {
-      out.push({ type: 'punct', text: '.' })
+      out.push({ type: 'punct', text: '.', from: r.from, to: r.to })
       continue
     }
     const parts = [r.part]
+    const from = r.from
+    let to = r.to
     let open = false
     while (raw[i + 1]?.kind === 'dot') {
       const next = raw[i + 2]
       if (next?.kind === 'part') {
         parts.push(next.part)
+        to = next.to
         i += 2
       } else {
         open = true
+        to = raw[i + 1].to
         i += 1
         break
       }
     }
-    out.push({ type: 'name', parts, open })
+    out.push({ type: 'name', parts, open, from, to })
   }
   return out
 }
@@ -205,32 +306,36 @@ function readJoinStart(ts: Tok[], i: number): JoinStart | null {
 const isJoinWord = (t: Tok | undefined) => ['JOIN', 'LEFT', 'RIGHT', 'FULL', 'INNER', 'CROSS', 'NATURAL'].includes(word(t) ?? '')
 
 /** FROM/JOIN 뒤 테이블 자리와 별칭을 읽는다. */
-function readTable(ts: Tok[], i: number, tables: TableInfo[]): { slot: Slot; next: number; note: string | null } {
+const written = (p: NamePart) => (p.quoted ? `"${p.text.replace(/"/g, '""')}"` : p.text)
+
+function readTable(ts: Tok[], i: number, tables: TableInfo[]): { slot: Slot; next: number; note: string | null; call: string | null } {
   const t = ts[i]
   if (t?.type === 'parens') {
     let next = i + 1
     if (word(ts[next]) === 'AS') next++
     if (isName(ts[next])) next++
-    return { slot: { kind: 'none' }, next, note: later('서브쿼리') }
+    return { slot: { kind: 'none' }, next, note: later('서브쿼리'), call: null }
   }
   if (!isName(t) || t.open) {
-    return { slot: t && isName(t) ? { kind: 'typing', text: t.parts.map((p) => p.text).join('.') } : { kind: 'waiting' }, next: isName(t) ? i + 1 : i, note: null }
+    return { slot: t && isName(t) ? { kind: 'typing', text: t.parts.map((p) => p.text).join('.') } : { kind: 'waiting' }, next: isName(t) ? i + 1 : i, note: null, call: null }
   }
   const last = t.parts[t.parts.length - 1]
   const table = findByName(tables, last)
   let next = i + 1
   let alias: string | null = null
+  let call = written(last)
   if (word(ts[next]) === 'AS') next++
   const a = ts[next]
   if (isName(a) && a.parts.length === 1 && !a.open) {
     alias = a.parts[0].text
+    call = written(a.parts[0])
     next++
   }
-  if (table) return { slot: { kind: 'table', table, alias }, next, note: null }
+  if (table) return { slot: { kind: 'table', table, alias }, next, note: null, call }
   const partial = tables.some((tb) =>
     last.quoted ? tb.name.startsWith(last.text) : tb.name.toUpperCase().startsWith(last.text.toUpperCase()),
   )
-  return { slot: { kind: partial ? 'typing' : 'unknown', text: last.text }, next, note: null }
+  return { slot: { kind: partial ? 'typing' : 'unknown', text: last.text }, next, note: null, call: null }
 }
 
 type Side = 'base' | 'join'
@@ -316,7 +421,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
   if (ts.length === 0) return { state: 'empty' }
   const first = ts[0]
   const firstWord = first.type === 'name' && first.parts.length === 1 ? first.parts[0].text.toUpperCase() : null
-  if (firstWord === 'WITH') return { state: 'select', base: { kind: 'none' }, join: null, note: later('WITH') }
+  if (firstWord === 'WITH') return { state: 'select', base: { kind: 'none' }, join: null, where: null, note: later('WITH') }
   if (firstWord !== 'SELECT') return firstWord ? { state: 'other', keyword: firstWord } : { state: 'empty' }
 
   let note: string | null = null
@@ -335,6 +440,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
   const base = baseRead.slot
   let i = baseRead.next
   let join: JoinShape | null = null
+  let joinCall: string | null = null
 
   if (ts[i]?.type === 'punct' && (ts[i] as { text: string }).text === ',') {
     noteOnce(later('쉼표로 잇는 조인'))
@@ -349,6 +455,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
     } else {
       const tableRead = readTable(ts, start.next, tables)
       noteOnce(tableRead.note)
+      joinCall = tableRead.call
       i = tableRead.next
       let on: JoinShape['on'] = null
       let issue: string | null = null
@@ -357,7 +464,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
         i++
       } else if (word(ts[i]) === 'ON') {
         let end = i + 1
-        while (end < ts.length && !isJoinWord(ts[end]) && !(word(ts[end]) && ROW_CLAUSES[word(ts[end])!]) && word(ts[end]) !== 'ORDER') end++
+        while (end < ts.length && !isJoinWord(ts[end]) && !CLAUSE_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
         const read = readOn(ts.slice(i + 1, end), base, tableRead.slot)
         on = read.on
         issue = read.issue
@@ -368,13 +475,29 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
     }
   }
 
+  let where: WhereShape | null = null
   for (; i < ts.length; i++) {
     if (readJoinStart(ts, i)) {
       noteOnce(later(join ? '두 번째 JOIN' : 'JOIN'))
       break
     }
     const w = word(ts[i])
+    if (w === 'WHERE' && !where) {
+      let end = i + 1
+      while (end < ts.length && !CLAUSE_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
+      const ct = ts.slice(i + 1, end)
+      const text = ct.length ? stripComments(doc.slice(ct[0].from, ct[ct.length - 1].to)).trim() : ''
+      where = {
+        text,
+        complete: looksComplete(ct),
+        blocked: blockedWord(text),
+        baseCall: baseRead.call,
+        joinCall,
+      }
+      i = end - 1
+      continue
+    }
     if (w && ROW_CLAUSES[w]) noteOnce(later(ROW_CLAUSES[w]))
   }
-  return { state: 'select', base, join, note }
+  return { state: 'select', base, join, where, note }
 }

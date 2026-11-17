@@ -43,3 +43,25 @@ export function onExample(base: Named, join: Named, relations: Relation[]): stri
   }
   return null
 }
+
+type Sample = { columns: string[]; rows: (string | number | boolean | null)[][] }
+
+/**
+ * WHERE 예를 대표 행 값으로 만든다. 숫자 컬럼(가능하면 id가 아닌 것)은 가운데 값 이상,
+ * 없으면 첫 글자 컬럼의 첫 값과 같음.
+ */
+export function whereExample(call: string, sample: Sample): string {
+  if (sample.rows.length === 0) return `WHERE ${call}.컬럼 = 값`
+  const numeric = sample.columns
+    .map((name, i) => ({ name, i }))
+    .filter(({ i }) => sample.rows.every((r) => r[i] === null || typeof r[i] === 'number') && sample.rows.some((r) => r[i] !== null))
+  const pick = numeric.find((c) => !/(^|_)ID$/i.test(c.name)) ?? numeric[0]
+  if (pick) {
+    const values = sample.rows.map((r) => r[pick.i]).filter((v): v is number => typeof v === 'number').sort((a, b) => a - b)
+    return `WHERE ${call}.${ident(pick.name)} >= ${values[Math.floor((values.length - 1) / 2)]}`
+  }
+  const text = sample.columns.findIndex((_, i) => typeof sample.rows[0][i] === 'string')
+  if (text < 0) return `WHERE ${call}.컬럼 = 값`
+  const value = String(sample.rows[0][text]).replace(/'/g, "''")
+  return `WHERE ${call}.${ident(sample.columns[text])} = '${value}'`
+}

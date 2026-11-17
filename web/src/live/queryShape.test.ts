@@ -194,9 +194,9 @@ describe('readShape: 아직 시각화하지 않는 부분', () => {
   })
 
   it('행을 바꾸는 절은 안내하되 조인은 그대로', () => {
-    const s = base('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id WHERE o.amount > 10')
+    const s = base('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id HAVING COUNT(*) > 1')
     expect(s.join?.on).toEqual({ left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' })
-    expect(s.note).toBe('WHERE 부분은 아직 시각화하지 않습니다')
+    expect(s.note).toBe('HAVING 부분은 아직 시각화하지 않습니다')
     expect(base('SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id').note).toBe(
       'GROUP BY 부분은 아직 시각화하지 않습니다',
     )
@@ -238,5 +238,86 @@ describe('readShape: ON 조건이 맞지 않을 때 이유', () => {
 
   it('맞으면 이유가 없다', () => {
     expect(issue('o.customer_id = c.customer_id')).toBeNull()
+  })
+})
+
+describe('readShape: WHERE', () => {
+  const where = (sql: string) => base(sql).where
+
+  it('WHERE가 없으면 null', () => {
+    expect(where('SELECT * FROM orders o')).toBeNull()
+  })
+
+  it('WHERE만 쓰면 조건 대기', () => {
+    expect(where('SELECT * FROM orders o WHERE')).toEqual({ text: '', complete: false, blocked: null, baseCall: 'o', joinCall: null })
+  })
+
+  it('조건 원문과 테이블을 부르는 이름', () => {
+    expect(where('SELECT * FROM orders o WHERE o.amount > 30000')).toEqual({
+      text: 'o.amount > 30000',
+      complete: true,
+      blocked: null,
+      baseCall: 'o',
+      joinCall: null,
+    })
+    const j = where('SELECT * FROM orders LEFT JOIN customers c ON orders.customer_id = c.customer_id WHERE c.city IS NULL')
+    expect(j).toMatchObject({ text: 'c.city IS NULL', complete: true, baseCall: 'orders', joinCall: 'c' })
+    expect(where('SELECT * FROM "My Table" WHERE "My Table"."Id" = 1')).toMatchObject({ baseCall: '"My Table"', complete: true })
+  })
+
+  it('WHERE는 더 이상 안내하지 않고, 뒤따르는 GROUP BY는 안내한다', () => {
+    expect(base('SELECT * FROM orders o WHERE o.amount > 1').note).toBeNull()
+    const s = base('SELECT customer_id FROM orders o WHERE o.amount > 1 GROUP BY customer_id')
+    expect(s.where?.text).toBe('o.amount > 1')
+    expect(s.note).toBe('GROUP BY 부분은 아직 시각화하지 않습니다')
+  })
+
+  it('절 끝: ORDER BY 앞까지, 괄호 안 ORDER BY는 무시, 문장 끝 ; 제외', () => {
+    expect(where('SELECT * FROM orders o WHERE o.amount > 1 ORDER BY o.amount')?.text).toBe('o.amount > 1')
+    expect(where('SELECT * FROM orders o WHERE o.customer_id IN (SELECT customer_id FROM customers ORDER BY 1);')?.text).toBe(
+      'o.customer_id IN (SELECT customer_id FROM customers ORDER BY 1)',
+    )
+  })
+
+  it('쓰다 만 조건은 완성이 아니다', () => {
+    for (const cond of [
+      'o.amount >',
+      'o.amount > 1 AND',
+      'o.amount > 1 OR',
+      'o.city IS',
+      'o.city IS NOT',
+      'o.city LIKE',
+      'o.amount BETWEEN 1',
+      'o.amount BETWEEN 1 AND',
+      'o.',
+      "o.city = '서울",
+      'o.customer_id IN (1, 2',
+      'NOT',
+      'UPPER(o.city',
+    ]) {
+      expect(where(`SELECT * FROM orders o WHERE ${cond}`)?.complete, cond).toBe(false)
+    }
+  })
+
+  it('완성된 조건', () => {
+    for (const cond of [
+      'o.amount > 1',
+      'o.amount BETWEEN 1 AND 5',
+      "o.city = '서울'",
+      'o.city IS NOT NULL',
+      'o.customer_id IN (1, 2)',
+      'UPPER(o.city) LIKE \'S%\'',
+      'NOT (o.amount > 1)',
+      'EXISTS (SELECT 1 FROM customers c WHERE c.customer_id = o.customer_id)',
+    ]) {
+      expect(where(`SELECT * FROM orders o WHERE ${cond}`)?.complete, cond).toBe(true)
+    }
+  })
+
+  it('데이터를 바꿀 수 있는 조건은 막는다(문자열 속 글자는 괜찮다)', () => {
+    expect(where('SELECT * FROM orders o WHERE seq.NEXTVAL > 0')?.blocked).toBe('NEXTVAL')
+    expect(where('SELECT * FROM orders o WHERE EXISTS (SELECT 1 FROM FINAL TABLE (DELETE FROM x))')?.blocked).toBe('DELETE')
+    expect(where('SELECT * FROM orders o WHERE DBMS_LOCK.SLEEP(1) IS NULL')?.blocked).toBe('DBMS_LOCK')
+    expect(where("SELECT * FROM orders o WHERE o.city <> 'delete; drop'")?.blocked).toBeNull()
   })
 })

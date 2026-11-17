@@ -229,6 +229,29 @@
   border-radius: 4px;
 }
 
+.live-info {
+  color: var(--text-soft);
+}
+
+/* WHERE 판정을 기다리는 표: 행이 걸러질 준비로 살짝 출렁인다 */
+.live-table.awaiting tbody tr {
+  animation: live-sway 1.6s ease-in-out infinite;
+}
+
+.live-table.awaiting tbody tr:nth-child(2n) {
+  animation-delay: 0.2s;
+}
+
+@keyframes live-sway {
+  50% {
+    transform: translateX(3px);
+  }
+}
+
+.live-links path.link-dropped {
+  opacity: 0.22;
+}
+
 .live-note {
   color: var(--text-muted);
 }
@@ -239,6 +262,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .live-table tr.skeleton span,
+  .live-table.awaiting tbody tr,
   .live-wait::after {
     animation: none;
   }

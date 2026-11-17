@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { sampleJoin, sampleTable, type JoinSample, type JoinSampleRequest, type TableSample } from '../api'
+import { sampleJoin, sampleTable, type JoinSample, type JoinSampleRequest, type SampleFilter, type TableSample } from '../api'
 import type { QueryShape } from './queryShape'
 
 /** 입력이 이만큼 멈추면 값을 물어본다. 테이블이 나타나는 것은 기다리지 않는다. */
@@ -11,16 +11,24 @@ export type Load<T> =
   | { status: 'ready'; data: T }
   | { status: 'error'; error: string }
 
-export type Samples = { base: Load<TableSample>; right: Load<TableSample>; join: Load<JoinSample> }
+/** filtered: WHERE를 DB가 판정한 대표 행. JOIN이 완성됐으면 JoinSample, 아니면 TableSample. */
+export type Samples = {
+  base: Load<TableSample>
+  right: Load<TableSample>
+  join: Load<JoinSample>
+  filtered: Load<TableSample | JoinSample>
+}
 
 type Request =
-  | { key: string; kind: 'table'; table: string }
+  | { key: string; kind: 'table'; table: string; filter?: SampleFilter }
   | { key: string; kind: 'join'; join: JoinSampleRequest }
 
 /** 지금 화면에 필요한 요청들. 키에 version을 넣어 데이터가 바뀌면 새로 묻는다. */
-function requestsFor(shape: QueryShape, version: number): { base?: Request; right?: Request; join?: Request } {
+type Wanted = { base?: Request; right?: Request; join?: Request; filtered?: Request }
+
+function requestsFor(shape: QueryShape, version: number): Wanted {
   if (shape.state !== 'select') return {}
-  const out: { base?: Request; right?: Request; join?: Request } = {}
+  const out: Wanted = {}
   const table = (name: string): Request => ({ key: `${version}␟table␟${name}`, kind: 'table', table: name })
   if (shape.base.kind === 'table') out.base = table(shape.base.table.name)
   const j = shape.join
@@ -29,6 +37,22 @@ function requestsFor(shape: QueryShape, version: number): { base?: Request; righ
     if (j.on && shape.base.kind === 'table') {
       const join = { left: shape.base.table.name, right: j.table.table.name, leftColumn: j.on.left, rightColumn: j.on.right }
       out.join = { key: `${version}␟join␟${JSON.stringify(join)}`, kind: 'join', join }
+    }
+  }
+  // WHERE: 완성된 것 같고 막히지 않은 조건만 DB에 판정을 묻는다. JOIN이 있으면 ON까지 완성돼야 한다.
+  const w = shape.where
+  if (w && w.complete && !w.blocked && w.text && shape.base.kind === 'table') {
+    if (!j) {
+      const filter = { where: w.text, alias: w.baseCall }
+      out.filtered = {
+        key: `${version}␟table␟${shape.base.table.name}␟${JSON.stringify(filter)}`,
+        kind: 'table',
+        table: shape.base.table.name,
+        filter,
+      }
+    } else if (out.join?.kind === 'join') {
+      const join = { ...out.join.join, where: w.text, leftAlias: w.baseCall, rightAlias: w.joinCall }
+      out.filtered = { key: `${version}␟join␟${JSON.stringify(join)}`, kind: 'join', join }
     }
   }
   return out
@@ -46,7 +70,7 @@ export function useSamples(shape: QueryShape, enabled: boolean, version: number)
   const [cache, setCache] = useState<ReadonlyMap<string, Load<TableSample | JoinSample>>>(() => new Map())
   const inflight = useRef(new Set<string>())
   const wanted = requestsFor(shape, version)
-  const keys = [wanted.base, wanted.right, wanted.join].filter((r): r is Request => !!r)
+  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered].filter((r): r is Request => !!r)
   const missing = keys.filter((r) => !cache.has(r.key))
   const missingSignature = missing.map((r) => r.key).join('\n')
 
@@ -56,7 +80,8 @@ export function useSamples(shape: QueryShape, enabled: boolean, version: number)
       for (const r of missing) {
         if (inflight.current.has(r.key)) continue
         inflight.current.add(r.key)
-        const promise: Promise<TableSample | JoinSample> = r.kind === 'table' ? sampleTable(r.table) : sampleJoin(r.join)
+        const promise: Promise<TableSample | JoinSample> =
+          r.kind === 'join' ? sampleJoin(r.join) : r.filter ? sampleTable(r.table, r.filter) : sampleTable(r.table)
         promise
           .then((data) => setCache((prev) => new Map(prev).set(r.key, { status: 'ready', data })))
           .catch((e: unknown) =>
@@ -81,5 +106,10 @@ export function useSamples(shape: QueryShape, enabled: boolean, version: number)
 
   const read = <T,>(r: Request | undefined): Load<T> =>
     !enabled || !r ? IDLE : ((cache.get(r.key) as Load<T> | undefined) ?? LOADING)
-  return { base: read<TableSample>(wanted.base), right: read<TableSample>(wanted.right), join: read<JoinSample>(wanted.join) }
+  return {
+    base: read<TableSample>(wanted.base),
+    right: read<TableSample>(wanted.right),
+    join: read<JoinSample>(wanted.join),
+    filtered: read<TableSample | JoinSample>(wanted.filtered),
+  }
 }
