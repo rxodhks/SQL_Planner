@@ -243,6 +243,10 @@ export default function App() {
             loading={relationsLoading}
             onSelect={setSelectedTable}
             onChanged={refreshRelations}
+            onWriteJoin={(sql) => {
+              setSqlText(sql)
+              setStatus('JOIN 쿼리를 입력창에 넣었습니다. 실행해 보세요')
+            }}
           />
         </section>
       </div>

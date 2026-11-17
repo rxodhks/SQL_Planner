@@ -93,6 +93,26 @@ describe('RelationPanel', () => {
     expect(screen.getByText('직접 추가한 관계입니다')).toBeInTheDocument()
   })
 
+  it('writes a JOIN for the chosen relation into the editor', async () => {
+    const onWriteJoin = vi.fn()
+    render(
+      <RelationPanel
+        tables={tables}
+        relations={relations}
+        groups={groups}
+        selected={null}
+        onSelect={() => {}}
+        onChanged={() => {}}
+        onWriteJoin={onWriteJoin}
+      />,
+    )
+    await userEvent.click(screen.getByRole('button', { name: /ORDERS\.CUSTOMER_ID → CUSTOMERS\.CUSTOMER_ID/ }))
+    await userEvent.click(screen.getByRole('button', { name: '이 관계로 JOIN 쓰기' }))
+    expect(onWriteJoin).toHaveBeenCalledWith(
+      'SELECT *\nFROM ORDERS o\nLEFT JOIN CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID',
+    )
+  })
+
   it('removes an inferred relation after choosing it', async () => {
     vi.mocked(api.removeRelation).mockResolvedValue(undefined)
     const { onChanged } = renderPanel()

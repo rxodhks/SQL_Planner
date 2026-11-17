@@ -190,6 +190,23 @@ await check('H2: 추정 관계 지우기와 직접 추가', async () => {
   expect((await manual.innerText()).includes('직접'), await manual.innerText())
 })
 
+await check('H2: 관계로 JOIN 쓰기 → 실행하면 짝 없는 행이 NULL', async () => {
+  const relationList = page.getByRole('list', { name: '관계 목록' })
+  const panel = page.getByRole('region', { name: '관계도' })
+  const item = relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS\.CUSTOMER_ID/ })
+  if ((await item.getAttribute('aria-pressed')) !== 'true') await item.click()
+  await panel.getByRole('button', { name: '이 관계로 JOIN 쓰기' }).click()
+  const sql = await editor.innerText()
+  expect(sql.includes('FROM R_ORDERS r') && sql.includes('LEFT JOIN R_CUSTOMERS r2 ON r.CUSTOMER_ID = r2.CUSTOMER_ID'), sql)
+  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
+  await header.getByRole('button', { name: /실행/ }).click()
+  await response
+  await page.waitForTimeout(150)
+  const text = (await resultPanel.innerText()).trim()
+  expect(text.includes('10행'), text)
+  expect((await resultPanel.locator('td.null').count()) >= 2, 'C99 주문의 고객 칸이 NULL이 아님')
+})
+
 async function switchEngine(radioName, fill) {
   await header.getByRole('button', { name: '엔진 변경' }).click()
   const dialog = page.getByRole('dialog')

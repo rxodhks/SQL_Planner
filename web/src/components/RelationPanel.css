@@ -186,6 +186,13 @@
   margin: 0 0 6px;
 }
 
+.relation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-left: -14px;
+}
+
 .btn.danger {
   color: var(--null);
 }

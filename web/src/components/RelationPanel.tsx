@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { addRelation, removeRelation, type Relation, type TableInfo } from '../api'
 import { groupOf, type Groups } from '../graph'
 import { layoutTables, NODE_H, NODE_W } from '../layout'
+import { joinSql } from '../sqlBuilders'
 import './RelationPanel.css'
 
 type Props = {
@@ -24,6 +25,7 @@ type Props = {
   loading?: boolean
   onSelect: (table: string) => void
   onChanged: () => void
+  onWriteJoin?: (sql: string) => void
 }
 
 type TableNodeData = { label: string; state: 'selected' | 'linked' | 'dim' | 'normal' }
@@ -94,7 +96,16 @@ export function describe(r: Relation): string {
   return `추정 ${Math.round((r.matchRate ?? 0) * 100)}%`
 }
 
-export default function RelationPanel({ tables, relations, groups, selected, loading, onSelect, onChanged }: Props) {
+export default function RelationPanel({
+  tables,
+  relations,
+  groups,
+  selected,
+  loading,
+  onSelect,
+  onChanged,
+  onWriteJoin,
+}: Props) {
   const [chosen, setChosen] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -258,11 +269,18 @@ export default function RelationPanel({ tables, relations, groups, selected, loa
             {chosen === r.id && (
               <div className="relation-detail">
                 <p>{explain(r)}</p>
-                {r.kind !== 'DECLARED' && (
-                  <button className="btn small danger" onClick={() => remove(r)}>
-                    이 관계 지우기
-                  </button>
-                )}
+                <div className="relation-actions">
+                  {onWriteJoin && (
+                    <button className="btn small" onClick={() => onWriteJoin(joinSql(r))}>
+                      이 관계로 JOIN 쓰기
+                    </button>
+                  )}
+                  {r.kind !== 'DECLARED' && (
+                    <button className="btn small danger" onClick={() => remove(r)}>
+                      이 관계 지우기
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </li>
