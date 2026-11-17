@@ -89,3 +89,13 @@ export const importCsv = (id: string, request: ImportRequest) =>
 export const cancelImport = async (id: string): Promise<void> => {
   await call(`/api/import/${encodeURIComponent(id)}`, 'DELETE')
 }
+
+export type Endpoint = { table: string; column: string }
+export type RelationKind = 'DECLARED' | 'INFERRED' | 'MANUAL'
+export type Relation = { id: string; from: Endpoint; to: Endpoint; kind: RelationKind; matchRate: number | null }
+
+export const listRelations = () => call<Relation[]>('/api/relations', 'GET')
+export const addRelation = (from: Endpoint, to: Endpoint) => call<Relation>('/api/relations', 'POST', { from, to })
+export const removeRelation = async (id: string): Promise<void> => {
+  await call(`/api/relations/${encodeURIComponent(id)}`, 'DELETE')
+}

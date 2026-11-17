@@ -1,15 +1,19 @@
-import { useCallback, useEffect, useState, type DragEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react'
 import {
   commit,
   disconnect,
   getSession,
+  listRelations,
   listTables,
   previewCsv,
   rollback,
   runQuery,
+  type Relation,
   type SessionState,
   type TableInfo,
 } from './api'
+import { connectedGroups } from './graph'
+import RelationPanel from './components/RelationPanel'
 import { isCsvFile } from './columnTypes'
 import ImportDialog, { type ImportState } from './components/ImportDialog'
 import TableList from './components/TableList'
@@ -30,15 +34,35 @@ export default function App() {
   const [importState, setImportState] = useState<ImportState | null>(null)
   const [dragging, setDragging] = useState(false)
 
+  const [relations, setRelations] = useState<Relation[]>([])
+  const [relationsLoading, setRelationsLoading] = useState(false)
+  const [selectedTable, setSelectedTable] = useState<string | null>(null)
+
+  const refreshRelations = useCallback(async () => {
+    setRelationsLoading(true)
+    try {
+      setRelations((await listRelations()) ?? [])
+    } catch {
+      setRelations([])
+    } finally {
+      setRelationsLoading(false)
+    }
+  }, [])
+
   const refreshTables = useCallback(async () => {
     try {
-      setTables((await listTables()) ?? [])
+      const list = (await listTables()) ?? []
+      setTables(list)
       setTablesError(null)
+      setSelectedTable((s) => (s && list.some((t) => t.name === s) ? s : null))
+      void refreshRelations()
     } catch (e) {
       setTables(null)
       setTablesError(e instanceof Error ? e.message : String(e))
     }
-  }, [])
+  }, [refreshRelations])
+
+  const groups = useMemo(() => connectedGroups((tables ?? []).map((t) => t.name), relations), [tables, relations])
 
   useEffect(() => {
     if (session.connected) {
@@ -46,6 +70,8 @@ export default function App() {
     } else {
       setTables(null)
       setTablesError(null)
+      setRelations([])
+      setSelectedTable(null)
     }
   }, [session, refreshTables])
 
@@ -174,7 +200,14 @@ export default function App() {
         <nav className="stripe" aria-label="도구 창" />
 
         <section className="side" aria-label="테이블">
-          <TableList tables={tables} error={session.connected ? tablesError : null} onFile={startImport} />
+          <TableList
+            tables={tables}
+            groups={groups}
+            selected={selectedTable}
+            error={session.connected ? tablesError : null}
+            onFile={startImport}
+            onSelect={setSelectedTable}
+          />
         </section>
 
         <main className="center">
@@ -202,8 +235,15 @@ export default function App() {
         </main>
 
         <section className="relations" aria-label="관계도">
-          <h2 className="panel-title">관계도</h2>
-          <p className="placeholder">이후 단계에서 추가됩니다</p>
+          <RelationPanel
+            tables={tables ?? []}
+            relations={relations}
+            groups={groups}
+            selected={selectedTable}
+            loading={relationsLoading}
+            onSelect={setSelectedTable}
+            onChanged={refreshRelations}
+          />
         </section>
       </div>
 

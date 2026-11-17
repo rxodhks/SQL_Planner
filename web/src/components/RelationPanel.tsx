@@ -1,0 +1,228 @@
+import { Handle, Position, ReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react'
+import '@xyflow/react/dist/style.css'
+import { useMemo, useState, type FormEvent } from 'react'
+import { addRelation, removeRelation, type Relation, type TableInfo } from '../api'
+import { groupOf, type Groups } from '../graph'
+import { layoutTables, NODE_H, NODE_W } from '../layout'
+import './RelationPanel.css'
+
+type Props = {
+  tables: TableInfo[]
+  relations: Relation[]
+  groups: Groups
+  selected: string | null
+  loading?: boolean
+  onSelect: (table: string) => void
+  onChanged: () => void
+}
+
+type TableNodeData = { label: string; state: 'selected' | 'linked' | 'dim' | 'normal' }
+
+function TableNode({ data }: NodeProps<Node<TableNodeData>>) {
+  return (
+    <div className={`table-node ${data.state}`} style={{ width: NODE_W, height: NODE_H }}>
+      <Handle type="target" position={Position.Top} className="node-handle" />
+      <span>{data.label}</span>
+      <Handle type="source" position={Position.Bottom} className="node-handle" />
+    </div>
+  )
+}
+
+const nodeTypes = { table: TableNode }
+
+export function describe(r: Relation): string {
+  if (r.kind === 'DECLARED') return '외래 키'
+  if (r.kind === 'MANUAL') return '직접'
+  return `추정 ${Math.round((r.matchRate ?? 0) * 100)}%`
+}
+
+export default function RelationPanel({ tables, relations, groups, selected, loading, onSelect, onChanged }: Props) {
+  const [chosen, setChosen] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const columns = useMemo(() => tables.flatMap((t) => t.columns.map((c) => `${t.name}.${c.name}`)), [tables])
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+
+  const names = useMemo(() => tables.map((t) => t.name), [tables])
+  const linked = useMemo(() => new Set(groupOf(selected, groups)), [selected, groups])
+  const positions = useMemo(() => layoutTables(names, relations, groups), [names, relations, groups])
+
+  const nodes: Node<TableNodeData>[] = names.map((name) => ({
+    id: name,
+    type: 'table',
+    position: positions[name] ?? { x: 0, y: 0 },
+    data: {
+      label: name,
+      state: !selected ? 'normal' : name === selected ? 'selected' : linked.has(name) ? 'linked' : 'dim',
+    },
+    draggable: true,
+  }))
+
+  const edges: Edge[] = relations
+    .filter((r) => r.from.table !== r.to.table && positions[r.from.table] && positions[r.to.table])
+    .map((r) => {
+      const active = !selected || (linked.has(r.from.table) && linked.has(r.to.table))
+      return {
+        id: r.id,
+        source: r.to.table,
+        target: r.from.table,
+        label: r.kind === 'DECLARED' ? undefined : r.kind === 'MANUAL' ? '직접' : `${Math.round((r.matchRate ?? 0) * 100)}%`,
+        className: `rel-edge ${r.kind.toLowerCase()}${active ? '' : ' faded'}${chosen === r.id ? ' chosen' : ''}`,
+        style: r.kind === 'INFERRED' ? { strokeDasharray: '4 5' } : undefined,
+      }
+    })
+
+  if (tables.length < 2) {
+    return (
+      <>
+        <h2 className="panel-title">관계도</h2>
+        <p className="placeholder">관계를 찾을 테이블이 2개 이상 필요합니다</p>
+      </>
+    )
+  }
+
+  const chosenRelation = relations.find((r) => r.id === chosen) ?? null
+
+  async function remove(r: Relation) {
+    setError(null)
+    try {
+      await removeRelation(r.id)
+      setChosen(null)
+      onChanged()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  async function submit(e: FormEvent) {
+    e.preventDefault()
+    setError(null)
+    const [ft, fc] = split(from || columns[0])
+    const [tt, tc] = split(to || columns[0])
+    try {
+      await addRelation({ table: ft, column: fc }, { table: tt, column: tc })
+      setAdding(false)
+      onChanged()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  return (
+    <>
+      <div className="relations-head">
+        <h2 className="panel-title">관계도</h2>
+        {loading && <span className="muted relations-loading">관계를 찾는 중…</span>}
+      </div>
+
+      <div className="diagram" role="group" aria-label="관계도 그림">
+        <ReactFlow
+          nodes={nodes}
+          edges={edges}
+          nodeTypes={nodeTypes}
+          fitView
+          fitViewOptions={{ padding: 0.15 }}
+          minZoom={0.2}
+          nodesConnectable={false}
+          proOptions={{ hideAttribution: true }}
+          onNodeClick={(_, n) => onSelect(n.id)}
+          onEdgeClick={(_, e) => setChosen(e.id)}
+        />
+      </div>
+
+      <div className="legend">
+        <span>
+          <svg aria-hidden="true" width="24" height="6">
+            <path d="M1 3h22" stroke="var(--accent)" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+          외래 키 · 직접
+        </span>
+        <span>
+          <svg aria-hidden="true" width="24" height="6">
+            <path d="M1 3h22" stroke="var(--accent)" strokeWidth="1.4" strokeDasharray="3 5" strokeLinecap="round" />
+          </svg>
+          추정 · 일치율
+        </span>
+      </div>
+
+      <ul className="relation-list" aria-label="관계 목록">
+        {relations.length === 0 && !loading && <li className="muted">찾은 관계가 없습니다</li>}
+        {relations.map((r) => (
+          <li key={r.id}>
+            <button
+              className={chosen === r.id ? 'relation chosen' : 'relation'}
+              aria-pressed={chosen === r.id}
+              onClick={() => setChosen(chosen === r.id ? null : r.id)}
+            >
+              <span className="relation-path">
+                {r.from.table}.{r.from.column} → {r.to.table}.{r.to.column}
+              </span>
+              <span className="muted">{describe(r)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      {chosenRelation && (
+        <div className="relation-detail">
+          {chosenRelation.kind === 'DECLARED' ? (
+            <p className="muted">DB에 정의된 외래 키입니다</p>
+          ) : (
+            <button className="btn small" onClick={() => remove(chosenRelation)}>
+              이 관계 지우기
+            </button>
+          )}
+        </div>
+      )}
+
+      {adding ? (
+        <form className="relation-form" onSubmit={submit}>
+          <label className="field">
+            <span>참조하는 컬럼</span>
+            <select aria-label="참조하는 컬럼" value={from || columns[0]} onChange={(e) => setFrom(e.target.value)}>
+              {columns.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>참조되는 컬럼</span>
+            <select aria-label="참조되는 컬럼" value={to || columns[0]} onChange={(e) => setTo(e.target.value)}>
+              {columns.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="dialog-actions">
+            <button type="button" className="btn small" onClick={() => setAdding(false)}>
+              취소
+            </button>
+            <button type="submit" className="btn btn-primary small">
+              추가
+            </button>
+          </div>
+        </form>
+      ) : (
+        <button className="btn small add-relation" onClick={() => setAdding(true)}>
+          관계 추가
+        </button>
+      )}
+
+      {error && (
+        <p role="alert" className="dialog-error">
+          {error}
+        </p>
+      )}
+    </>
+  )
+}
+
+function split(value: string): [string, string] {
+  const i = value.indexOf('.')
+  return [value.slice(0, i), value.slice(i + 1)]
+}

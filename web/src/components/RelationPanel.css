@@ -1,0 +1,163 @@
+.relations-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.relations-loading {
+  font-size: 12px;
+}
+
+.diagram {
+  height: 300px;
+  margin: 0 -8px;
+}
+
+.diagram .react-flow {
+  background: transparent;
+}
+
+.table-node {
+  display: grid;
+  place-items: center;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #23252c;
+  color: var(--text);
+  font: 12px var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background 160ms, color 160ms, opacity 160ms;
+}
+
+.table-node span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.table-node.selected {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.table-node.linked {
+  color: var(--accent-soft);
+}
+
+.table-node.dim {
+  background: transparent;
+  color: var(--text-muted);
+}
+
+.node-handle {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.rel-edge .react-flow__edge-path {
+  stroke: var(--accent);
+  stroke-width: 1.4;
+}
+
+.rel-edge.faded {
+  opacity: 0.2;
+}
+
+.rel-edge.chosen .react-flow__edge-path {
+  stroke-width: 2.6;
+}
+
+.rel-edge .react-flow__edge-text {
+  fill: var(--text-soft);
+  font: 10px var(--font-mono);
+}
+
+.rel-edge .react-flow__edge-textbg {
+  fill: var(--surface);
+}
+
+.legend {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  color: var(--text-soft);
+  font-size: 12px;
+}
+
+.legend span {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.relation-list {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.relation {
+  width: 100%;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+}
+
+.relation:hover,
+.relation.chosen {
+  background: var(--surface-raised);
+}
+
+.relation-path {
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+
+.relation-detail {
+  margin-top: 8px;
+}
+
+.btn.small {
+  height: 36px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+
+.add-relation {
+  margin-top: 12px;
+  border: 1px dashed var(--line);
+}
+
+.relation-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.relation-form select {
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: 12px var(--font-mono);
+}
