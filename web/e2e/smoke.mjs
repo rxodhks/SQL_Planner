@@ -64,7 +64,8 @@ page.on('response', async (r) => {
 async function setSql(sql) {
   // 자동 완성 목록이 열려 있으면 편집기 위를 덮으므로 먼저 닫는다.
   if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
-  await editor.click({ position: { x: 4, y: 4 } })
+  // 긴 줄 때문에 입력창이 가로로 스크롤되면 내용의 왼쪽 위는 줄번호 영역 아래로 밀려 클릭할 수 없다. 초점을 직접 준다.
+  await editor.focus()
   if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
   await page.keyboard.press('Control+A')
   await page.keyboard.insertText(sql)
