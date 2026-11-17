@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from './api'
@@ -131,7 +131,8 @@ describe('App run without a connection', () => {
   it('tells the user to connect first when Ctrl+Enter is pressed', async () => {
     render(<App />)
     await within(screen.getByRole('banner')).findByText('연결 안 됨')
-    await userEvent.click(screen.getByRole('textbox', { name: 'SQL 입력창' }))
+    // jsdom은 모든 요소 크기가 0이라 클릭 좌표가 경계선의 잡는 영역에 걸린다. 입력창에 직접 초점을 준다.
+    act(() => screen.getByRole('textbox', { name: 'SQL 입력창' }).focus())
     await userEvent.keyboard('{Control>}{Enter}{/Control}')
     expect(await screen.findByRole('alert')).toHaveTextContent('먼저 데이터베이스에 연결하세요')
     expect(api.runQuery).not.toHaveBeenCalled()
@@ -264,5 +265,16 @@ describe('App ON example', () => {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'SELECT * FROM orders o LEFT JOIN customers c' }, userEvent: 'input.type' })
     const canvas = screen.getByRole('region', { name: '변화' })
     expect(await within(canvas).findByText('ON o.CUSTOMER_ID = c.CUSTOMER_ID')).toBeInTheDocument()
+  })
+})
+
+describe('App resizable areas', () => {
+  it('has a resize handle between every area, usable from the keyboard', async () => {
+    render(<App />)
+    for (const name of ['테이블 목록 너비 조절', '관계도 너비 조절', '쿼리 입력창 높이 조절', '결과 높이 조절']) {
+      const handle = screen.getByRole('separator', { name })
+      expect(handle).toHaveAttribute('tabindex', '0')
+      expect(handle).toHaveAttribute('aria-valuenow')
+    }
   })
 })

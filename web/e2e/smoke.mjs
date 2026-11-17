@@ -315,6 +315,46 @@ await check('화면: 페이지가 창보다 넓어지지 않음(넓은 캔버스
   expect(relations && relations.x + relations.width <= size.window + 1, `관계도가 잘림: ${JSON.stringify(relations)}`)
 })
 
+await check('화면: 경계선을 끌어 영역 크기 조절, 새로고침해도 유지, 더블클릭하면 기본 크기', async () => {
+  const editorPanel = page.getByRole('region', { name: 'SQL 입력' })
+  const height = async () => Math.round((await editorPanel.boundingBox()).height)
+  const before = await height()
+  const handle = page.getByRole('separator', { name: '쿼리 입력창 높이 조절' })
+  const box = await handle.boundingBox()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 80, { steps: 8 })
+  await page.mouse.up()
+  const dragged = await height()
+  expect(Math.abs(dragged - before - 80) <= 3, `끈 뒤 높이 ${before} → ${dragged}`)
+
+  const side = page.getByRole('region', { name: '테이블' })
+  const sideBefore = Math.round((await side.boundingBox()).width)
+  await page.getByRole('separator', { name: '테이블 목록 너비 조절' }).focus()
+  await page.keyboard.press('ArrowRight')
+  const sideAfter = Math.round((await side.boundingBox()).width)
+  expect(sideAfter > sideBefore, `키보드로 너비 ${sideBefore} → ${sideAfter}`)
+
+  await page.waitForTimeout(300)
+  await page.reload()
+  await header.getByText('내장 H2 · 오라클식').waitFor({ timeout: 15000 })
+  expect(Math.abs((await height()) - dragged) <= 3, `새로고침 뒤 높이 ${await height()} (기대 ${dragged})`)
+
+  // 사용자처럼 선에서 2px 떨어진 곳(잡는 영역 안)을 더블클릭한다.
+  for (const name of ['쿼리 입력창 높이 조절', '테이블 목록 너비 조절']) {
+    const bb = await page.getByRole('separator', { name }).boundingBox()
+    const horizontal = bb.width > bb.height
+    await page.mouse.dblclick(horizontal ? bb.x + bb.width / 2 : bb.x + 2, horizontal ? bb.y + 2 : bb.y + bb.height / 2)
+  }
+  await page.waitForTimeout(200)
+  expect(Math.abs((await height()) - before) <= 3, `더블클릭 뒤 높이 ${await height()} (기본 ${before})`)
+  expect(Math.abs(Math.round((await side.boundingBox()).width) - sideBefore) <= 3, '테이블 목록 기본 너비로 돌아오지 않음')
+
+  // 크기를 바꾼 뒤에도 입력창 클릭과 Ctrl+Enter 실행이 된다.
+  const text = await run('SELECT 1 AS ONE FROM DUAL', 'keys')
+  expect(text.includes('1행'), text)
+})
+
 async function switchEngine(radioName, fill) {
   await header.getByRole('button', { name: '엔진 변경' }).click()
   const dialog = page.getByRole('dialog')

@@ -147,16 +147,16 @@ button:disabled {
 }
 
 .side {
-  width: 232px;
-  flex-shrink: 0;
+  height: 100%;
+  box-sizing: border-box;
   background: var(--surface);
   padding: 16px 20px 16px 12px;
   overflow: auto;
 }
 
 .relations {
-  width: 264px;
-  flex-shrink: 0;
+  height: 100%;
+  box-sizing: border-box;
   background: var(--surface);
   padding: 16px 20px;
   overflow: auto;
@@ -175,15 +175,46 @@ button:disabled {
 }
 
 .center {
-  flex: 1;
+  height: 100%;
   min-width: 0;
   display: flex;
   flex-direction: column;
 }
 
+/* 크기를 조절하는 영역 묶음. 각 영역은 패널을 꽉 채운다. */
+.main-group {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 경계선: 평소엔 패널 사이 1px 선, 올리거나 끌거나 키보드로 고르면 파랗게 굵어진다(더블클릭: 기본 크기). */
+.resize-handle {
+  background: var(--bg);
+  outline: none;
+  transition:
+    background-color 0.15s,
+    box-shadow 0.15s;
+}
+
+/* 라이브러리가 인라인으로 flex: 0 0 auto를 주므로 두께는 너비·높이로 정한다(안 그러면 0px). */
+.resize-handle[aria-orientation='vertical'] {
+  width: 1px;
+}
+
+.resize-handle[aria-orientation='horizontal'] {
+  height: 1px;
+}
+
+.resize-handle[data-separator='hover'],
+.resize-handle[data-separator='active'],
+.resize-handle[data-separator='focus'] {
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
 .editor-panel {
-  height: 190px;
-  flex-shrink: 0;
+  height: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   background: var(--surface-editor);
@@ -191,16 +222,16 @@ button:disabled {
 }
 
 .canvas-panel {
-  flex: 1;
-  min-height: 0;
+  height: 100%;
+  box-sizing: border-box;
   background: var(--bg);
   padding: 20px 24px;
   overflow: auto;
 }
 
 .result-panel {
-  height: 196px;
-  flex-shrink: 0;
+  height: 100%;
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   background: var(--surface);

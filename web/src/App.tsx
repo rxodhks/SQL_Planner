@@ -20,6 +20,8 @@ import TableList from './components/TableList'
 import ConnectionDialog from './components/ConnectionDialog'
 import ResultGrid, { type ResultState } from './components/ResultGrid'
 import SqlEditor, { type SqlEditorHandle, sqlToRun } from './components/SqlEditor'
+import { Group, Panel, Separator } from 'react-resizable-panels'
+import { useSavedLayout } from './layoutStorage'
 import ChangeCanvas from './live/ChangeCanvas'
 import { onExample } from './sqlBuilders'
 import { readShape } from './live/queryShape'
@@ -31,6 +33,9 @@ export default function App() {
   const [status, setStatus] = useState<string | null>(null)
   const [sqlText, setSqlText] = useState('SELECT * FROM dual')
   const editorRef = useRef<SqlEditorHandle>(null)
+  // 각 영역 크기: 경계선을 끌어 바꾸고, 더블클릭하면 기본 크기. 바꾼 크기는 다음에도 기억한다.
+  const mainLayout = useSavedLayout('sqlp-main')
+  const centerLayout = useSavedLayout('sqlp-center')
   const [selection, setSelection] = useState({ from: 0, to: 0 })
   const [result, setResult] = useState<ResultState>({ kind: 'idle' })
   const running = result.kind === 'running'
@@ -200,101 +205,118 @@ export default function App() {
 
       <div className="body">
         <nav className="stripe" aria-label="도구 창" />
-
-        <section className="side" aria-label="테이블">
-          <TableList
-            tables={tables}
-            groups={groups}
-            selected={selectedTable}
-            error={session.connected ? tablesError : null}
-            onFile={startImport}
-            onSelect={setSelectedTable}
-          />
-        </section>
-
-        <main className="center">
-          <section className="editor-panel" aria-label="SQL 입력">
-            <div className="editor-toolbar">
-              <span className="tab active">쿼리 1</span>
-              <div className="run-tools" role="toolbar" aria-label="쿼리 실행">
-                <button
-                  className="tool tool-run"
-                  title="실행 (Ctrl+Enter)"
-                  aria-keyshortcuts="Control+Enter"
-                  disabled={!session.connected || running}
-                  onClick={() => run(sqlToRun(sqlText, selection.from, selection.to))}
-                >
-                  <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-                    <path d="M2 1.2l7 3.8-7 3.8z" fill="currentColor" />
-                  </svg>
-                  실행
-                </button>
-                <span className="tool-sep" aria-hidden="true" />
-                <button className="tool" title="커밋" disabled={!session.connected} onClick={() => act(commit, '커밋했습니다')}>
-                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                    <path d="M2.5 6.5l2.3 2.3 4.7-5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
-                  커밋
-                </button>
-                <button
-                  className="tool"
-                  title="롤백"
-                  disabled={!session.connected}
-                  onClick={() =>
-                    act(async () => {
-                      await rollback()
-                      void refreshTables()
-                    }, '롤백했습니다')
-                  }
-                >
-                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                    <path d="M4 2.5L1.8 4.7 4 6.9" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
-                    <path d="M2 4.7h5.2a2.8 2.8 0 010 5.6H5.5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
-                  </svg>
-                  롤백
-                </button>
-              </div>
-              <span className="editor-hint">
-                <kbd>Ctrl+Enter</kbd> 실행
-              </span>
-            </div>
-            <SqlEditor
-              ref={editorRef}
-              value={sqlText}
-              onChange={setSqlText}
-              onRun={run}
-              onSelectionChange={(from, to) => setSelection({ from, to })}
-            />
-          </section>
-          <section className="canvas-panel" aria-label="변화">
-            <h2 className="panel-title">변화</h2>
-            <ChangeCanvas shape={shape} samples={samples} connected={session.connected} tablesLoading={tables === null && !tablesError}
-              onExample={joinOnExample}
-            />
-          </section>
-          <section className="result-panel" aria-label="결과">
-            <div className="panel-tabs">
-              <span className="tab active">결과</span>
-            </div>
-            <ResultGrid state={result} />
-          </section>
-        </main>
-
-        <section className="relations" aria-label="관계도">
-          <RelationPanel
-            tables={tables ?? []}
-            relations={relations}
-            groups={groups}
-            selected={selectedTable}
-            loading={relationsLoading}
-            onSelect={setSelectedTable}
-            onChanged={refreshRelations}
-            onWriteJoin={(sql) => {
-              editorRef.current?.replaceAll(sql)
-              setStatus('JOIN 쿼리를 입력창에 넣었습니다. 실행해 보세요')
-            }}
-          />
-        </section>
+        <Group id="sqlp-main" orientation="horizontal" className="main-group" {...mainLayout}>
+          <Panel id="side" defaultSize={232} minSize={160} maxSize={480} groupResizeBehavior="preserve-pixel-size">
+            <section className="side" aria-label="테이블">
+              <TableList
+                tables={tables}
+                groups={groups}
+                selected={selectedTable}
+                error={session.connected ? tablesError : null}
+                onFile={startImport}
+                onSelect={setSelectedTable}
+              />
+            </section>
+          </Panel>
+          <Separator className="resize-handle" aria-label="테이블 목록 너비 조절" />
+          <Panel id="center" minSize={420}>
+            <main className="center">
+              <Group id="sqlp-center" orientation="vertical" {...centerLayout}>
+                <Panel id="editor" defaultSize={190} minSize={110} groupResizeBehavior="preserve-pixel-size">
+                <section className="editor-panel" aria-label="SQL 입력">
+                  <div className="editor-toolbar">
+                    <span className="tab active">쿼리 1</span>
+                    <div className="run-tools" role="toolbar" aria-label="쿼리 실행">
+                      <button
+                        className="tool tool-run"
+                        title="실행 (Ctrl+Enter)"
+                        aria-keyshortcuts="Control+Enter"
+                        disabled={!session.connected || running}
+                        onClick={() => run(sqlToRun(sqlText, selection.from, selection.to))}
+                      >
+                        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+                          <path d="M2 1.2l7 3.8-7 3.8z" fill="currentColor" />
+                        </svg>
+                        실행
+                      </button>
+                      <span className="tool-sep" aria-hidden="true" />
+                      <button className="tool" title="커밋" disabled={!session.connected} onClick={() => act(commit, '커밋했습니다')}>
+                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                          <path d="M2.5 6.5l2.3 2.3 4.7-5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+                        </svg>
+                        커밋
+                      </button>
+                      <button
+                        className="tool"
+                        title="롤백"
+                        disabled={!session.connected}
+                        onClick={() =>
+                          act(async () => {
+                            await rollback()
+                            void refreshTables()
+                          }, '롤백했습니다')
+                        }
+                      >
+                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                          <path d="M4 2.5L1.8 4.7 4 6.9" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
+                          <path d="M2 4.7h5.2a2.8 2.8 0 010 5.6H5.5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+                        </svg>
+                        롤백
+                      </button>
+                    </div>
+                    <span className="editor-hint">
+                      <kbd>Ctrl+Enter</kbd> 실행
+                    </span>
+                  </div>
+                  <SqlEditor
+                    ref={editorRef}
+                    value={sqlText}
+                    onChange={setSqlText}
+                    onRun={run}
+                    onSelectionChange={(from, to) => setSelection({ from, to })}
+                  />
+                </section>
+                </Panel>
+                <Separator className="resize-handle" aria-label="쿼리 입력창 높이 조절" />
+                <Panel id="canvas" minSize={120}>
+                <section className="canvas-panel" aria-label="변화">
+                  <h2 className="panel-title">변화</h2>
+                  <ChangeCanvas shape={shape} samples={samples} connected={session.connected} tablesLoading={tables === null && !tablesError}
+                    onExample={joinOnExample}
+                  />
+                </section>
+                </Panel>
+                <Separator className="resize-handle" aria-label="결과 높이 조절" />
+                <Panel id="result" defaultSize={196} minSize={90} groupResizeBehavior="preserve-pixel-size">
+                <section className="result-panel" aria-label="결과">
+                  <div className="panel-tabs">
+                    <span className="tab active">결과</span>
+                  </div>
+                  <ResultGrid state={result} />
+                </section>
+                </Panel>
+              </Group>
+            </main>
+          </Panel>
+          <Separator className="resize-handle" aria-label="관계도 너비 조절" />
+          <Panel id="relations" defaultSize={264} minSize={200} maxSize={560} groupResizeBehavior="preserve-pixel-size">
+            <section className="relations" aria-label="관계도">
+              <RelationPanel
+                tables={tables ?? []}
+                relations={relations}
+                groups={groups}
+                selected={selectedTable}
+                loading={relationsLoading}
+                onSelect={setSelectedTable}
+                onChanged={refreshRelations}
+                onWriteJoin={(sql) => {
+                  editorRef.current?.replaceAll(sql)
+                  setStatus('JOIN 쿼리를 입력창에 넣었습니다. 실행해 보세요')
+                }}
+              />
+            </section>
+          </Panel>
+        </Group>
       </div>
 
       <footer className="statusbar">
