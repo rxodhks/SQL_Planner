@@ -6,7 +6,7 @@
 
 **Architecture:** `EngineManager`(스프링 빈)가 현재 `SqlEngine` 하나를 들고 있고, 시작 시 H2에 연결한다. `H2Engine`·`DuckDbEngine`·`OracleEngine`은 모두 `JdbcEngine`을 상속한다. API는 엔진 종류를 받고 돌려준다.
 
-**Tech Stack:** 기존 + `com.h2database:h2`(runtime), `org.duckdb:duckdb_jdbc:1.4.1`
+**Tech Stack:** 기존 + `com.h2database:h2`(runtime), `org.duckdb:duckdb_jdbc:1.4.1.0`
 
 **Spec:** `docs/superpowers/specs/2026-11-16-sql-visual-tool-design.md` §11
 
