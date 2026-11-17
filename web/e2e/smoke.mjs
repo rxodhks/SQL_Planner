@@ -40,6 +40,20 @@ const resultPanel = page.getByRole('region', { name: '결과' })
 const editor = page.locator('.cm-content')
 const shot = (name) => page.screenshot({ path: `${SHOT_DIR}/${name}.png` })
 
+// 실패 원인을 볼 수 있도록 대표 행 API의 최근 응답을 기억한다.
+const sampleLog = []
+page.on('response', async (r) => {
+  if (!r.url().includes('/api/sample/')) return
+  let body = ''
+  try {
+    body = await r.text()
+  } catch {
+    body = '(본문 없음)'
+  }
+  sampleLog.push(`${r.status()} ${r.url().split('/api/')[1]} ${r.request().postData() ?? ''} → ${body.slice(0, 400)}`)
+  if (sampleLog.length > 8) sampleLog.shift()
+})
+
 async function setSql(sql) {
   // 자동 완성 목록이 열려 있으면 편집기 위를 덮으므로 먼저 닫는다.
   if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
@@ -229,7 +243,7 @@ await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT J
   const combined = canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' })
   await combined.waitFor({ timeout: 10000 })
   const combinedText = await combined.innerText()
-  expect(combinedText.includes('C99') && combinedText.includes('NULL'), combinedText)
+  expect(combinedText.includes('C99') && combinedText.includes('NULL'), [combinedText, ...sampleLog].join('\n'))
   expect((await canvas.locator('[data-link="null"]').count()) === 1, 'NULL 행으로 가는 점선이 1개가 아님')
   expect((await canvas.locator('[data-link="match"]').count()) >= 1, '짝 연결선이 없음')
   const customers = await canvas.getByRole('table', { name: 'R_CUSTOMERS 대표 행' }).innerText()
