@@ -9,9 +9,11 @@
 
 .dialog {
   position: static;
-  width: 420px;
+  width: min(420px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow: auto;
   margin: 0;
-  padding: 28px;
+  padding: clamp(18px, 4vw, 28px);
   border: 0;
   border-radius: 14px;
   background: var(--surface-editor);

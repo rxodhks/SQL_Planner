@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from './api'
@@ -119,5 +119,56 @@ describe('App run without a connection', () => {
     await userEvent.keyboard('{Control>}{Enter}{/Control}')
     expect(await screen.findByRole('alert')).toHaveTextContent('먼저 데이터베이스에 연결하세요')
     expect(api.runQuery).not.toHaveBeenCalled()
+  })
+})
+
+describe('App tables and import', () => {
+  it('loads the table list once connected and after a CREATE statement', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([{ name: 'ORDERS', columns: [] }])
+    vi.mocked(api.runQuery).mockResolvedValue({ columns: [], rows: [], truncated: false, updateCount: 0, elapsedMs: 1 })
+    render(<App />)
+    const list = screen.getByRole('region', { name: '테이블' })
+    expect(await within(list).findByRole('button', { name: /ORDERS/ })).toBeInTheDocument()
+    expect(api.listTables).toHaveBeenCalledTimes(1)
+    await userEvent.click(screen.getByRole('button', { name: /실행/ }))
+    await vi.waitFor(() => expect(api.listTables).toHaveBeenCalledTimes(2))
+  })
+
+  it('opens the import preview when a CSV is dropped', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([])
+    vi.mocked(api.previewCsv).mockResolvedValue({
+      id: 'x',
+      fileName: 'data.csv',
+      tableName: 'DATA',
+      encoding: 'UTF-8',
+      delimiter: ',',
+      rowCount: 1,
+      columns: [{ sourceName: 'a', name: 'A', type: 'INTEGER', maxLength: 1, scale: 0 }],
+      sample: [['1']],
+    })
+    render(<App />)
+    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
+    const file = new File(['a\n1\n'], 'data.csv', { type: 'text/csv' })
+    const app = screen.getByTestId('app')
+    fireEvent.dragOver(app, { dataTransfer: { files: [file], types: ['Files'] } })
+    fireEvent.drop(app, { dataTransfer: { files: [file], types: ['Files'] } })
+    expect(await screen.findByLabelText('테이블 이름')).toHaveValue('DATA')
+    expect(api.previewCsv).toHaveBeenCalledWith(file)
+  })
+
+  it('hides the drop hint when the file is dragged out of the window', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([])
+    render(<App />)
+    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
+    const app = screen.getByTestId('app')
+    const inner = screen.getByRole('region', { name: '결과' })
+    fireEvent.dragOver(inner, { dataTransfer: { files: [], types: ['Files'] } })
+    expect(screen.getByText('CSV를 놓으면 테이블로 가져옵니다')).toBeInTheDocument()
+    fireEvent.dragLeave(inner, { relatedTarget: null })
+    expect(screen.queryByText('CSV를 놓으면 테이블로 가져옵니다')).not.toBeInTheDocument()
+    void app
   })
 })

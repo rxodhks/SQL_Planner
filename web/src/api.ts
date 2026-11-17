@@ -18,13 +18,14 @@ export type QueryResult = {
 
 const SERVER_UNREACHABLE = '서버에 연결할 수 없습니다. 서버가 실행 중인지 확인하세요'
 
-async function call<T>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<T> {
+async function call<T>(path: string, method: 'GET' | 'POST' | 'DELETE', body?: unknown): Promise<T> {
   let response: Response
   try {
+    const isForm = body instanceof FormData
     response = await fetch(path, {
       method,
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined || isForm ? undefined : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
     })
   } catch {
     throw new Error(SERVER_UNREACHABLE)
@@ -58,3 +59,33 @@ export const rollback = async (): Promise<void> => {
   await call('/api/session/rollback', 'POST')
 }
 export const runQuery = (sql: string) => call<QueryResult>('/api/query', 'POST', { sql })
+
+export type TableInfo = { name: string; columns: { name: string; type: string }[] }
+
+export type ColumnType = 'INTEGER' | 'DECIMAL' | 'DATE' | 'TIMESTAMP' | 'TEXT'
+
+export type ImportPreview = {
+  id: string
+  fileName: string
+  tableName: string
+  encoding: string
+  delimiter: string
+  rowCount: number
+  columns: { sourceName: string; name: string; type: ColumnType; maxLength: number; scale: number }[]
+  sample: (string | null)[][]
+}
+
+export type ImportRequest = { tableName: string; columns: { name: string; type: ColumnType }[] }
+export type ImportResult = { tableName: string; rowCount: number }
+
+export const listTables = () => call<TableInfo[]>('/api/tables', 'GET')
+export const previewCsv = (file: File) => {
+  const form = new FormData()
+  form.append('file', file)
+  return call<ImportPreview>('/api/import/preview', 'POST', form)
+}
+export const importCsv = (id: string, request: ImportRequest) =>
+  call<ImportResult>(`/api/import/${encodeURIComponent(id)}`, 'POST', request)
+export const cancelImport = async (id: string): Promise<void> => {
+  await call(`/api/import/${encodeURIComponent(id)}`, 'DELETE')
+}

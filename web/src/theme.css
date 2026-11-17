@@ -241,3 +241,27 @@ button:disabled {
   flex: 1;
   min-height: 0;
 }
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.drop-hint {
+  position: fixed;
+  inset: 12px;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--accent);
+  border-radius: 16px;
+  background: rgb(21 22 26 / 0.85);
+  color: var(--accent-soft);
+  font-size: 16px;
+  font-weight: 600;
+  pointer-events: none;
+}

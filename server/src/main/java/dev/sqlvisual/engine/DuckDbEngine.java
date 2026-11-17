@@ -1,5 +1,7 @@
 package dev.sqlvisual.engine;
 
+import dev.sqlvisual.csv.ColumnType;
+
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -31,5 +33,16 @@ public class DuckDbEngine extends JdbcEngine {
     @Override
     protected Connection open(ConnectionInfo info) throws SQLException {
         return DriverManager.getConnection(jdbcUrl(info));
+    }
+
+    @Override
+    public String sqlType(ColumnType type, int maxLength, int scale) {
+        return switch (type) {
+            case INTEGER -> "BIGINT";
+            case DECIMAL -> "DECIMAL(38," + Math.min(scale, 37) + ")";
+            case DATE -> "DATE";
+            case TIMESTAMP -> "TIMESTAMP";
+            case TEXT -> "VARCHAR";
+        };
     }
 }

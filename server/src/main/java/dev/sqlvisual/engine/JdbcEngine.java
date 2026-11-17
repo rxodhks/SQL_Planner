@@ -1,6 +1,16 @@
 package dev.sqlvisual.engine;
 
+import dev.sqlvisual.csv.ColumnType;
+import dev.sqlvisual.csv.CsvColumn;
+import dev.sqlvisual.csv.ValueConverter;
+
 import java.math.BigDecimal;
+import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Comparator;
+import java.util.Iterator;
 import java.sql.Clob;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -106,6 +116,186 @@ public abstract class JdbcEngine implements SqlEngine {
             requireConnection().rollback();
         } catch (SQLException e) {
             throw new SqlEngineException(e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public synchronized List<TableInfo> listTables() {
+        Connection c = requireConnection();
+        try {
+            DatabaseMetaData md = c.getMetaData();
+            String catalog = c.getCatalog();
+            String schema = c.getSchema();
+            List<String> names = new ArrayList<>();
+            try (ResultSet rs = md.getTables(catalog, schema, "%", null)) {
+                while (rs.next()) {
+                    String type = rs.getString("TABLE_TYPE");
+                    String name = rs.getString("TABLE_NAME");
+                    if (("TABLE".equals(type) || "BASE TABLE".equals(type)) && !name.startsWith("BIN$")) {
+                        names.add(name);
+                    }
+                }
+            }
+            names.sort(Comparator.naturalOrder());
+            List<TableInfo> tables = new ArrayList<>(names.size());
+            for (String name : names) {
+                List<TableInfo.Column> columns = new ArrayList<>();
+                try (ResultSet rs = md.getColumns(catalog, schema, name, "%")) {
+                    while (rs.next()) {
+                        if (!name.equals(rs.getString("TABLE_NAME"))) {
+                            continue; // '_'는 LIKE 와일드카드라 다른 테이블이 섞일 수 있다.
+                        }
+                        String type = rs.getString("TYPE_NAME");
+                        int size = rs.getInt("COLUMN_SIZE");
+                        if (type != null && type.toUpperCase(Locale.ROOT).contains("CHAR") && size > 0) {
+                            type = type + "(" + size + ")";
+                        }
+                        columns.add(new TableInfo.Column(rs.getString("COLUMN_NAME"), type));
+                    }
+                }
+                tables.add(new TableInfo(name, columns));
+            }
+            return tables; // 커밋하지 않는다: 사용자의 커밋 안 된 변경을 건드리면 안 된다.
+        } catch (SQLException e) {
+            throw new SqlEngineException(e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public synchronized long importRows(String table, List<CsvColumn> columns, Iterator<List<String>> rows) {
+        Connection c = requireConnection();
+        StringBuilder ddl = new StringBuilder("CREATE TABLE ").append(quote(table)).append(" (");
+        StringBuilder insert = new StringBuilder("INSERT INTO ").append(quote(table)).append(" (");
+        StringBuilder marks = new StringBuilder();
+        for (int i = 0; i < columns.size(); i++) {
+            CsvColumn col = columns.get(i);
+            String sep = i == 0 ? "" : ", ";
+            ddl.append(sep).append(quote(col.name())).append(' ').append(sqlType(col.type(), col.maxLength(), col.scale()));
+            insert.append(sep).append(quote(col.name()));
+            marks.append(i == 0 ? "?" : ", ?");
+        }
+        ddl.append(')');
+        insert.append(") VALUES (").append(marks).append(')');
+
+        boolean created = false;
+        long count = 0;
+        try {
+            try (Statement st = c.createStatement()) {
+                st.execute(ddl.toString());
+            }
+            created = true;
+            try (PreparedStatement ps = c.prepareStatement(insert.toString())) {
+                int pending = 0;
+                while (rows.hasNext()) {
+                    List<String> row = rows.next();
+                    count++;
+                    for (int i = 0; i < columns.size(); i++) {
+                        bind(ps, i + 1, columns.get(i), row.get(i), count);
+                    }
+                    ps.addBatch();
+                    if (++pending == BATCH_SIZE) {
+                        ps.executeBatch();
+                        pending = 0;
+                    }
+                }
+                if (pending > 0) {
+                    ps.executeBatch();
+                }
+            }
+            c.commit();
+            return count;
+        } catch (SQLException | RuntimeException e) {
+            undoImport(c, table, created);
+            if (e instanceof SqlEngineException se) {
+                throw se;
+            }
+            throw new SqlEngineException(e.getMessage(), e);
+        }
+    }
+
+    /** CSV 타입을 이 엔진의 컬럼 타입으로. 기본은 H2·오라클 문법. */
+    public String sqlType(ColumnType type, int maxLength, int scale) {
+        return switch (type) {
+            case INTEGER -> "NUMBER(19)";
+            case DECIMAL -> "NUMBER";
+            case DATE -> "DATE";
+            case TIMESTAMP -> "TIMESTAMP";
+            case TEXT -> {
+                int n = textLength(maxLength);
+                yield n > 4000 ? "CLOB" : textType(n);
+            }
+        };
+    }
+
+    /** 문자 컬럼 타입. 오라클은 바이트가 아닌 글자 수로 센다. */
+    protected String textType(int length) {
+        return "VARCHAR2(" + length + ")";
+    }
+
+    static int textLength(int maxLength) {
+        int n = Math.max(10, maxLength);
+        return (n + 9) / 10 * 10;
+    }
+
+    private static final int BATCH_SIZE = 1000;
+
+    /** 따옴표로 감싼 이름. 이름은 대문자로 넘어오므로 따옴표 없이 써도 같은 테이블·컬럼을 가리킨다. */
+    static String quote(String name) {
+        return '"' + name.replace("\"", "\"\"") + '"';
+    }
+
+    private static void bind(PreparedStatement ps, int index, CsvColumn col, String raw, long rowNumber)
+            throws SQLException {
+        Object v;
+        try {
+            v = ValueConverter.convert(raw, col.type());
+        } catch (IllegalArgumentException e) {
+            String label = col.type().label();
+            throw new SqlEngineException("%d행 %s 열의 값 '%s'를 %s%s 바꿀 수 없습니다"
+                    .formatted(rowNumber, col.name(), raw, label, particle(label)));
+        }
+        if (v == null) {
+            ps.setNull(index, switch (col.type()) {
+                case INTEGER -> Types.BIGINT;
+                case DECIMAL -> Types.DECIMAL;
+                case DATE -> Types.DATE;
+                case TIMESTAMP -> Types.TIMESTAMP;
+                case TEXT -> Types.VARCHAR;
+            });
+        } else if (v instanceof Long l) {
+            ps.setLong(index, l);
+        } else if (v instanceof BigDecimal d) {
+            ps.setBigDecimal(index, d);
+        } else if (v instanceof LocalDate d) {
+            ps.setDate(index, java.sql.Date.valueOf(d));
+        } else if (v instanceof LocalDateTime t) {
+            ps.setTimestamp(index, Timestamp.valueOf(t));
+        } else {
+            ps.setString(index, v.toString());
+        }
+    }
+
+    /** '로'/'으로': 받침이 있으면(ㄹ 제외) '으로'. */
+    private static String particle(String word) {
+        char last = word.charAt(word.length() - 1);
+        if (last < 0xAC00 || last > 0xD7A3) {
+            return "로";
+        }
+        int jong = (last - 0xAC00) % 28;
+        return jong == 0 || jong == 8 ? "로" : "으로";
+    }
+
+    private static void undoImport(Connection c, String table, boolean created) {
+        try {
+            c.rollback();
+            if (created) {
+                try (Statement st = c.createStatement()) {
+                    st.execute("DROP TABLE " + quote(table));
+                }
+                c.commit();
+            }
+        } catch (SQLException ignored) {
+            // 원래 오류를 보여 주는 것이 더 중요하다.
         }
     }
 

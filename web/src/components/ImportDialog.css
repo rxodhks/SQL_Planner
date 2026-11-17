@@ -1,0 +1,73 @@
+.import-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: min(640px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+}
+
+.import-info {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.import-columns {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.import-column {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) 96px;
+  gap: 8px;
+  align-items: center;
+}
+
+.import-source {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.import-column input,
+.import-column select {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: 12px var(--font-mono);
+}
+
+.import-column select {
+  font-family: var(--font-ui);
+}
+
+.import-column input:focus,
+.import-column select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.import-sample {
+  max-height: 200px;
+  overflow: auto;
+}
+
+.import-note {
+  margin: 0;
+  font-size: 12px;
+}

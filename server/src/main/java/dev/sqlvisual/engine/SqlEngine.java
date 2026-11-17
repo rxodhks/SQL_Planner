@@ -1,5 +1,10 @@
 package dev.sqlvisual.engine;
 
+import dev.sqlvisual.csv.CsvColumn;
+
+import java.util.Iterator;
+import java.util.List;
+
 /** 데이터베이스 엔진 하나. 오라클 외 엔진은 이 인터페이스를 구현해 추가한다. */
 public interface SqlEngine {
 
@@ -18,4 +23,13 @@ public interface SqlEngine {
     void commit();
 
     void rollback();
+
+    /** 현재 스키마의 테이블과 컬럼, 이름순. */
+    List<TableInfo> listTables();
+
+    /**
+     * 테이블을 만들고 행을 넣은 뒤 커밋한다. 넣은 행 수를 돌려준다.
+     * 실패하면 롤백하고 만든 테이블을 지운 뒤 SqlEngineException.
+     */
+    long importRows(String table, List<CsvColumn> columns, Iterator<List<String>> rows);
 }
