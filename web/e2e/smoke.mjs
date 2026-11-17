@@ -20,13 +20,18 @@ async function check(name, fn) {
   } catch (e) {
     failed++
     const lines = String(e?.message ?? e).split('\n').map((l) => l.trim()).filter(Boolean)
-    const detail = lines.filter((l) => /intercepts|element is|not stable|waiting for|resolved to|retrying/.test(l)).slice(0, 6)
+    // 직접 쓴 검사(expect)의 메시지는 전부, Playwright 오류는 원인이 되는 줄만 보여 준다.
+    const detail = e instanceof CheckError
+      ? lines.slice(1, 16)
+      : lines.filter((l) => /intercepts|element is|not stable|waiting for|resolved to|retrying/.test(l)).slice(0, 6)
     results.push(`FAIL  ${name}\n      ${lines[0]}${detail.length ? '\n      ' + detail.join('\n      ') : ''}`)
   }
 }
 
+class CheckError extends Error {}
+
 function expect(cond, message) {
-  if (!cond) throw new Error(message)
+  if (!cond) throw new CheckError(message)
 }
 
 const browser = await chromium.launch()
