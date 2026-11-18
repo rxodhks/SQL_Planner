@@ -8,12 +8,28 @@ export type SessionState = { connected: boolean; engine?: string; engineLabel?: 
 
 export type CellValue = string | number | boolean | null
 
+/** 오라클 컴파일 오류 한 줄. line·position은 프로그램 소스 기준(1번 줄 = PROCEDURE 등을 쓴 줄). */
+export type CompileError = { line: number; position: number; text: string; attribute: string }
+
 export type QueryResult = {
   columns: string[]
   rows: CellValue[][]
   truncated: boolean
   updateCount: number | null
   elapsedMs: number
+  /** DBMS_OUTPUT으로 출력한 줄(지원하지 않는 엔진은 null) */
+  output?: string[] | null
+  /** 프로그램을 만든 문장이면 컴파일 오류(없으면 빈 목록), 아니면 null */
+  compileErrors?: CompileError[] | null
+}
+
+/** 서버가 알려 준 오류. output은 오류 전까지 DBMS_OUTPUT으로 출력한 줄. */
+export class ApiError extends Error {
+  output: string[] | null
+  constructor(message: string, output: string[] | null = null) {
+    super(message)
+    this.output = output
+  }
 }
 
 const SERVER_UNREACHABLE = '서버에 연결할 수 없습니다. 서버가 실행 중인지 확인하세요'
@@ -44,7 +60,9 @@ async function call<T>(path: string, method: 'GET' | 'POST' | 'DELETE', body?: u
         : response.status >= 500 && data === undefined
           ? SERVER_UNREACHABLE
           : `요청이 실패했습니다 (${response.status})`
-    throw new Error(message)
+    const output =
+      data && typeof data === 'object' && 'output' in data && Array.isArray(data.output) ? (data.output as string[]) : null
+    throw new ApiError(message, output)
   }
   return data as T
 }

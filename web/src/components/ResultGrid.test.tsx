@@ -1,4 +1,5 @@
 import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { describe, expect, it } from 'vitest'
 import type { QueryResult } from '../api'
 import ResultGrid from './ResultGrid'
@@ -68,5 +69,81 @@ describe('ResultGrid', () => {
     render(<ResultGrid state={{ kind: 'done', result: select({ rows: [] }) }} />)
     expect(screen.getAllByRole('columnheader')).toHaveLength(3)
     expect(screen.getByText('결과가 없습니다')).toBeInTheDocument()
+  })
+})
+
+describe('ResultGrid PL/SQL', () => {
+  const exec = (over: Partial<QueryResult> = {}): QueryResult => ({ ...select(), columns: [], rows: [], updateCount: 0, ...over })
+
+  it('shows what DBMS_OUTPUT printed under the result', () => {
+    render(<ResultGrid state={{ kind: 'done', result: exec({ output: ['안녕하세요', '', '합계: 3'] }) }} />)
+    const out = screen.getByRole('region', { name: 'DBMS_OUTPUT 출력' })
+    expect(out).toHaveTextContent('안녕하세요')
+    expect(out.querySelector('pre')?.textContent).toBe('안녕하세요\n\n합계: 3')
+  })
+
+  it('shows no output box when nothing was printed', () => {
+    render(<ResultGrid state={{ kind: 'done', result: exec({ output: [] }) }} />)
+    expect(screen.queryByRole('region', { name: 'DBMS_OUTPUT 출력' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the output printed before an error', () => {
+    render(<ResultGrid state={{ kind: 'error', message: 'ORA-01476: divisor is equal to zero', output: ['1단계 끝'] }} />)
+    expect(screen.getByRole('alert')).toHaveTextContent('ORA-01476')
+    expect(screen.getByRole('region', { name: 'DBMS_OUTPUT 출력' })).toHaveTextContent('1단계 끝')
+  })
+
+  it('lists compile errors with the editor line, and jumps there when clicked', async () => {
+    const jumps: [number, number][] = []
+    render(
+      <ResultGrid
+        state={{
+          kind: 'done',
+          result: exec({ compileErrors: [{ line: 3, position: 3, text: "PLS-00201: identifier 'X' must be declared", attribute: 'ERROR' }] }),
+          sourceLine: 10,
+        }}
+        onJump={(line, col) => jumps.push([line, col])}
+      />,
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent('컴파일 오류 1개: 프로그램은 만들어졌지만 쓸 수 없는 상태입니다')
+    await userEvent.click(screen.getByRole('button', { name: /12줄 3칸.*PLS-00201/ }))
+    expect(jumps).toEqual([[12, 3]])
+  })
+
+  it('says a program compiled cleanly', () => {
+    render(<ResultGrid state={{ kind: 'done', result: exec({ compileErrors: [] }), sourceLine: 1 }} />)
+    expect(screen.getByText('컴파일되었습니다')).toBeInTheDocument()
+  })
+
+  it('shows SQL*Plus notes', () => {
+    render(<ResultGrid state={{ kind: 'note', note: 'DBMS_OUTPUT 출력은 항상 보여 주므로 따로 켤 필요가 없습니다' }} />)
+    expect(screen.getByText('DBMS_OUTPUT 출력은 항상 보여 주므로 따로 켤 필요가 없습니다')).toBeInTheDocument()
+  })
+
+  it('logs each statement of a script and shows the last query result', () => {
+    render(
+      <ResultGrid
+        state={{
+          kind: 'script',
+          running: false,
+          total: 4,
+          steps: [
+            { line: 1, text: 'SET SERVEROUTPUT ON', outcome: { kind: 'note', note: '켤 필요가 없습니다' } },
+            { line: 2, text: 'BEGIN DBMS_OUTPUT.PUT_LINE(1); END;', outcome: { kind: 'done', result: exec({ output: ['1'] }) } },
+            { line: 5, text: 'SELECT * FROM t', outcome: { kind: 'done', result: select() } },
+            { line: 7, text: 'INSERT INTO nope VALUES (1)', outcome: { kind: 'error', message: 'ORA-00942: table or view does not exist' } },
+          ],
+        }}
+      />,
+    )
+    const log = screen.getByRole('list', { name: '스크립트 실행 기록' })
+    const items = within(log).getAllByRole('listitem')
+    expect(items).toHaveLength(4)
+    expect(items[2]).toHaveTextContent('5줄')
+    expect(items[2]).toHaveTextContent('3행')
+    expect(items[3]).toHaveTextContent('ORA-00942')
+    expect(screen.getByText('4개 중 3개 실행 후 오류로 멈췄습니다')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'DBMS_OUTPUT 출력' })).toHaveTextContent('1')
+    expect(screen.getByRole('cell', { name: 'a' })).toBeInTheDocument()
   })
 })

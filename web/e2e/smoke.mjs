@@ -543,6 +543,69 @@ await check('오라클: ORDER BY 순서도 DB가 정함(NULL은 오라클 기본
   expect(rows.length > 1 && last.includes('NULL') && !rows[0].includes('NULL'), [JSON.stringify(rows), ...sampleLog].join('\n'))
 })
 
+await check('PL/SQL: 익명 블록의 DBMS_OUTPUT 출력이 결과 아래에 보임', async () => {
+  const text = await run("BEGIN\n  FOR i IN 1..3 LOOP\n    DBMS_OUTPUT.PUT_LINE('줄 ' || i);\n  END LOOP;\nEND;")
+  const out = await resultPanel.getByRole('region', { name: 'DBMS_OUTPUT 출력' }).locator('pre').innerText()
+  expect(out === '줄 1\n줄 2\n줄 3', `${JSON.stringify(out)}\n${text}`)
+  await shot('05a-plsql-output')
+})
+
+await check('PL/SQL: 오류 전까지의 출력도 오류와 함께 보임', async () => {
+  const text = await run("DECLARE\n  n NUMBER := 0;\nBEGIN\n  DBMS_OUTPUT.PUT_LINE('나누기 전');\n  n := 1 / n;\nEND;")
+  expect(text.includes('ORA-01476') && text.includes('나누기 전'), text)
+})
+
+await check('PL/SQL: 프로시저 컴파일 오류를 입력창 줄 번호로, 누르면 그 줄로 이동', async () => {
+  const text = await run('CREATE OR REPLACE PROCEDURE bad_proc IS\nBEGIN\n  no_such_thing;\nEND;')
+  expect(text.includes('컴파일 오류'), text)
+  const item = resultPanel.locator('.compile-errors button').filter({ hasText: 'PLS-00201' }).first()
+  const label = await item.innerText()
+  expect(/3줄/.test(label), label)
+  await item.click()
+  const active = await page.locator('.cm-activeLine').first().innerText()
+  expect(active.includes('no_such_thing'), active)
+  await shot('05b-plsql-compile-error')
+  await run('DROP PROCEDURE bad_proc')
+})
+
+await check('PL/SQL: 스크립트 실행(F5)으로 SET·프로시저·/·EXEC·SELECT를 차례로', async () => {
+  await setSql(
+    [
+      'SET SERVEROUTPUT ON',
+      'CREATE OR REPLACE PROCEDURE add_order(p_id NUMBER) IS',
+      'BEGIN',
+      "  INSERT INTO orders VALUES (p_id, 'C01', 100, SYSDATE);",
+      "  DBMS_OUTPUT.PUT_LINE('추가: ' || p_id);",
+      'END;',
+      '/',
+      'EXEC add_order(2001)',
+      'SELECT order_id FROM orders WHERE order_id = 2001;',
+      'ROLLBACK;',
+      'DROP PROCEDURE add_order;',
+    ].join('\n'),
+  )
+  await page.keyboard.press('F5')
+  const summary = resultPanel.getByText(/6개 문장을 모두 실행했습니다|오류로 멈췄습니다/)
+  await summary.waitFor({ timeout: 20000 })
+  const text = (await resultPanel.innerText()).trim()
+  const steps = await resultPanel.getByRole('list', { name: '스크립트 실행 기록' }).getByRole('listitem').count()
+  const out = await resultPanel.getByRole('region', { name: 'DBMS_OUTPUT 출력' }).locator('pre').innerText()
+  expect(text.includes('6개 문장을 모두 실행했습니다') && steps === 6 && out === '추가: 2001' && text.includes('2001'), text)
+  await shot('05c-plsql-script')
+  const after = await run('SELECT COUNT(*) AS N FROM orders WHERE order_id = 2001')
+  expect((await cellTexts(0))[1] === '0', after)
+})
+
+await check('Ctrl+Enter는 커서가 있는 문장만 실행', async () => {
+  await setSql('SELECT 1 AS one_a FROM dual;\nSELECT 2 AS two_b FROM dual;')
+  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
+  await page.keyboard.press('Control+Enter')
+  await response
+  await page.waitForTimeout(150)
+  const text = (await resultPanel.innerText()).trim()
+  expect(text.includes('TWO_B') && !text.includes('ONE_A'), text)
+})
+
 await check('고객 테이블의 NULL city', async () => {
   await run("SELECT * FROM customers WHERE customer_id = 'C03'")
   const r = await cellTexts(0)

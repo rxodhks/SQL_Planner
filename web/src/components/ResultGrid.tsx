@@ -1,11 +1,25 @@
-import type { CellValue, QueryResult } from '../api'
+import type { CellValue, CompileError, QueryResult } from '../api'
+import { failedToCompile } from '../script'
 import './ResultGrid.css'
+
+/** 문장 하나를 실행한 결과. sourceLine은 컴파일 오류 1번 줄이 입력창의 몇 번째 줄인지. */
+export type StepOutcome =
+  | { kind: 'done'; result: QueryResult; sourceLine?: number | null }
+  | { kind: 'error'; message: string; output?: string[] | null }
+  | { kind: 'note'; note: string }
+
+export type Step = { line: number; text: string; outcome: StepOutcome }
 
 export type ResultState =
   | { kind: 'idle' }
   | { kind: 'running' }
-  | { kind: 'error'; message: string }
-  | { kind: 'done'; result: QueryResult }
+  | { kind: 'error'; message: string; output?: string[] | null }
+  | { kind: 'done'; result: QueryResult; sourceLine?: number | null }
+  | { kind: 'note'; note: string }
+  /** 여러 문장을 차례로 실행한 기록. total은 실행하려던 문장 수. */
+  | { kind: 'script'; steps: Step[]; running: boolean; total: number }
+
+type Jump = (line: number, column: number) => void
 
 const nf = new Intl.NumberFormat('ko-KR')
 
@@ -20,34 +34,14 @@ function Cell({ value }: { value: CellValue }) {
   return <td className={typeof value === 'number' ? 'num' : undefined}>{String(value)}</td>
 }
 
-export default function ResultGrid({ state }: { state: ResultState }) {
-  if (state.kind === 'idle') {
-    return <p className="result-message">쿼리를 실행하면 결과가 여기에 표시됩니다</p>
-  }
-  if (state.kind === 'running') {
-    return <p className="result-message">실행 중…</p>
-  }
-  if (state.kind === 'error') {
-    return (
-      <p role="alert" className="result-error">
-        {state.message}
-      </p>
-    )
-  }
+function changed(result: QueryResult): string {
+  const count = result.updateCount ?? 0
+  return count > 0 ? `${nf.format(count)}행이 변경되었습니다` : '실행되었습니다'
+}
 
-  const { result } = state
-  if (result.columns.length === 0) {
-    const count = result.updateCount ?? 0
-    return (
-      <p className="result-message">
-        {count > 0 ? `${nf.format(count)}행이 변경되었습니다` : '실행되었습니다'}
-        <span className="result-time"> · {seconds(result.elapsedMs)}</span>
-      </p>
-    )
-  }
-
+function Grid({ result }: { result: QueryResult }) {
   return (
-    <div className="result">
+    <>
       <div className="result-summary">
         <span>
           {nf.format(result.rows.length)}행 · {seconds(result.elapsedMs)}
@@ -81,6 +75,152 @@ export default function ResultGrid({ state }: { state: ResultState }) {
         </table>
         {result.rows.length === 0 && <p className="result-message">결과가 없습니다</p>}
       </div>
+    </>
+  )
+}
+
+function Output({ lines }: { lines: string[] | null | undefined }) {
+  if (!lines || lines.length === 0) return null
+  return (
+    <section className="result-output" aria-label="DBMS_OUTPUT 출력">
+      <h3>출력</h3>
+      <pre>{lines.join('\n')}</pre>
+    </section>
+  )
+}
+
+function CompileErrors({ errors, sourceLine, onJump }: { errors: CompileError[]; sourceLine?: number | null; onJump?: Jump }) {
+  if (errors.length === 0) return <p className="result-message">컴파일되었습니다</p>
+  const failed = errors.filter((e) => e.attribute !== 'WARNING').length
+  const line = (e: CompileError) => (sourceLine ? sourceLine + e.line - 1 : e.line)
+  return (
+    <div className="compile-errors">
+      <p role="alert" className="result-error">
+        {failed > 0
+          ? `컴파일 오류 ${failed}개: 프로그램은 만들어졌지만 쓸 수 없는 상태입니다`
+          : `컴파일 경고 ${errors.length}개`}
+      </p>
+      <ul>
+        {errors.map((e, i) => (
+          <li key={i}>
+            <button type="button" className={e.attribute === 'WARNING' ? 'warning' : undefined} onClick={() => onJump?.(line(e), e.position)}>
+              <span className="where">
+                {line(e)}줄 {e.position}칸
+              </span>
+              {e.text}
+            </button>
+          </li>
+        ))}
+      </ul>
     </div>
   )
+}
+
+/** 문장 하나의 결과(그리드 또는 메시지)와 컴파일 오류 */
+function Single({ result, sourceLine, onJump }: { result: QueryResult; sourceLine?: number | null; onJump?: Jump }) {
+  return (
+    <div className="result">
+      {result.columns.length === 0 ? (
+        <p className="result-message">
+          {changed(result)}
+          <span className="result-time"> · {seconds(result.elapsedMs)}</span>
+        </p>
+      ) : (
+        <Grid result={result} />
+      )}
+      {result.compileErrors && <CompileErrors errors={result.compileErrors} sourceLine={sourceLine} onJump={onJump} />}
+      <Output lines={result.output} />
+    </div>
+  )
+}
+
+function firstLine(text: string) {
+  const line = text.split('\n')[0]
+  return line.length > 60 ? `${line.slice(0, 60)}…` : line
+}
+
+function StepItem({ step, onJump }: { step: Step; onJump?: Jump }) {
+  const o = step.outcome
+  const failed = o.kind === 'error' || (o.kind === 'done' && failedToCompile(o.result))
+  return (
+    <li className={failed ? 'step failed' : o.kind === 'note' ? 'step note' : 'step'}>
+      <span className="step-mark" aria-hidden="true">
+        {failed ? '✕' : o.kind === 'note' ? '·' : '✓'}
+      </span>
+      <span className="step-line">{step.line}줄</span>
+      <code title={step.text}>{firstLine(step.text)}</code>
+      <span className="step-outcome">
+        {o.kind === 'error'
+          ? o.message
+          : o.kind === 'note'
+            ? o.note
+            : o.result.columns.length > 0
+              ? `${nf.format(o.result.rows.length)}행`
+              : o.result.compileErrors
+                ? o.result.compileErrors.length === 0
+                  ? '컴파일되었습니다'
+                  : ''
+                : changed(o.result)}
+      </span>
+      {o.kind === 'done' && o.result.compileErrors && o.result.compileErrors.length > 0 && (
+        <CompileErrors errors={o.result.compileErrors} sourceLine={o.sourceLine} onJump={onJump} />
+      )}
+    </li>
+  )
+}
+
+function Script({ steps, running, total, onJump }: { steps: Step[]; running: boolean; total: number; onJump?: Jump }) {
+  const last = steps[steps.length - 1]
+  const stopped =
+    !!last && (last.outcome.kind === 'error' || (last.outcome.kind === 'done' && failedToCompile(last.outcome.result)))
+  const ran = steps.filter((s) => s.outcome.kind !== 'error').length
+  const summary = running
+    ? `${total}개 중 ${steps.length + 1}번째 실행 중…`
+    : stopped
+      ? `${total}개 중 ${ran}개 실행 후 오류로 멈췄습니다`
+      : `${total}개 문장을 모두 실행했습니다`
+  const output = steps.flatMap((s) =>
+    s.outcome.kind === 'done' ? (s.outcome.result.output ?? []) : s.outcome.kind === 'error' ? (s.outcome.output ?? []) : [],
+  )
+  const lastQuery = [...steps]
+    .reverse()
+    .find((s): s is Step & { outcome: { kind: 'done'; result: QueryResult } } => s.outcome.kind === 'done' && s.outcome.result.columns.length > 0)
+  return (
+    <div className="result">
+      <p className={stopped ? 'result-error' : 'result-message'}>{summary}</p>
+      <ol className="script-log" aria-label="스크립트 실행 기록">
+        {steps.map((s, i) => (
+          <StepItem key={i} step={s} onJump={onJump} />
+        ))}
+      </ol>
+      <Output lines={output} />
+      {lastQuery && <Grid result={lastQuery.outcome.result} />}
+    </div>
+  )
+}
+
+export default function ResultGrid({ state, onJump }: { state: ResultState; onJump?: Jump }) {
+  if (state.kind === 'idle') {
+    return <p className="result-message">쿼리를 실행하면 결과가 여기에 표시됩니다</p>
+  }
+  if (state.kind === 'running') {
+    return <p className="result-message">실행 중…</p>
+  }
+  if (state.kind === 'note') {
+    return <p className="result-message">{state.note}</p>
+  }
+  if (state.kind === 'error') {
+    return (
+      <div className="result">
+        <p role="alert" className="result-error">
+          {state.message}
+        </p>
+        <Output lines={state.output} />
+      </div>
+    )
+  }
+  if (state.kind === 'script') {
+    return <Script steps={state.steps} running={state.running} total={state.total} onJump={onJump} />
+  }
+  return <Single result={state.result} sourceLine={state.sourceLine} onJump={onJump} />
 }
