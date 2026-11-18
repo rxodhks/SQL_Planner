@@ -1,0 +1,191 @@
+package dev.sqlvisual.api;
+
+import com.jayway.jsonpath.JsonPath;
+import dev.sqlvisual.engine.EngineManager;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/** GROUP BY: 같은 값끼리 모인 그룹과, 그룹마다 대표 행과 DB가 전체 데이터로 계산한 집계 값. */
+@SpringBootTest
+@AutoConfigureMockMvc
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
+class GroupApiTest {
+
+    @TempDir
+    static Path dataDir;
+
+    @DynamicPropertySource
+    static void props(DynamicPropertyRegistry r) {
+        r.add("sqlplanner.data-dir", () -> dataDir.toString());
+    }
+
+    @Autowired
+    MockMvc mvc;
+
+    @Autowired
+    EngineManager manager;
+
+    private void sql(String s) {
+        manager.current().execute(s, 10);
+    }
+
+    @BeforeEach
+    void setUp() {
+        sql("DROP TABLE IF EXISTS S_ORDERS");
+        sql("DROP TABLE IF EXISTS S_CUSTOMERS");
+        sql("CREATE TABLE S_CUSTOMERS(CUSTOMER_ID VARCHAR2(5), NAME VARCHAR2(10))");
+        sql("INSERT INTO S_CUSTOMERS VALUES ('C1','a'),('C2','b'),('C3','c'),('C4','d')");
+        sql("CREATE TABLE S_ORDERS(ORDER_NO NUMBER, CUSTOMER_ID VARCHAR2(5))");
+        sql("INSERT INTO S_ORDERS VALUES (1,'C1'),(2,'C2'),(3,'C3'),(4,'C1'),(5,'C9'),(6,NULL),(7,'C1')");
+        manager.current().commit();
+    }
+
+    private ResultActions call(String json) throws Exception {
+        return mvc.perform(post("/api/sample/group").contentType(MediaType.APPLICATION_JSON).content(json));
+    }
+
+    private String body(String json) throws Exception {
+        var response = call(json).andReturn().getResponse();
+        String text = response.getContentAsString(StandardCharsets.UTF_8);
+        assertThat(response.getStatus()).as(text).isEqualTo(200);
+        return text;
+    }
+
+    private static final String ORDERS = "\"left\":\"S_ORDERS\",\"leftAlias\":\"o\"";
+
+    private static List<Map<String, Object>> groups(String b) {
+        return JsonPath.read(b, "$.groups");
+    }
+
+    private static int num(Object v) {
+        return ((Number) v).intValue();
+    }
+
+    @Test
+    void biggestGroupsComeFirstWithTheirRowsAndWholeTableTotals() throws Exception {
+        String b = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\",\"SUM(o.ORDER_NO)\"]}");
+        assertThat(JsonPath.<Integer>read(b, "$.totalGroups")).as(b).isEqualTo(5);
+        assertThat(JsonPath.<List<String>>read(b, "$.keys")).containsExactly("o.CUSTOMER_ID");
+        assertThat(JsonPath.<List<String>>read(b, "$.aggregates")).containsExactly("COUNT(*)", "SUM(o.ORDER_NO)");
+        assertThat(JsonPath.<List<String>>read(b, "$.left.columns")).containsExactly("ORDER_NO", "CUSTOMER_ID");
+        assertThat(JsonPath.<Object>read(b, "$.right")).isNull();
+        List<Map<String, Object>> g = groups(b);
+        assertThat(g).as(b).hasSize(4);
+        Map<String, Object> c1 = g.get(0);
+        assertThat((List<Object>) c1.get("keys")).containsExactly("C1");
+        assertThat(num(c1.get("size"))).isEqualTo(3);
+        assertThat(((List<Object>) c1.get("values")).stream().map(GroupApiTest::num).toList()).containsExactly(3, 12);
+        @SuppressWarnings("unchecked")
+        List<List<Object>> members = (List<List<Object>>) c1.get("members");
+        assertThat(members).hasSize(GroupService.MEMBERS);
+        assertThat(members).allSatisfy(row -> assertThat(row.get(1)).isEqualTo("C1"));
+        assertThat(c1.get("keep")).isNull();
+    }
+
+    @Test
+    void nullKeysFormTheirOwnGroup() throws Exception {
+        String b = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],"
+                + "\"orderBy\":[{\"expr\":\"o.CUSTOMER_ID\",\"nulls\":\"FIRST\"}]}");
+        Map<String, Object> first = groups(b).get(0);
+        assertThat((List<Object>) first.get("keys")).as(b).containsExactly((Object) null);
+        @SuppressWarnings("unchecked")
+        List<List<Object>> members = (List<List<Object>>) first.get("members");
+        assertThat(members).hasSize(1);
+        assertThat(num(members.get(0).get(0))).isEqualTo(6);
+    }
+
+    @Test
+    void orderByDecidesWhichGroupsComeFirst() throws Exception {
+        String b = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],"
+                + "\"orderBy\":[{\"expr\":\"o.CUSTOMER_ID\",\"dir\":\"DESC\",\"nulls\":\"LAST\"}]}");
+        assertThat(groups(b).stream().map(g -> ((List<?>) g.get("keys")).get(0)).toList()).as(b)
+                .containsExactly("C9", "C3", "C2", "C1");
+        String b2 = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],"
+                + "\"orderBy\":[{\"expr\":\"COUNT(*)\",\"dir\":\"DESC\"},{\"expr\":\"o.CUSTOMER_ID\"}]}");
+        assertThat(((List<?>) groups(b2).get(0).get("keys")).get(0)).as(b2).isEqualTo("C1");
+    }
+
+    @Test
+    void whereRunsBeforeGrouping() throws Exception {
+        String b = body("{" + ORDERS + ",\"where\":\"o.ORDER_NO > 1\",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"]}");
+        Map<String, Object> c1 = groups(b).get(0);
+        assertThat((List<Object>) c1.get("keys")).as(b).containsExactly("C1");
+        assertThat(num(c1.get("size"))).isEqualTo(2);
+    }
+
+    @Test
+    void havingMarksWhichGroupsStay() throws Exception {
+        String b = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],\"having\":\"COUNT(*) > 1\"}");
+        List<Map<String, Object>> g = groups(b);
+        assertThat(g.get(0).get("keep")).as(b).isEqualTo(true);
+        assertThat(g.subList(1, g.size())).allSatisfy(x -> assertThat(x.get("keep")).isEqualTo(false));
+    }
+
+    @Test
+    void aggregatesWithoutGroupByMakeOneGroupOfEverything() throws Exception {
+        String b = body("{" + ORDERS + ",\"groupBy\":[],\"aggregates\":[\"COUNT(*)\",\"MAX(o.ORDER_NO)\"]}");
+        assertThat(JsonPath.<Integer>read(b, "$.totalGroups")).as(b).isEqualTo(1);
+        Map<String, Object> all = groups(b).get(0);
+        assertThat((List<Object>) all.get("keys")).isEmpty();
+        assertThat(((List<Object>) all.get("values")).stream().map(GroupApiTest::num).toList()).containsExactly(7, 7);
+        assertThat(num(all.get("size"))).isEqualTo(7);
+        assertThat((List<?>) all.get("members")).hasSize(GroupService.MEMBERS);
+    }
+
+    @Test
+    void groupsOverAJoinUseTheJoinKind() throws Exception {
+        String join = "\"left\":\"S_ORDERS\",\"right\":\"S_CUSTOMERS\",\"leftColumn\":\"CUSTOMER_ID\",\"rightColumn\":\"CUSTOMER_ID\","
+                + "\"leftAlias\":\"o\",\"rightAlias\":\"c\",\"groupBy\":[\"c.NAME\"],\"aggregates\":[\"COUNT(*)\"]";
+        String inner = body("{" + join + ",\"joinKind\":\"INNER\"}");
+        assertThat(JsonPath.<Integer>read(inner, "$.totalGroups")).as(inner).isEqualTo(3);
+        assertThat(JsonPath.<List<String>>read(inner, "$.right.columns")).containsExactly("CUSTOMER_ID", "NAME");
+        Map<String, Object> a = groups(inner).get(0);
+        assertThat((List<Object>) a.get("keys")).containsExactly("a");
+        @SuppressWarnings("unchecked")
+        List<List<Object>> members = (List<List<Object>>) a.get("members");
+        assertThat(members).allSatisfy(row -> {
+            assertThat(row).hasSize(4);
+            assertThat(row.get(3)).isEqualTo("a");
+        });
+        String left = body("{" + join + ",\"joinKind\":\"LEFT\"}");
+        assertThat(JsonPath.<Integer>read(left, "$.totalGroups")).as(left).isEqualTo(4);
+        assertThat(groups(left).stream().anyMatch(g -> ((List<?>) g.get("keys")).get(0) == null && num(g.get("size")) == 2)).as(left).isTrue();
+    }
+
+    @Test
+    void everyPieceIsCheckedAndDatabaseErrorsAreShown() throws Exception {
+        call("{" + ORDERS + ",\"groupBy\":[\"1); DELETE FROM S_ORDERS --\"],\"aggregates\":[]}").andExpect(status().isBadRequest());
+        call("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],\"having\":\"s.NEXTVAL > 0\"}")
+                .andExpect(status().isBadRequest());
+        call("{\"left\":\"S_ORDERS\",\"right\":\"S_CUSTOMERS\",\"leftColumn\":\"CUSTOMER_ID\",\"rightColumn\":\"CUSTOMER_ID\","
+                + "\"joinKind\":\"CROSS\",\"groupBy\":[\"1\"],\"aggregates\":[]}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("조인 종류는 INNER, LEFT, RIGHT, FULL 중 하나여야 합니다"));
+        call("{" + ORDERS + ",\"groupBy\":[],\"aggregates\":[]}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("GROUP BY 기준이나 집계 함수가 필요합니다"));
+        // 그룹 기준이 아닌 컬럼을 집계 없이 쓰면 DB가 알려 주는 오류 그대로
+        call("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"o.ORDER_NO\"]}").andExpect(status().isBadRequest());
+        assertThat(manager.current().execute("SELECT COUNT(*) FROM S_ORDERS", 1).rows().get(0).get(0).toString()).isEqualTo("7");
+    }
+}

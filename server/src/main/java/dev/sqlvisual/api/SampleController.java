@@ -20,9 +20,17 @@ public class SampleController {
     }
 
     private final SampleService service;
+    private final GroupService groups;
 
-    public SampleController(SampleService service) {
+    public SampleController(SampleService service, GroupService groups) {
         this.service = service;
+        this.groups = groups;
+    }
+
+    /** GROUP BY: 그룹 결과(전체 데이터로 계산)와 그룹마다 대표 행. */
+    @PostMapping("/api/sample/group")
+    public GroupService.GroupSample group(@RequestBody GroupService.GroupRequest request) {
+        return groups.group(request);
     }
 
     @PostMapping("/api/sample/table")
