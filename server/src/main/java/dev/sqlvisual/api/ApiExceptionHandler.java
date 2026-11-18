@@ -19,8 +19,12 @@ public class ApiExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
+    /** 오류 전까지 DBMS_OUTPUT으로 출력한 줄이 있으면 output에 함께 담는다. */
     @ExceptionHandler(SqlEngineException.class)
-    public ResponseEntity<Map<String, String>> engineError(SqlEngineException e) {
+    public ResponseEntity<Map<String, Object>> engineError(SqlEngineException e) {
+        if (e.output() != null && !e.output().isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage(), "output", e.output()));
+        }
         return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
     }
 
