@@ -1,4 +1,5 @@
 import { PLSQL, sql } from '@codemirror/lang-sql'
+import { pieceAt } from '../script'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { Prec } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
@@ -7,23 +8,36 @@ import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror'
 import { type Ref, useImperativeHandle, useMemo, useRef } from 'react'
 
 /** 선택한 글자가 있으면 그 부분만, 없으면 전체를 실행한다. */
-export function sqlToRun(doc: string, from: number, to: number): string {
+/** 실행할 글과 그 글이 입력창에서 시작하는 위치 */
+export type RunTarget = { text: string; offset: number }
+
+/**
+ * 실행할 부분. 선택했으면 선택한 글, 아니면 커서가 있는 문장, script면 전체.
+ * 선택한 글이나 전체에 문장이 여러 개면 실행하는 쪽에서 차례로 나눠 실행한다.
+ */
+export function runTarget(doc: string, from: number, to: number, script = false): RunTarget | null {
+  if (doc.trim() === '') return null
+  if (script) return { text: doc, offset: 0 }
   const start = Math.min(from, to)
   const end = Math.max(from, to)
-  return start === end ? doc : doc.slice(start, end)
+  if (start !== end) return { text: doc.slice(start, end), offset: start }
+  const piece = pieceAt(doc, start)
+  return piece ? { text: piece.text, offset: piece.from } : null
 }
 
 /** 입력창 내용을 밖에서 바꿀 때 쓴다. value를 바꾸면 라이브러리가 입력 직후 약 1초간 반영을 미루기 때문. */
 export type SqlEditorHandle = {
   /** 내용을 한 번의 편집으로 바꾼다. onChange가 바로 불리고 Ctrl+Z로 되돌릴 수 있다. */
   replaceAll: (text: string) => void
+  /** line줄 column칸으로 커서를 옮긴다(둘 다 1부터). */
+  goTo: (line: number, column: number) => void
 }
 
 type Props = {
   ref?: Ref<SqlEditorHandle>
   value: string
   onChange: (value: string) => void
-  onRun: (sql: string) => void
+  onRun: (target: RunTarget) => void
   onSelectionChange?: (from: number, to: number) => void
 }
 
@@ -71,6 +85,14 @@ export default function SqlEditor({ ref, value, onChange, onRun, onSelectionChan
         })
         view.focus()
       },
+      goTo(line, column) {
+        const view = cmRef.current?.view
+        if (!view) return
+        const l = view.state.doc.line(Math.min(Math.max(line, 1), view.state.doc.lines))
+        const pos = Math.min(l.from + Math.max(column, 1) - 1, l.to)
+        view.dispatch({ selection: { anchor: pos }, scrollIntoView: true })
+        view.focus()
+      },
     }),
     [onChange],
   )
@@ -91,7 +113,18 @@ export default function SqlEditor({ ref, value, onChange, onRun, onSelectionChan
             key: 'Mod-Enter',
             run: (view) => {
               const { from, to } = view.state.selection.main
-              onRunRef.current(sqlToRun(view.state.doc.toString(), from, to))
+              const target = runTarget(view.state.doc.toString(), from, to)
+              if (target) onRunRef.current(target)
+              return true
+            },
+          },
+          {
+            // SQL Developer처럼 F5는 스크립트 전체 실행(브라우저 새로고침을 막는다).
+            key: 'F5',
+            preventDefault: true,
+            run: (view) => {
+              const target = runTarget(view.state.doc.toString(), 0, 0, true)
+              if (target) onRunRef.current(target)
               return true
             },
           },

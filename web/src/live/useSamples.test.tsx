@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import type { TableInfo } from '../api'
-import type { QueryShape } from './queryShape'
+import type { OrderShape, QueryShape } from './queryShape'
 import { useSamples, SAMPLE_DELAY_MS } from './useSamples'
 
 vi.mock('../api')
@@ -16,6 +16,8 @@ const only = (table: TableInfo): QueryShape => ({
   base: { kind: 'table', table, alias: null },
   join: null,
   where: null,
+  order: null,
+  picked: null,
   note: null,
 })
 const joined: QueryShape = {
@@ -23,6 +25,8 @@ const joined: QueryShape = {
   base: { kind: 'table', table: ORDERS, alias: 'o' },
   join: { kind: 'LEFT', table: { kind: 'table', table: CUSTOMERS, alias: 'c' }, on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null },
   where: null,
+  order: null,
+  picked: null,
   note: null,
 }
 const sample = (table: string) => ({ table, columns: ['A'], rows: [[1]] })
@@ -175,5 +179,84 @@ describe('useSamples', () => {
     expect(api.sampleTable).toHaveBeenCalledTimes(1)
     expect(api.sampleTable).toHaveBeenCalledWith('ORDERS')
     expect(result.current.filtered.status).toBe('idle')
+  })
+
+  const orderShape = (items: OrderShape['items'], complete = true, extra: Partial<OrderShape> = {}): OrderShape => ({
+    text: items.map((x) => x.expr).join(', '),
+    items,
+    complete,
+    blocked: null,
+    issue: null,
+    call: 'o',
+    joinCall: null,
+    ...extra,
+  })
+
+  it('asks the database to rank the rows once ORDER BY looks finished', async () => {
+    const ordered = (o: OrderShape): QueryShape => ({ ...only(ORDERS), order: o }) as QueryShape
+    const { result, rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), {
+      initialProps: { shape: ordered(orderShape([], false)) },
+    })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(result.current.filtered.status).toBe('idle')
+    rerender({ shape: ordered(orderShape([{ expr: 'o.ORDER_ID', dir: 'DESC', nulls: null }])) })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS', { alias: 'o', orderBy: [{ expr: 'o.ORDER_ID', dir: 'DESC', nulls: null }] })
+    expect(result.current.filtered.status).toBe('ready')
+  })
+
+  it('sends WHERE and ORDER BY together, and only the finished one when the other is still being typed', async () => {
+    const both = (whereDone: boolean): QueryShape =>
+      ({
+        ...only(ORDERS),
+        where: { text: whereDone ? 'o.ORDER_ID > 1' : 'o.ORDER_ID >', complete: whereDone, blocked: null, baseCall: 'o', joinCall: null },
+        order: orderShape([{ expr: 'o.ORDER_ID', dir: null, nulls: null }]),
+      }) as QueryShape
+    const { rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), { initialProps: { shape: both(false) } })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS', { alias: 'o', orderBy: [{ expr: 'o.ORDER_ID', dir: null, nulls: null }] })
+    rerender({ shape: both(true) })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS', {
+      where: 'o.ORDER_ID > 1',
+      alias: 'o',
+      orderBy: [{ expr: 'o.ORDER_ID', dir: null, nulls: null }],
+    })
+  })
+
+  it('ranks joined rows with the ORDER BY and the aliases', async () => {
+    vi.mocked(api.sampleJoin).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: { table: 'CUSTOMERS', columns: [] }, matched: [], leftOnly: [], rightOnly: [] })
+    const shape = { ...joined, order: orderShape([{ expr: 'c.NAME', dir: null, nulls: 'FIRST' }], true, { joinCall: 'c' }) } as QueryShape
+    renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleJoin).toHaveBeenCalledWith({
+      left: 'ORDERS',
+      right: 'CUSTOMERS',
+      leftColumn: 'CUSTOMER_ID',
+      rightColumn: 'CUSTOMER_ID',
+      leftAlias: 'o',
+      rightAlias: 'c',
+      orderBy: [{ expr: 'c.NAME', dir: null, nulls: 'FIRST' }],
+    })
+  })
+
+  it('never sends an ORDER BY that could change data or that has a problem', async () => {
+    for (const o of [
+      orderShape([{ expr: 'seq.NEXTVAL', dir: null, nulls: null }], true, { blocked: 'NEXTVAL' }),
+      orderShape([], false, { issue: 'ORDER BY 3: SELECT에 3번째 항목이 없습니다' }),
+    ]) {
+      vi.mocked(api.sampleTable).mockClear()
+      const { result, unmount } = renderHook(() => useSamples({ ...only(ORDERS), order: o } as QueryShape, true, 0))
+      act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+      await flush()
+      expect(api.sampleTable).toHaveBeenCalledTimes(1)
+      expect(result.current.filtered.status).toBe('idle')
+      unmount()
+    }
   })
 })

@@ -94,3 +94,138 @@
   line-height: 1.6;
   white-space: pre-wrap;
 }
+
+/* DBMS_OUTPUT 출력: 터미널처럼 고정폭, 줄바꿈 그대로 */
+.result-output {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-editor, #16171b);
+  flex-shrink: 0;
+}
+
+.result-output h3 {
+  margin: 0;
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.result-output pre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 160px;
+  overflow: auto;
+  font: 12px/1.6 var(--font-mono);
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
+/* 컴파일 오류: 누르면 입력창의 그 줄로 */
+.compile-errors ul {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.compile-errors button {
+  display: flex;
+  gap: 10px;
+  width: 100%;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  font: 12px/1.5 var(--font-mono);
+  text-align: left;
+  cursor: pointer;
+}
+
+.compile-errors button:hover,
+.compile-errors button:focus-visible {
+  background: var(--surface-raised);
+}
+
+.compile-errors .where {
+  flex: 0 0 auto;
+  color: var(--null);
+}
+
+.compile-errors button.warning .where {
+  color: var(--text-muted);
+}
+
+/* 스크립트 실행 기록 */
+.script-log {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  flex-shrink: 0;
+  max-height: 45%;
+  overflow: auto;
+}
+
+.script-log .step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.script-log .step-mark {
+  width: 12px;
+  color: var(--accent-soft);
+}
+
+.script-log .step.failed .step-mark,
+.script-log .step.failed .step-outcome {
+  color: var(--null);
+}
+
+.script-log .step.note .step-mark {
+  color: var(--text-muted);
+}
+
+.script-log .step-line {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  min-width: 36px;
+}
+
+.script-log code {
+  font-family: var(--font-mono);
+  color: var(--text-soft);
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.script-log .step-outcome {
+  color: var(--text-muted);
+}
+
+.script-log .compile-errors {
+  flex-basis: 100%;
+  padding-left: 20px;
+}
+
+/* 스크립트 결과는 기록·출력·표를 이어서 보여 주고 영역 전체가 스크롤된다. */
+.result.script {
+  overflow: auto;
+}
+
+.result.script .script-log {
+  max-height: none;
+  overflow: visible;
+}
+
+.result.script .result-scroll {
+  flex: none;
+  overflow: visible;
+}

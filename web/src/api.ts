@@ -8,12 +8,28 @@ export type SessionState = { connected: boolean; engine?: string; engineLabel?: 
 
 export type CellValue = string | number | boolean | null
 
+/** 오라클 컴파일 오류 한 줄. line·position은 프로그램 소스 기준(1번 줄 = PROCEDURE 등을 쓴 줄). */
+export type CompileError = { line: number; position: number; text: string; attribute: string }
+
 export type QueryResult = {
   columns: string[]
   rows: CellValue[][]
   truncated: boolean
   updateCount: number | null
   elapsedMs: number
+  /** DBMS_OUTPUT으로 출력한 줄(지원하지 않는 엔진은 null) */
+  output?: string[] | null
+  /** 프로그램을 만든 문장이면 컴파일 오류(없으면 빈 목록), 아니면 null */
+  compileErrors?: CompileError[] | null
+}
+
+/** 서버가 알려 준 오류. output은 오류 전까지 DBMS_OUTPUT으로 출력한 줄. */
+export class ApiError extends Error {
+  output: string[] | null
+  constructor(message: string, output: string[] | null = null) {
+    super(message)
+    this.output = output
+  }
 }
 
 const SERVER_UNREACHABLE = '서버에 연결할 수 없습니다. 서버가 실행 중인지 확인하세요'
@@ -44,7 +60,9 @@ async function call<T>(path: string, method: 'GET' | 'POST' | 'DELETE', body?: u
         : response.status >= 500 && data === undefined
           ? SERVER_UNREACHABLE
           : `요청이 실패했습니다 (${response.status})`
-    throw new Error(message)
+    const output =
+      data && typeof data === 'object' && 'output' in data && Array.isArray(data.output) ? (data.output as string[]) : null
+    throw new ApiError(message, output)
   }
   return data as T
 }
@@ -101,10 +119,20 @@ export const removeRelation = async (id: string): Promise<void> => {
 }
 
 /** 캔버스용 대표 행(최대 5행). keep: WHERE를 함께 보냈을 때 행마다 DB가 판정한 통과 여부. */
-export type TableSample = { table: string; columns: string[]; rows: CellValue[][]; keep?: boolean[] | null }
+/** keep: WHERE 판정(있을 때), rank: ORDER BY 순위(0부터, 같은 값은 같은 순위, 모르면 null) */
+export type TableSample = {
+  table: string
+  columns: string[]
+  rows: CellValue[][]
+  keep?: boolean[] | null
+  rank?: (number | null)[] | null
+}
 
-/** WHERE 판정을 함께 물을 때. alias는 조건에서 테이블을 부르는 이름(쓴 그대로). */
-export type SampleFilter = { where: string; alias: string | null }
+/** ORDER BY 항목 하나. dir·nulls를 비우면 DB 기본값 */
+export type OrderItem = { expr: string; dir: 'ASC' | 'DESC' | null; nulls: 'FIRST' | 'LAST' | null }
+
+/** WHERE 판정이나 ORDER BY 순위를 함께 물을 때. alias는 조건에서 테이블을 부르는 이름(쓴 그대로). */
+export type SampleFilter = { where?: string; alias: string | null; orderBy?: OrderItem[] }
 
 export type JoinSampleRequest = {
   left: string
@@ -114,19 +142,22 @@ export type JoinSampleRequest = {
   where?: string
   leftAlias?: string | null
   rightAlias?: string | null
+  orderBy?: OrderItem[]
 }
 
 /** 짝 있는 행(실제 INNER JOIN 결과)과 양쪽의 짝 없는 행. keep 값은 WHERE를 보냈을 때만 있다. */
 export type JoinSample = {
   left: { table: string; columns: string[] }
   right: { table: string; columns: string[] }
-  matched: { left: CellValue[]; right: CellValue[]; keep?: boolean | null }[]
+  matched: { left: CellValue[]; right: CellValue[]; keep?: boolean | null; rank?: number | null }[]
   leftOnly: CellValue[][]
   rightOnly: CellValue[][]
   leftOnlyKeep?: boolean[] | null
   rightOnlyKeep?: boolean[] | null
+  leftOnlyRank?: (number | null)[] | null
+  rightOnlyRank?: (number | null)[] | null
 }
 
 export const sampleTable = (table: string, filter?: SampleFilter) =>
-  call<TableSample>('/api/sample/table', 'POST', filter ? { table, where: filter.where, alias: filter.alias } : { table })
+  call<TableSample>('/api/sample/table', 'POST', filter ? { table, ...filter } : { table })
 export const sampleJoin = (request: JoinSampleRequest) => call<JoinSample>('/api/sample/join', 'POST', request)

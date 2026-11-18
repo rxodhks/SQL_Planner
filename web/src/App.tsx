@@ -11,6 +11,7 @@ import {
   type Relation,
   type SessionState,
   type TableInfo,
+  ApiError,
 } from './api'
 import { connectedGroups } from './graph'
 import RelationPanel from './components/RelationPanel'
@@ -18,8 +19,9 @@ import { isCsvFile } from './columnTypes'
 import ImportDialog, { type ImportState } from './components/ImportDialog'
 import TableList from './components/TableList'
 import ConnectionDialog from './components/ConnectionDialog'
-import ResultGrid, { type ResultState } from './components/ResultGrid'
-import SqlEditor, { type SqlEditorHandle, sqlToRun } from './components/SqlEditor'
+import ResultGrid, { type ResultState, type Step, type StepOutcome } from './components/ResultGrid'
+import SqlEditor, { runTarget, type RunTarget, type SqlEditorHandle } from './components/SqlEditor'
+import { failedToCompile, sourceLine, splitScript, toRunnable } from './script'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import { useSavedLayout } from './layoutStorage'
 import ChangeCanvas from './live/ChangeCanvas'
@@ -38,7 +40,7 @@ export default function App() {
   const centerLayout = useSavedLayout('sqlp-center')
   const [selection, setSelection] = useState({ from: 0, to: 0 })
   const [result, setResult] = useState<ResultState>({ kind: 'idle' })
-  const running = result.kind === 'running'
+  const running = result.kind === 'running' || (result.kind === 'script' && result.running)
   const [tables, setTables] = useState<TableInfo[] | null>(null)
   const [tablesError, setTablesError] = useState<string | null>(null)
   const [importState, setImportState] = useState<ImportState | null>(null)
@@ -124,20 +126,48 @@ export default function App() {
     void startImport(file)
   }
 
-  async function run(sql: string) {
-    if (running || sql.trim() === '') return
+  /**
+   * 실행. 문장이 하나면 그 결과를, 여러 개면(선택한 글이나 스크립트 실행) 차례로 실행하며 기록을 보여 준다.
+   * 오류나 컴파일 오류가 나면 거기서 멈춘다. SQL*Plus 명령은 바꾸거나(EXEC) 안내만 한다.
+   */
+  async function run(target: RunTarget | null) {
+    if (running || !target) return
     if (!session.connected) {
       setResult({ kind: 'error', message: '먼저 데이터베이스에 연결하세요' })
       return
     }
-    setResult({ kind: 'running' })
-    try {
-      const done = await runQuery(sql)
-      setResult({ kind: 'done', result: done })
-      if (done.columns.length === 0) void refreshTables()
-    } catch (e) {
-      setResult({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    const firstLine = sqlText.slice(0, target.offset).split('\n').length
+    const pieces = splitScript(target.text).map((p) => ({ ...p, line: firstLine + p.line - 1 }))
+    if (pieces.length === 0) return
+    const once = async (p: (typeof pieces)[number]): Promise<StepOutcome> => {
+      const job = toRunnable(p)
+      if ('note' in job) return { kind: 'note', note: job.note }
+      try {
+        return { kind: 'done', result: await runQuery(job.sql), sourceLine: sourceLine(p) }
+      } catch (e) {
+        return { kind: 'error', message: e instanceof Error ? e.message : String(e), output: e instanceof ApiError ? e.output : null }
+      }
     }
+    if (pieces.length === 1) {
+      setResult({ kind: 'running' })
+      const o = await once(pieces[0])
+      setResult(o.kind === 'done' ? { kind: 'done', result: o.result, sourceLine: o.sourceLine } : o)
+      if (o.kind === 'done' && o.result.columns.length === 0) void refreshTables()
+      return
+    }
+    const steps: Step[] = []
+    let changedSomething = false
+    setResult({ kind: 'script', steps: [], running: true, total: pieces.length })
+    for (const p of pieces) {
+      const o = await once(p)
+      steps.push({ line: p.line, text: p.text, outcome: o })
+      if (o.kind === 'done' && o.result.columns.length === 0) changedSomething = true
+      const stop = o.kind === 'error' || (o.kind === 'done' && failedToCompile(o.result))
+      const last = stop || steps.length === pieces.length
+      setResult({ kind: 'script', steps: [...steps], running: !last, total: pieces.length })
+      if (stop) break
+    }
+    if (changedSomething) void refreshTables()
   }
 
   useEffect(() => {
@@ -232,12 +262,26 @@ export default function App() {
                         title="실행 (Ctrl+Enter)"
                         aria-keyshortcuts="Control+Enter"
                         disabled={!session.connected || running}
-                        onClick={() => run(sqlToRun(sqlText, selection.from, selection.to))}
+                        onClick={() => run(runTarget(sqlText, selection.from, selection.to))}
                       >
                         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
                           <path d="M2 1.2l7 3.8-7 3.8z" fill="currentColor" />
                         </svg>
                         실행
+                      </button>
+                      <button
+                        className="tool"
+                        title="스크립트 실행 (F5): 모든 문장을 차례로"
+                        aria-label="스크립트 실행"
+                        aria-keyshortcuts="F5"
+                        disabled={!session.connected || running}
+                        onClick={() => run(runTarget(sqlText, 0, 0, true))}
+                      >
+                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                          <path d="M1.5 2.5h5M1.5 6h5M1.5 9.5h5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                          <path d="M8 3.2l3 2.8-3 2.8z" fill="currentColor" />
+                        </svg>
+                        스크립트
                       </button>
                       <span className="tool-sep" aria-hidden="true" />
                       <button className="tool" title="커밋" disabled={!session.connected} onClick={() => act(commit, '커밋했습니다')}>
@@ -265,7 +309,7 @@ export default function App() {
                       </button>
                     </div>
                     <span className="editor-hint">
-                      <kbd>Ctrl+Enter</kbd> 실행
+                      <kbd>Ctrl+Enter</kbd> 커서 문장 · <kbd>F5</kbd> 스크립트
                     </span>
                   </div>
                   <SqlEditor
@@ -301,7 +345,7 @@ export default function App() {
                   <div className="panel-tabs win-head">
                     <span className="tab active">결과</span>
                   </div>
-                  <ResultGrid state={result} />
+                  <ResultGrid state={result} onJump={(line, col) => editorRef.current?.goTo(line, col)} />
                 </section>
                 </Panel>
               </Group>

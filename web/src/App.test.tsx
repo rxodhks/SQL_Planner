@@ -104,7 +104,7 @@ describe('App query run', () => {
       elapsedMs: 5,
     })
     await connected()
-    await userEvent.click(screen.getByRole('button', { name: /실행/ }))
+    await userEvent.click(screen.getByRole('button', { name: '실행' }))
     expect(api.runQuery).toHaveBeenCalledWith('SELECT * FROM dual')
     const results = screen.getByRole('region', { name: '결과' })
     expect(await within(results).findByRole('cell', { name: 'X' })).toBeInTheDocument()
@@ -113,17 +113,87 @@ describe('App query run', () => {
   it('disables run while a query is running', async () => {
     vi.mocked(api.runQuery).mockReturnValue(new Promise(() => {}))
     await connected()
-    await userEvent.click(screen.getByRole('button', { name: /실행/ }))
-    expect(screen.getByRole('button', { name: /실행/ })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: '실행' }))
+    expect(screen.getByRole('button', { name: '실행' })).toBeDisabled()
     expect(screen.getByText('실행 중…')).toBeInTheDocument()
   })
 
   it('shows the error and allows running again', async () => {
     vi.mocked(api.runQuery).mockRejectedValueOnce(new Error('ORA-00942: table or view does not exist'))
     await connected()
-    await userEvent.click(screen.getByRole('button', { name: /실행/ }))
+    await userEvent.click(screen.getByRole('button', { name: '실행' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('ORA-00942')
-    expect(screen.getByRole('button', { name: /실행/ })).toBeEnabled()
+    expect(screen.getByRole('button', { name: '실행' })).toBeEnabled()
+  })
+})
+
+describe('App statements and scripts', () => {
+  async function connectedWith(doc: string, cursor = doc.length) {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    render(<App />)
+    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc }, selection: { anchor: cursor }, userEvent: 'input.type' })
+    })
+  }
+  const tools = () => within(screen.getByRole('toolbar', { name: '쿼리 실행' }))
+  const ok = { columns: [], rows: [], truncated: false, updateCount: 0, elapsedMs: 1 }
+
+  it('runs only the statement at the cursor', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue(ok)
+    await connectedWith('SELECT 1 FROM dual;\nSELECT 2 FROM dual;')
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    expect(api.runQuery).toHaveBeenCalledTimes(1)
+    expect(api.runQuery).toHaveBeenCalledWith('SELECT 2 FROM dual')
+  })
+
+  it('runs a PL/SQL block as one statement and keeps END;', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue({ ...ok, output: ['hi'] })
+    await connectedWith("BEGIN\n  DBMS_OUTPUT.PUT_LINE('hi');\nEND;\n/", 5)
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    expect(api.runQuery).toHaveBeenCalledWith("BEGIN\n  DBMS_OUTPUT.PUT_LINE('hi');\nEND;")
+    expect(await screen.findByRole('region', { name: 'DBMS_OUTPUT 출력' })).toHaveTextContent('hi')
+  })
+
+  it('turns EXEC into a block and only explains SET SERVEROUTPUT', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue(ok)
+    await connectedWith('EXEC add_one(1)')
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    expect(api.runQuery).toHaveBeenCalledWith('BEGIN add_one(1); END;')
+    vi.mocked(api.runQuery).mockClear()
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'SET SERVEROUTPUT ON' }, selection: { anchor: 3 }, userEvent: 'input.type' })
+    })
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    expect(api.runQuery).not.toHaveBeenCalled()
+    expect(await screen.findByText('DBMS_OUTPUT 출력은 항상 보여 주므로 따로 켤 필요가 없습니다')).toBeInTheDocument()
+  })
+
+  it('runs the whole script in order and stops at the first error', async () => {
+    vi.mocked(api.runQuery)
+      .mockResolvedValueOnce(ok)
+      .mockRejectedValueOnce(new Error('ORA-00942: table or view does not exist'))
+      .mockResolvedValue(ok)
+    await connectedWith('CREATE TABLE a (x NUMBER);\nINSERT INTO nope VALUES (1);\nSELECT * FROM a;', 0)
+    await userEvent.click(tools().getByRole('button', { name: '스크립트 실행' }))
+    const log = await screen.findByRole('list', { name: '스크립트 실행 기록' })
+    expect(api.runQuery).toHaveBeenNthCalledWith(1, 'CREATE TABLE a (x NUMBER)')
+    expect(api.runQuery).toHaveBeenNthCalledWith(2, 'INSERT INTO nope VALUES (1)')
+    expect(api.runQuery).toHaveBeenCalledTimes(2)
+    expect(within(log).getAllByRole('listitem')).toHaveLength(2)
+    expect(await screen.findByText('3개 중 2번째 문장에서 오류로 멈췄습니다')).toBeInTheDocument()
+  })
+
+  it('stops a script when a program does not compile', async () => {
+    vi.mocked(api.runQuery)
+      .mockResolvedValueOnce({ ...ok, compileErrors: [{ line: 2, position: 3, text: 'PLS-00201', attribute: 'ERROR' }] })
+      .mockResolvedValue(ok)
+    await connectedWith('CREATE OR REPLACE PROCEDURE p IS\nBEGIN\n  x;\nEND;\n/\nEXEC p', 0)
+    await userEvent.click(tools().getByRole('button', { name: '스크립트 실행' }))
+    expect(await screen.findByText('2개 중 1번째 문장에서 오류로 멈췄습니다')).toBeInTheDocument()
+    expect(api.runQuery).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -148,7 +218,7 @@ describe('App tables and import', () => {
     const list = screen.getByRole('region', { name: '테이블' })
     expect(await within(list).findByRole('button', { name: /ORDERS/ })).toBeInTheDocument()
     expect(api.listTables).toHaveBeenCalledTimes(1)
-    await userEvent.click(screen.getByRole('button', { name: /실행/ }))
+    await userEvent.click(screen.getByRole('button', { name: '실행' }))
     await vi.waitFor(() => expect(api.listTables).toHaveBeenCalledTimes(2))
   })
 

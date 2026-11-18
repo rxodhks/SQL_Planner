@@ -48,6 +48,7 @@ public abstract class JdbcEngine implements SqlEngine {
         try {
             Connection c = open(info);
             c.setAutoCommit(false);
+            prepare(c);
             connection = c;
         } catch (SQLException e) {
             throw new SqlEngineException(e.getMessage(), e);
@@ -74,9 +75,55 @@ public abstract class JdbcEngine implements SqlEngine {
         return connection != null;
     }
 
+    /**
+     * 사용자가 실행한 문장. 실행 뒤 DBMS_OUTPUT 출력을 모으고, 프로그램을 만든 문장이면 컴파일 오류를 붙인다.
+     * 오류가 나도 그 전까지의 출력은 오류와 함께 돌려준다(다음 실행에 섞이지 않게).
+     */
     @Override
-    public QueryResult execute(String sql, int maxRows) {
-        return execute(sql, maxRows, 0);
+    public synchronized QueryResult execute(String sql, int maxRows) {
+        QueryResult r;
+        try {
+            r = execute(sql, maxRows, 0);
+        } catch (SqlEngineException e) {
+            List<String> out = connection == null ? null : quietOutput(connection);
+            throw new SqlEngineException(e.getMessage(), e.getCause(), out);
+        }
+        Connection c = requireConnection();
+        return r.with(quietOutput(c), compileErrorsFor(sql));
+    }
+
+    /** 연결 직후 한 번. 오라클은 여기서 DBMS_OUTPUT을 켠다. */
+    protected void prepare(Connection c) throws SQLException {
+    }
+
+    /** 실행 중 출력한 줄을 꺼낸다. 출력 기능이 없는 엔진은 null. */
+    protected List<String> readOutput(Connection c) throws SQLException {
+        return null;
+    }
+
+    /** 프로그램의 컴파일 오류. 확인할 수 없는 엔진은 null. */
+    protected List<CompileError> compileErrors(Connection c, PlsqlObject object) throws SQLException {
+        return null;
+    }
+
+    synchronized List<CompileError> compileErrorsFor(String sql) {
+        PlsqlObject object = PlsqlObject.parse(sql);
+        if (object == null) {
+            return null;
+        }
+        try {
+            return compileErrors(requireConnection(), object);
+        } catch (SQLException e) {
+            return null;
+        }
+    }
+
+    private List<String> quietOutput(Connection c) {
+        try {
+            return readOutput(c);
+        } catch (SQLException e) {
+            return null;
+        }
     }
 
     @Override

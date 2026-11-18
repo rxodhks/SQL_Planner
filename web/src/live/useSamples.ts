@@ -11,7 +11,7 @@ export type Load<T> =
   | { status: 'ready'; data: T }
   | { status: 'error'; error: string }
 
-/** filtered: WHERE를 DB가 판정한 대표 행. JOIN이 완성됐으면 JoinSample, 아니면 TableSample. */
+/** filtered: WHERE·ORDER BY를 DB가 판정한 대표 행. JOIN이 완성됐으면 JoinSample, 아니면 TableSample. */
 export type Samples = {
   base: Load<TableSample>
   right: Load<TableSample>
@@ -39,11 +39,17 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       out.join = { key: `${version}␟join␟${JSON.stringify(join)}`, kind: 'join', join }
     }
   }
-  // WHERE: 완성된 것 같고 막히지 않은 조건만 DB에 판정을 묻는다. JOIN이 있으면 ON까지 완성돼야 한다.
+  // WHERE·ORDER BY: 완성된 것 같고 막히지 않은 것만 DB에 판정을 묻는다. 둘 중 끝난 것만 보낸다.
+  // JOIN이 있으면 ON까지 완성돼야 한다.
   const w = shape.where
-  if (w && w.complete && !w.blocked && w.text && shape.base.kind === 'table') {
+  const whereReady = !!w && w.complete && !w.blocked && !!w.text
+  const o = shape.order
+  const orderReady = !!o && o.complete && !o.blocked && !o.issue && o.items.length > 0
+  if ((whereReady || orderReady) && shape.base.kind === 'table') {
+    const call = (whereReady ? w!.baseCall : null) ?? o?.call ?? null
+    const joinCall = (whereReady ? w!.joinCall : null) ?? o?.joinCall ?? null
     if (!j) {
-      const filter = { where: w.text, alias: w.baseCall }
+      const filter = { ...(whereReady ? { where: w!.text } : {}), alias: call, ...(orderReady ? { orderBy: o!.items } : {}) }
       out.filtered = {
         key: `${version}␟table␟${shape.base.table.name}␟${JSON.stringify(filter)}`,
         kind: 'table',
@@ -51,7 +57,7 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
         filter,
       }
     } else if (out.join?.kind === 'join') {
-      const join = { ...out.join.join, where: w.text, leftAlias: w.baseCall, rightAlias: w.joinCall }
+      const join = { ...out.join.join, ...(whereReady ? { where: w!.text } : {}), leftAlias: call, rightAlias: joinCall, ...(orderReady ? { orderBy: o!.items } : {}) }
       out.filtered = { key: `${version}␟join␟${JSON.stringify(join)}`, kind: 'join', join }
     }
   }

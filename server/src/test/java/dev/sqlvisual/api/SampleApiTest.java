@@ -286,4 +286,112 @@ class SampleApiTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("별칭은 이름 형태여야 합니다"));
     }
+
+    // ---- ORDER BY: 대표 행의 순서를 DB가 정한다 ----
+
+    private static java.util.List<Integer> ints(String b, String path) {
+        java.util.List<Object> raw = com.jayway.jsonpath.JsonPath.read(b, path);
+        return raw.stream().map(v -> v == null ? null : ((Number) v).intValue()).toList();
+    }
+
+    @Test
+    void tableSampleWithoutOrderByHasNoRank() throws Exception {
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rank").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test
+    void tableSampleRanksRowsWithTheOrderBy() throws Exception {
+        String b = body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\","
+                + "\"orderBy\":[{\"expr\":\"o.ORDER_NO\",\"dir\":\"DESC\"}]}");
+        java.util.List<java.util.List<Object>> rows = com.jayway.jsonpath.JsonPath.read(b, "$.rows");
+        java.util.List<Integer> rank = ints(b, "$.rank");
+        org.assertj.core.api.Assertions.assertThat(rows).hasSize(5);
+        org.assertj.core.api.Assertions.assertThat(rank).hasSize(5);
+        for (int i = 0; i < rows.size(); i++) {
+            int no = ((Number) rows.get(i).get(0)).intValue();
+            // 앞 5행은 주문 번호 1~5, 내림차순이면 5가 0번째
+            org.assertj.core.api.Assertions.assertThat(rank.get(i)).as(b).isEqualTo(5 - no);
+        }
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<Object>read(b, "$.keep")).isNull();
+    }
+
+    @Test
+    void equalSortValuesShareARankAndLaterKeysBreakTies() throws Exception {
+        String b = body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\","
+                + "\"orderBy\":[{\"expr\":\"o.CUSTOMER_ID\"}]}");
+        java.util.List<java.util.List<Object>> rows = com.jayway.jsonpath.JsonPath.read(b, "$.rows");
+        java.util.List<Integer> rank = ints(b, "$.rank");
+        java.util.Map<Object, Integer> byCustomer = new java.util.HashMap<>();
+        for (int i = 0; i < rows.size(); i++) {
+            Integer prev = byCustomer.putIfAbsent(rows.get(i).get(1), rank.get(i));
+            if (prev != null) {
+                org.assertj.core.api.Assertions.assertThat(rank.get(i)).as(b).isEqualTo(prev);
+            }
+        }
+        String b2 = body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\","
+                + "\"orderBy\":[{\"expr\":\"o.CUSTOMER_ID\"},{\"expr\":\"o.ORDER_NO\",\"dir\":\"DESC\"}]}");
+        org.assertj.core.api.Assertions.assertThat(new java.util.HashSet<>(ints(b2, "$.rank"))).as(b2).hasSize(5);
+    }
+
+    @Test
+    void orderByAndWhereTogetherGiveKeepAndRank() throws Exception {
+        String b = body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\",\"where\":\"o.ORDER_NO > 3\","
+                + "\"orderBy\":[{\"expr\":\"o.ORDER_NO\"}]}");
+        java.util.List<java.util.List<Object>> rows = com.jayway.jsonpath.JsonPath.read(b, "$.rows");
+        java.util.List<Object> keep = com.jayway.jsonpath.JsonPath.read(b, "$.keep");
+        java.util.List<Integer> rank = ints(b, "$.rank");
+        for (int i = 0; i < rows.size(); i++) {
+            int no = ((Number) rows.get(i).get(0)).intValue();
+            org.assertj.core.api.Assertions.assertThat(truthy(keep.get(i))).isEqualTo(no > 3);
+            org.assertj.core.api.Assertions.assertThat(rank.get(i)).isEqualTo(no - 1);
+        }
+    }
+
+    @Test
+    void joinSampleRanksPairsAndRowsWithoutPartnersOnOneScale() throws Exception {
+        // 고객 이름 오름차순, NULL 먼저: 짝 없는 주문(고객 열 NULL)이 맨 앞, 짝 없는 고객 d가 맨 뒤.
+        String b = body("/api/sample/join", "{\"left\":\"S_ORDERS\",\"right\":\"S_CUSTOMERS\","
+                + "\"leftColumn\":\"CUSTOMER_ID\",\"rightColumn\":\"CUSTOMER_ID\","
+                + "\"leftAlias\":\"o\",\"rightAlias\":\"c\","
+                + "\"orderBy\":[{\"expr\":\"c.NAME\",\"nulls\":\"FIRST\"}]}");
+        java.util.List<java.util.Map<String, Object>> matched = com.jayway.jsonpath.JsonPath.read(b, "$.matched");
+        java.util.List<Integer> leftOnlyRank = ints(b, "$.leftOnlyRank");
+        java.util.List<Integer> rightOnlyRank = ints(b, "$.rightOnlyRank");
+        org.assertj.core.api.Assertions.assertThat(leftOnlyRank).as(b).hasSize(2).containsOnly(0);
+        org.assertj.core.api.Assertions.assertThat(rightOnlyRank).as(b).hasSize(1);
+        java.util.Map<String, Integer> nameRank = new java.util.TreeMap<>();
+        for (var pair : matched) {
+            @SuppressWarnings("unchecked")
+            String name = (String) ((java.util.List<Object>) pair.get("right")).get(1);
+            int r = ((Number) pair.get("rank")).intValue();
+            org.assertj.core.api.Assertions.assertThat(r).as(b).isGreaterThan(0).isLessThan(rightOnlyRank.get(0));
+            Integer prev = nameRank.putIfAbsent(name, r);
+            if (prev != null) {
+                org.assertj.core.api.Assertions.assertThat(r).isEqualTo(prev);
+            }
+        }
+        // 이름 순서와 순위 순서가 같다
+        org.assertj.core.api.Assertions.assertThat(new java.util.ArrayList<>(nameRank.values())).isSorted();
+        // 키 열은 행 값에 섞여 나오지 않는다
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<java.util.List<Object>>read(b, "$.matched[0].right")).hasSize(2);
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<java.util.List<Object>>read(b, "$.leftOnly[0]")).hasSize(2);
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<Object>read(b, "$.leftOnlyKeep")).isNull();
+    }
+
+    @Test
+    void orderByWordsAreCheckedLikeConditions() throws Exception {
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"orderBy\":[{\"expr\":\"1); DELETE FROM S_ORDERS --\"}]}")
+                .andExpect(status().isBadRequest());
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"orderBy\":[{\"expr\":\"ORDER_NO\",\"dir\":\"DESC; DROP\"}]}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("정렬 방향은 ASC나 DESC여야 합니다"));
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"orderBy\":[{\"expr\":\"ORDER_NO\",\"nulls\":\"MIDDLE\"}]}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("NULLS 뒤에는 FIRST나 LAST여야 합니다"));
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"orderBy\":[{\"expr\":\" \"}]}")
+                .andExpect(status().isBadRequest());
+        org.assertj.core.api.Assertions.assertThat(manager.current().execute("SELECT COUNT(*) FROM S_ORDERS", 1).rows().get(0).get(0).toString()).isEqualTo("6");
+    }
 }
