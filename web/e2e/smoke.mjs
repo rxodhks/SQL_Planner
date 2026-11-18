@@ -74,8 +74,14 @@ async function setSql(sql) {
 async function run(sql, how = 'button') {
   await setSql(sql)
   const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
-  if (how === 'button') await tools.getByRole('button', { name: '실행' }).click()
-  else await page.keyboard.press('Control+Enter')
+  try {
+    if (how === 'button') await tools.getByRole('button', { name: '실행', exact: true }).click()
+    else await page.keyboard.press('Control+Enter')
+  } catch (e) {
+    // 기다리던 응답이 나중에 시간 초과로 실패하며 전체 실행을 멈추지 않게 한다.
+    response.catch(() => {})
+    throw e
+  }
   await response
   await page.waitForTimeout(150)
   return (await resultPanel.innerText()).trim()
@@ -91,7 +97,7 @@ await shot('01-initial')
 // ── 1. 외부 DB 없이: 켜자마자 내장 H2 ─────────────────────────────
 await check('시작하자마자 내장 H2에 연결됨', async () => {
   await header.getByText('내장 H2 · 오라클식').waitFor({ timeout: 15000 })
-  expect(await tools.getByRole('button', { name: '실행' }).isEnabled(), '실행 버튼 비활성')
+  expect(await tools.getByRole('button', { name: '실행', exact: true }).isEnabled(), '실행 버튼 비활성')
 })
 
 await check('H2: 테이블 만들기, 넣기, 커밋', async () => {
@@ -250,7 +256,7 @@ await check('H2: 관계로 JOIN 쓰기 → 실행하면 짝 없는 행이 NULL',
   const sql = await editor.innerText()
   expect(sql.includes('FROM R_ORDERS r') && sql.includes('LEFT JOIN R_CUSTOMERS r2 ON r.CUSTOMER_ID = r2.CUSTOMER_ID'), sql)
   const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
-  await tools.getByRole('button', { name: '실행' }).click()
+  await tools.getByRole('button', { name: '실행', exact: true }).click()
   await response
   await page.waitForTimeout(150)
   const text = (await resultPanel.innerText()).trim()
