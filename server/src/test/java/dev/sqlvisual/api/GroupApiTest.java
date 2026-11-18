@@ -120,7 +120,7 @@ class GroupApiTest {
     void orderByDecidesWhichGroupsComeFirst() throws Exception {
         String b = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],"
                 + "\"orderBy\":[{\"expr\":\"o.CUSTOMER_ID\",\"dir\":\"DESC\",\"nulls\":\"LAST\"}]}");
-        assertThat(groups(b).stream().map(g -> ((List<?>) g.get("keys")).get(0)).toList()).as(b)
+        assertThat(groups(b).stream().map(g -> (Object) ((List<?>) g.get("keys")).get(0)).toList()).as(b)
                 .containsExactly("C9", "C3", "C2", "C1");
         String b2 = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],"
                 + "\"orderBy\":[{\"expr\":\"COUNT(*)\",\"dir\":\"DESC\"},{\"expr\":\"o.CUSTOMER_ID\"}]}");
