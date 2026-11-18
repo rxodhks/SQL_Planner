@@ -303,3 +303,34 @@
     transition: none;
   }
 }
+
+/* GROUP BY: 같은 그룹은 같은 색 띠로 묶이고, 그룹 결과의 같은 색 행으로 접힌다. */
+.live-table tr[class*='grp-'] td:first-child {
+  box-shadow: inset 3px 0 0 var(--grp);
+}
+
+.live-table tr[class*='grp-'] td {
+  background: color-mix(in srgb, var(--grp) 9%, transparent);
+}
+
+.live-table tr.grp-0 {
+  --grp: #6f9cf5;
+}
+
+.live-table tr.grp-1 {
+  --grp: #e3a95b;
+}
+
+.live-table tr.grp-2 {
+  --grp: #6cc59a;
+}
+
+.live-table tr.grp-3 {
+  --grp: #c38ae8;
+}
+
+/* HAVING에서 빠지는 그룹 */
+.live-table tr.dropped td {
+  opacity: 0.4;
+  text-decoration: line-through;
+}

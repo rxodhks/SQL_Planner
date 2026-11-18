@@ -161,3 +161,36 @@ export type JoinSample = {
 export const sampleTable = (table: string, filter?: SampleFilter) =>
   call<TableSample>('/api/sample/table', 'POST', filter ? { table, ...filter } : { table })
 export const sampleJoin = (request: JoinSampleRequest) => call<JoinSample>('/api/sample/join', 'POST', request)
+
+/** GROUP BY로 묻는 것. 조인이 있으면 right·컬럼·joinKind까지. */
+export type GroupSampleRequest = {
+  left: string
+  leftAlias?: string | null
+  right?: string
+  leftColumn?: string
+  rightColumn?: string
+  joinKind?: 'INNER' | 'LEFT' | 'RIGHT' | 'FULL'
+  rightAlias?: string | null
+  where?: string
+  groupBy: string[]
+  aggregates: string[]
+  having?: string
+  orderBy?: OrderItem[]
+}
+
+/**
+ * 그룹 하나. values는 집계 값(전체 데이터 기준), size는 그룹의 행 수,
+ * keep은 HAVING 판정(없으면 null), members는 그 그룹의 대표 행(왼쪽 열 다음 오른쪽 열).
+ */
+export type GroupRow = { keys: CellValue[]; values: CellValue[]; size: number; keep: boolean | null; members: CellValue[][] }
+
+export type GroupSample = {
+  left: { table: string; columns: string[] }
+  right: { table: string; columns: string[] } | null
+  keys: string[]
+  aggregates: string[]
+  totalGroups: number
+  groups: GroupRow[]
+}
+
+export const sampleGroup = (request: GroupSampleRequest) => call<GroupSample>('/api/sample/group', 'POST', request)

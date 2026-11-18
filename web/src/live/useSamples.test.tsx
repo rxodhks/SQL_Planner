@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import type { TableInfo } from '../api'
-import type { OrderShape, QueryShape } from './queryShape'
+import type { GroupShape, OrderShape, QueryShape } from './queryShape'
 import { useSamples, SAMPLE_DELAY_MS } from './useSamples'
 
 vi.mock('../api')
@@ -260,5 +260,108 @@ describe('useSamples', () => {
       expect(result.current.filtered.status).toBe('idle')
       unmount()
     }
+  })
+
+  const groupShape = (extra: Partial<GroupShape> = {}): GroupShape => ({
+    keys: ['o.CUSTOMER_ID'],
+    aggregates: ['COUNT(*)'],
+    having: null,
+    complete: true,
+    blocked: null,
+    implicit: false,
+    call: 'o',
+    joinCall: null,
+    ...extra,
+  })
+  const emptyGroup = { left: { table: 'ORDERS', columns: [] }, right: null, keys: [], aggregates: [], totalGroups: 0, groups: [] }
+
+  it('asks for groups once GROUP BY looks finished', async () => {
+    vi.mocked(api.sampleGroup).mockResolvedValue(emptyGroup)
+    const grouped = (g: GroupShape): QueryShape => ({ ...only(ORDERS), group: g }) as QueryShape
+    const { result, rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), {
+      initialProps: { shape: grouped(groupShape({ complete: false })) },
+    })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).not.toHaveBeenCalled()
+    expect(result.current.grouped.status).toBe('idle')
+    rerender({ shape: grouped(groupShape()) })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).toHaveBeenCalledWith({ left: 'ORDERS', leftAlias: 'o', groupBy: ['o.CUSTOMER_ID'], aggregates: ['COUNT(*)'] })
+    expect(result.current.grouped).toEqual({ status: 'ready', data: emptyGroup })
+  })
+
+  it('sends WHERE, a finished HAVING and ORDER BY with the groups, and waits for an unfinished WHERE', async () => {
+    vi.mocked(api.sampleGroup).mockResolvedValue(emptyGroup)
+    const shape = (whereDone: boolean): QueryShape =>
+      ({
+        ...only(ORDERS),
+        where: { text: 'o.ORDER_ID > 1', complete: whereDone, blocked: null, baseCall: 'o', joinCall: null },
+        order: { text: 'COUNT(*) DESC', items: [{ expr: 'COUNT(*)', dir: 'DESC', nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null },
+        group: groupShape({ having: { text: 'COUNT(*) > 1', complete: true, blocked: null } }),
+      }) as QueryShape
+    const { rerender } = renderHook(({ s }) => useSamples(s, true, 0), { initialProps: { s: shape(false) } })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).not.toHaveBeenCalled()
+    rerender({ s: shape(true) })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).toHaveBeenCalledWith({
+      left: 'ORDERS',
+      leftAlias: 'o',
+      where: 'o.ORDER_ID > 1',
+      groupBy: ['o.CUSTOMER_ID'],
+      aggregates: ['COUNT(*)'],
+      having: 'COUNT(*) > 1',
+      orderBy: [{ expr: 'COUNT(*)', dir: 'DESC', nulls: null }],
+    })
+  })
+
+  it('leaves out an unfinished HAVING and groups over a finished join', async () => {
+    vi.mocked(api.sampleJoin).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: { table: 'CUSTOMERS', columns: [] }, matched: [], leftOnly: [], rightOnly: [] })
+    vi.mocked(api.sampleGroup).mockResolvedValue(emptyGroup)
+    const shape = {
+      ...joined,
+      group: groupShape({ keys: ['c.NAME'], joinCall: 'c', having: { text: 'COUNT(*) >', complete: false, blocked: null } }),
+    } as QueryShape
+    renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).toHaveBeenCalledWith({
+      left: 'ORDERS',
+      right: 'CUSTOMERS',
+      leftColumn: 'CUSTOMER_ID',
+      rightColumn: 'CUSTOMER_ID',
+      joinKind: 'LEFT',
+      leftAlias: 'o',
+      rightAlias: 'c',
+      groupBy: ['c.NAME'],
+      aggregates: ['COUNT(*)'],
+    })
+  })
+
+  it('never sends a GROUP BY that could change data', async () => {
+    const { result } = renderHook(() => useSamples({ ...only(ORDERS), group: groupShape({ blocked: 'NEXTVAL' }) } as QueryShape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).not.toHaveBeenCalled()
+    expect(result.current.grouped.status).toBe('idle')
+  })
+
+  it('with GROUP BY the ORDER BY belongs to the groups, so rows are not ranked by it', async () => {
+    vi.mocked(api.sampleGroup).mockResolvedValue(emptyGroup)
+    const shape = {
+      ...only(ORDERS),
+      order: { text: 'COUNT(*) DESC', items: [{ expr: 'COUNT(*)', dir: 'DESC', nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null },
+      group: groupShape(),
+    } as QueryShape
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(vi.mocked(api.sampleTable).mock.calls.every((c) => c.length === 1)).toBe(true)
+    expect(result.current.filtered.status).toBe('idle')
+    expect(api.sampleGroup).toHaveBeenCalledWith(expect.objectContaining({ orderBy: [{ expr: 'COUNT(*)', dir: 'DESC', nulls: null }] }))
   })
 })

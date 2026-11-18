@@ -361,6 +361,28 @@ await check('H2: ORDER BY를 쓰면 행이 DB가 정한 순서로, SELECT 컬럼
   await canvas.getByText('ORDER BY 2: SELECT에 2번째 항목이 없습니다').waitFor({ timeout: 10000 })
 })
 
+await check('H2: GROUP BY를 쓰면 같은 값끼리 모이고 그룹마다 한 행, HAVING은 빠지는 그룹을 지움', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT SUBSTR(o.CUSTOMER_ID, 1, 2) AS grp, COUNT(*) FROM R_ORDERS o GROUP BY SUBSTR(o.CUSTOMER_ID, 1, 2)')
+  await canvas.getByText(/GROUP BY: 전체 2개 그룹 중 2개를 보여 줍니다/).waitFor({ timeout: 10000 })
+  await page.waitForTimeout(600)
+  const result = canvas.getByRole('table', { name: '그룹 결과' })
+  const rows = await result.locator('tbody tr').allInnerTexts()
+  expect(rows.length === 2 && rows[0].includes('C0') && rows[0].includes('9행 → 1행') && rows[1].includes('C9'), [JSON.stringify(rows), ...sampleLog].join('\n'))
+  const members = await canvas.getByRole('table', { name: 'R_ORDERS 대표 행' }).locator('tbody tr').evaluateAll((trs) => trs.map((tr) => tr.className))
+  expect(members.length === 4 && members.slice(0, 3).every((c) => c.includes('grp-0')) && members[3].includes('grp-1'), JSON.stringify(members))
+  await shot('02i-live-group')
+
+  await page.keyboard.type(' HAVING COUNT(*) > 1', { delay: 10 })
+  if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
+  await canvas.getByText('HAVING: 보여 준 그룹 2개 중 1개가 빠졌습니다').waitFor({ timeout: 10000 })
+  const dropped = await result.locator('tbody tr.dropped').innerText()
+  expect(dropped.includes('C9'), dropped)
+
+  await setSql('SELECT COUNT(*) FROM R_ORDERS')
+  await canvas.getByText('집계 함수만 있어 모든 행(10행)이 한 행으로 접힙니다').waitFor({ timeout: 10000 })
+})
+
 await check('H2: 데이터를 바꿀 수 있는 조건은 입력 중에 실행하지 않음', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('SELECT * FROM R_ORDERS o WHERE o.ORDER_ID IN (SELECT ORDER_ID FROM FINAL TABLE (DELETE FROM R_ORDERS))')
@@ -536,6 +558,19 @@ await check('오라클: JOIN 뒤 WHERE도 DB가 판정', async () => {
   await done.waitFor({ timeout: 15000 }).catch(() => {})
   const status = await canvas.locator('.live-status').innerText()
   expect(/대표 행/.test(status) && !status.includes('확인할 수 없습니다'), [status, ...sampleLog].join('\n'))
+})
+
+await check('오라클: 조인 + GROUP BY + ORDER BY 2 — 그룹 결과는 전체 데이터, 순서는 DB', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT c.city, COUNT(*), SUM(o.amount) FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id GROUP BY c.city ORDER BY 2 DESC, 1')
+  await canvas.getByText(/GROUP BY: 전체 \d+개 그룹 중 \d+개를 보여 줍니다/).waitFor({ timeout: 15000 })
+  await page.waitForTimeout(600)
+  const rows = await canvas.getByRole('table', { name: '그룹 결과' }).locator('tbody tr').allInnerTexts()
+  // 서울(C01) 주문이 2건으로 가장 많다.
+  expect(rows.length >= 2 && rows[0].includes('서울') && rows[0].includes('2행 → 1행'), [JSON.stringify(rows), ...sampleLog].join('\n'))
+  const combined = await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).locator('tbody tr.grp-0').count()
+  expect(combined === 2, `서울 그룹 대표 행 ${combined}개`)
+  await shot('05d-oracle-group')
 })
 
 await check('오라클: ORDER BY 순서도 DB가 정함(NULL은 오라클 기본대로 뒤)', async () => {
