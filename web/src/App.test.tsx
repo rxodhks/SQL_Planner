@@ -183,7 +183,7 @@ describe('App statements and scripts', () => {
     expect(api.runQuery).toHaveBeenNthCalledWith(2, 'INSERT INTO nope VALUES (1)')
     expect(api.runQuery).toHaveBeenCalledTimes(2)
     expect(within(log).getAllByRole('listitem')).toHaveLength(2)
-    expect(await screen.findByText('3개 중 1개 실행 후 오류로 멈췄습니다')).toBeInTheDocument()
+    expect(await screen.findByText('3개 중 2번째 문장에서 오류로 멈췄습니다')).toBeInTheDocument()
   })
 
   it('stops a script when a program does not compile', async () => {
@@ -192,7 +192,7 @@ describe('App statements and scripts', () => {
       .mockResolvedValue(ok)
     await connectedWith('CREATE OR REPLACE PROCEDURE p IS\nBEGIN\n  x;\nEND;\n/\nEXEC p', 0)
     await userEvent.click(tools().getByRole('button', { name: '스크립트 실행' }))
-    expect(await screen.findByText('2개 중 1개 실행 후 오류로 멈췄습니다')).toBeInTheDocument()
+    expect(await screen.findByText('2개 중 1번째 문장에서 오류로 멈췄습니다')).toBeInTheDocument()
     expect(api.runQuery).toHaveBeenCalledTimes(1)
   })
 })

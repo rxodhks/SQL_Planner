@@ -214,3 +214,18 @@
   flex-basis: 100%;
   padding-left: 20px;
 }
+
+/* 스크립트 결과는 기록·출력·표를 이어서 보여 주고 영역 전체가 스크롤된다. */
+.result.script {
+  overflow: auto;
+}
+
+.result.script .script-log {
+  max-height: none;
+  overflow: visible;
+}
+
+.result.script .result-scroll {
+  flex: none;
+  overflow: visible;
+}

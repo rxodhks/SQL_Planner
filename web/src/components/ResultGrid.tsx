@@ -173,11 +173,10 @@ function Script({ steps, running, total, onJump }: { steps: Step[]; running: boo
   const last = steps[steps.length - 1]
   const stopped =
     !!last && (last.outcome.kind === 'error' || (last.outcome.kind === 'done' && failedToCompile(last.outcome.result)))
-  const ran = steps.filter((s) => s.outcome.kind !== 'error').length
   const summary = running
     ? `${total}개 중 ${steps.length + 1}번째 실행 중…`
     : stopped
-      ? `${total}개 중 ${ran}개 실행 후 오류로 멈췄습니다`
+      ? `${total}개 중 ${steps.length}번째 문장에서 오류로 멈췄습니다`
       : `${total}개 문장을 모두 실행했습니다`
   const output = steps.flatMap((s) =>
     s.outcome.kind === 'done' ? (s.outcome.result.output ?? []) : s.outcome.kind === 'error' ? (s.outcome.output ?? []) : [],
@@ -186,7 +185,7 @@ function Script({ steps, running, total, onJump }: { steps: Step[]; running: boo
     .reverse()
     .find((s): s is Step & { outcome: { kind: 'done'; result: QueryResult } } => s.outcome.kind === 'done' && s.outcome.result.columns.length > 0)
   return (
-    <div className="result">
+    <div className="result script">
       <p className={stopped ? 'result-error' : 'result-message'}>{summary}</p>
       <ol className="script-log" aria-label="스크립트 실행 기록">
         {steps.map((s, i) => (
@@ -194,7 +193,12 @@ function Script({ steps, running, total, onJump }: { steps: Step[]; running: boo
         ))}
       </ol>
       <Output lines={output} />
-      {lastQuery && <Grid result={lastQuery.outcome.result} />}
+      {lastQuery && (
+        <>
+          <p className="result-message script-grid-title">{lastQuery.line}줄 결과</p>
+          <Grid result={lastQuery.outcome.result} />
+        </>
+      )}
     </div>
   )
 }
