@@ -107,7 +107,9 @@ class GroupApiTest {
         String b = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],"
                 + "\"orderBy\":[{\"expr\":\"o.CUSTOMER_ID\",\"nulls\":\"FIRST\"}]}");
         Map<String, Object> first = groups(b).get(0);
-        assertThat((List<Object>) first.get("keys")).as(b).containsExactly((Object) null);
+        List<?> nullKey = (List<?>) first.get("keys");
+        assertThat(nullKey).as(b).hasSize(1);
+        assertThat(nullKey.get(0)).as(b).isNull();
         @SuppressWarnings("unchecked")
         List<List<Object>> members = (List<List<Object>>) first.get("members");
         assertThat(members).hasSize(1);

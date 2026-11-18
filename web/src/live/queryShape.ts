@@ -53,6 +53,18 @@ export type OrderShape = {
   joinCall: string | null
 }
 
+/** GROUP BY(또는 GROUP BY 없이 집계만 쓴 경우 implicit). aggregates는 SELECT의 집계 식. */
+export type GroupShape = {
+  keys: string[]
+  aggregates: string[]
+  having: { text: string; complete: boolean; blocked: string | null } | null
+  complete: boolean
+  blocked: string | null
+  implicit: boolean
+  call: string | null
+  joinCall: string | null
+}
+
 export type QueryShape =
   | { state: 'empty' }
   | { state: 'other'; keyword: string }
@@ -63,6 +75,7 @@ export type QueryShape =
       where: WhereShape | null
       order: OrderShape | null
       picked: Picked | null
+      group: GroupShape | null
       note: string | null
     }
 
@@ -446,7 +459,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
   if (ts.length === 0) return { state: 'empty' }
   const first = ts[0]
   const firstWord = first.type === 'name' && first.parts.length === 1 ? first.parts[0].text.toUpperCase() : null
-  if (firstWord === 'WITH') return { state: 'select', base: { kind: 'none' }, join: null, where: null, order: null, picked: null, note: later('WITH') }
+  if (firstWord === 'WITH') return { state: 'select', base: { kind: 'none' }, join: null, where: null, order: null, picked: null, group: null, note: later('WITH') }
   if (firstWord !== 'SELECT') return firstWord ? { state: 'other', keyword: firstWord } : { state: 'empty' }
 
   let note: string | null = null
@@ -502,6 +515,9 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
 
   let where: WhereShape | null = null
   let order: OrderShape | null = null
+  let groupRead: { keys: string[]; complete: boolean; text: string } | null = null
+  let groupUnsupported = false
+  let having: GroupShape['having'] = null
   const selectItems = readSelectItems(doc, ts.slice(1, fromIdx))
   for (; i < ts.length; i++) {
     if (readJoinStart(ts, i)) {
@@ -524,6 +540,34 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
       i = end - 1
       continue
     }
+    if (w === 'GROUP' && word(ts[i + 1]) === 'BY' && !groupRead && !groupUnsupported) {
+      let end = i + 2
+      while (end < ts.length && !CLAUSE_END.has(word(ts[end]) ?? '')) end++
+      const ct = ts.slice(i + 2, end)
+      const special = ct.map((t) => word(t) ?? plainWord(t)).find((x) => x === 'ROLLUP' || x === 'CUBE' || x === 'GROUPING')
+      if (special) {
+        groupUnsupported = true
+        noteOnce(later(special === 'GROUPING' ? 'GROUPING SETS' : special))
+      } else {
+        const items = ct.length ? splitTop(ct) : []
+        groupRead = {
+          keys: items.filter((it) => it.length > 0).map((it) => sliceText(doc, it)),
+          complete: looksComplete(ct) && items.length > 0 && items.every((it) => it.length > 0),
+          text: sliceText(doc, ct),
+        }
+      }
+      i = end - 1
+      continue
+    }
+    if (w === 'HAVING' && !having) {
+      let end = i + 1
+      while (end < ts.length && !CLAUSE_END.has(word(ts[end]) ?? '')) end++
+      const ct = ts.slice(i + 1, end)
+      const text = sliceText(doc, ct)
+      having = { text, complete: looksComplete(ct) && ct.length > 0, blocked: blockedWord(text) }
+      i = end - 1
+      continue
+    }
     if (w === 'ORDER' && word(ts[i + 1]) === 'BY' && !order) {
       let end = i + 2
       while (end < ts.length && !ORDER_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
@@ -533,7 +577,33 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
     }
     if (w && ROW_CLAUSES[w]) noteOnce(later(ROW_CLAUSES[w]))
   }
-  return { state: 'select', base, join, where, order, picked: pick(selectItems, base, join?.table ?? null), note }
+  const aggregates = selectItems.filter(isAggregate).map((it) => it.expr)
+  let group: GroupShape | null = null
+  if (groupRead) {
+    group = {
+      keys: groupRead.keys,
+      aggregates,
+      having,
+      complete: groupRead.complete,
+      blocked: blockedWord(groupRead.text),
+      implicit: false,
+      call: baseRead.call,
+      joinCall,
+    }
+  } else if (!groupUnsupported && aggregates.length > 0) {
+    group = { keys: [], aggregates, having, complete: true, blocked: null, implicit: true, call: baseRead.call, joinCall }
+  } else if (having) {
+    noteOnce(later('HAVING'))
+  }
+  return { state: 'select', base, join, where, order, picked: pick(selectItems, base, join?.table ?? null), group, note }
+}
+
+const AGGREGATE = /\b(?:COUNT|SUM|AVG|MIN|MAX|LISTAGG|STDDEV|VARIANCE|MEDIAN|COLLECT|STATS_MODE)\s*\(/i
+
+/** 집계 함수를 쓴 SELECT 항목. OVER가 붙은 분석 함수는 아니다. */
+function isAggregate(item: SelectItem): boolean {
+  const code = item.expr.replace(/'(?:[^']|'')*'?/g, "''")
+  return AGGREGATE.test(code) && !/\bOVER\s*\(/i.test(code)
 }
 
 /** ORDER BY가 끝나는 단어 */

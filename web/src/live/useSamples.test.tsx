@@ -18,6 +18,7 @@ const only = (table: TableInfo): QueryShape => ({
   where: null,
   order: null,
   picked: null,
+  group: null,
   note: null,
 })
 const joined: QueryShape = {
@@ -27,6 +28,7 @@ const joined: QueryShape = {
   where: null,
   order: null,
   picked: null,
+  group: null,
   note: null,
 }
 const sample = (table: string) => ({ table, columns: ['A'], rows: [[1]] })

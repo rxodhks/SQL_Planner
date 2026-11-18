@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { JoinSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
-import type { JoinKind, JoinShape, OrderShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
+import type { GroupShape, JoinKind, JoinShape, OrderShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
 import type { Load, Samples } from './useSamples'
 
 const t = (name: string, ...cols: string[]): TableInfo => ({ name, columns: cols.map((c) => ({ name: c, type: 'VARCHAR' })) })
@@ -38,7 +38,7 @@ const select = (
   join: JoinShape | null = null,
   note: string | null = null,
   where: WhereShape | null = null,
-  more: { order?: OrderShape | null; picked?: Picked | null } = {},
+  more: { order?: OrderShape | null; picked?: Picked | null; group?: GroupShape | null } = {},
 ): QueryShape => ({
   state: 'select',
   base,
@@ -46,6 +46,7 @@ const select = (
   where,
   order: more.order ?? null,
   picked: more.picked ?? null,
+  group: more.group ?? null,
   note,
 })
 const joined = (kind: JoinKind): QueryShape =>

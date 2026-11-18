@@ -193,13 +193,11 @@ describe('readShape: 아직 시각화하지 않는 부분', () => {
     expect(cross.note).toBe('CROSS JOIN 부분은 아직 시각화하지 않습니다')
   })
 
-  it('행을 바꾸는 절은 안내하되 조인은 그대로', () => {
+  it('GROUP BY 없이 쓴 HAVING은 안내하되 조인은 그대로', () => {
     const s = base('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id HAVING COUNT(*) > 1')
     expect(s.join?.on).toEqual({ left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' })
     expect(s.note).toBe('HAVING 부분은 아직 시각화하지 않습니다')
-    expect(base('SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id').note).toBe(
-      'GROUP BY 부분은 아직 시각화하지 않습니다',
-    )
+    expect(s.group).toBeNull()
   })
 
   it('ORDER BY는 행 집합을 바꾸지 않으므로 안내하지 않는다', () => {
@@ -265,11 +263,12 @@ describe('readShape: WHERE', () => {
     expect(where('SELECT * FROM "My Table" WHERE "My Table"."Id" = 1')).toMatchObject({ baseCall: '"My Table"', complete: true })
   })
 
-  it('WHERE는 더 이상 안내하지 않고, 뒤따르는 GROUP BY는 안내한다', () => {
+  it('WHERE 뒤 GROUP BY: WHERE는 GROUP BY 앞에서 끝나고 GROUP BY도 읽는다', () => {
     expect(base('SELECT * FROM orders o WHERE o.amount > 1').note).toBeNull()
     const s = base('SELECT customer_id FROM orders o WHERE o.amount > 1 GROUP BY customer_id')
     expect(s.where?.text).toBe('o.amount > 1')
-    expect(s.note).toBe('GROUP BY 부분은 아직 시각화하지 않습니다')
+    expect(s.group?.keys).toEqual(['customer_id'])
+    expect(s.note).toBeNull()
   })
 
   it('절 끝: ORDER BY 앞까지, 괄호 안 ORDER BY는 무시, 문장 끝 ; 제외', () => {
@@ -442,5 +441,75 @@ describe('readShape: ORDER BY', () => {
 
   it('괄호 속 ORDER BY(분석 함수)는 문장의 ORDER BY가 아니다', () => {
     expect(order('SELECT ROW_NUMBER() OVER (ORDER BY amount) FROM orders')).toBeNull()
+  })
+})
+
+describe('readShape: GROUP BY', () => {
+  const group = (sql: string) => base(sql).group
+
+  it('없으면 null', () => {
+    expect(group('SELECT * FROM orders')).toBeNull()
+  })
+
+  it('기준과 SELECT의 집계 함수를 읽는다(결과 별칭은 빼고)', () => {
+    const s = base('SELECT customer_id, COUNT(*), SUM(o.amount) total FROM orders o GROUP BY customer_id')
+    expect(s.group).toEqual({
+      keys: ['customer_id'],
+      aggregates: ['COUNT(*)', 'SUM(o.amount)'],
+      having: null,
+      complete: true,
+      blocked: null,
+      implicit: false,
+      call: 'o',
+      joinCall: null,
+    })
+    expect(s.note).toBeNull()
+  })
+
+  it('여러 기준과 식', () => {
+    expect(group("SELECT COUNT(*) FROM orders GROUP BY TO_CHAR(order_date, 'YYYY'), customer_id")?.keys).toEqual([
+      "TO_CHAR(order_date, 'YYYY')",
+      'customer_id',
+    ])
+  })
+
+  it('쓰는 중이면 완성되지 않은 것으로', () => {
+    expect(group('SELECT COUNT(*) FROM orders GROUP BY')?.complete).toBe(false)
+    expect(group('SELECT COUNT(*) FROM orders GROUP BY customer_id,')?.complete).toBe(false)
+  })
+
+  it('GROUP BY 없이 집계 함수만 있으면 전체가 한 그룹', () => {
+    expect(group('SELECT COUNT(*), MAX(amount) FROM orders')).toMatchObject({ keys: [], aggregates: ['COUNT(*)', 'MAX(amount)'], implicit: true, complete: true })
+  })
+
+  it('분석 함수(OVER)는 집계가 아니다', () => {
+    expect(group('SELECT COUNT(*) OVER () AS n FROM orders')).toBeNull()
+  })
+
+  it('HAVING을 읽고, 뒤의 ORDER BY도 그대로', () => {
+    const s = base('SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id HAVING COUNT(*) > 1 ORDER BY 2 DESC')
+    expect(s.group?.having).toEqual({ text: 'COUNT(*) > 1', complete: true, blocked: null })
+    expect(s.order?.items).toEqual([{ expr: 'COUNT(*)', dir: 'DESC', nulls: null }])
+  })
+
+  it('HAVING을 쓰는 중', () => {
+    expect(group('SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id HAVING COUNT(*) >')?.having?.complete).toBe(false)
+  })
+
+  it('ROLLUP·CUBE·GROUPING SETS는 아직 시각화하지 않는다', () => {
+    const s = base('SELECT customer_id, COUNT(*) FROM orders GROUP BY ROLLUP(customer_id)')
+    expect(s.group).toBeNull()
+    expect(s.note).toBe('ROLLUP 부분은 아직 시각화하지 않습니다')
+  })
+
+  it('데이터를 바꿀 수 있는 단어는 막는다', () => {
+    expect(group('SELECT COUNT(*) FROM orders GROUP BY seq.NEXTVAL')?.blocked).toBe('NEXTVAL')
+    expect(group('SELECT COUNT(*) FROM orders GROUP BY a HAVING seq.NEXTVAL > 0')?.having?.blocked).toBe('NEXTVAL')
+  })
+
+  it('조인에서는 양쪽 별칭을 기억한다', () => {
+    expect(
+      group('SELECT c.name, COUNT(*) FROM orders o JOIN customers c ON o.customer_id = c.customer_id GROUP BY c.name'),
+    ).toMatchObject({ keys: ['c.name'], call: 'o', joinCall: 'c' })
   })
 })
