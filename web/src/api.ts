@@ -126,36 +126,58 @@ export type TableSample = {
   rows: CellValue[][]
   keep?: boolean[] | null
   rank?: (number | null)[] | null
+  /** SELECT 식을 함께 보냈을 때 행마다 DB가 계산한 값(식 순서대로) */
+  values?: CellValue[][] | null
 }
 
 /** ORDER BY 항목 하나. dir·nulls를 비우면 DB 기본값 */
 export type OrderItem = { expr: string; dir: 'ASC' | 'DESC' | null; nulls: 'FIRST' | 'LAST' | null }
 
 /** WHERE 판정이나 ORDER BY 순위를 함께 물을 때. alias는 조건에서 테이블을 부르는 이름(쓴 그대로). */
-export type SampleFilter = { where?: string; alias: string | null; orderBy?: OrderItem[] }
+/** subquery: 테이블 대신 인라인 뷰(FROM 속 서브쿼리)에서 고를 때 그 서브쿼리 */
+export type SampleFilter = { where?: string; alias: string | null; orderBy?: OrderItem[]; select?: string[]; subquery?: string }
 
+/** FROM에 이미 이은 테이블 하나(셋 이상 이을 때 가운데 것들). kind가 CROSS면 on이 없다. */
+export type FromItem = {
+  table: string
+  subquery?: string
+  alias: string | null
+  kind: 'INNER' | 'LEFT' | 'RIGHT' | 'FULL' | 'CROSS'
+  on?: string
+}
+
+/**
+ * 조인을 묻는 것. 왼쪽은 left(인라인 뷰면 leftSubquery)와 이미 이은 prior, 오른쪽은 이번에 잇는 right.
+ * on은 짝 조건(쓴 그대로, 테이블은 별칭으로 부른다), cross면 조건 없이 모든 조합.
+ */
 export type JoinSampleRequest = {
   left: string
-  right: string
-  leftColumn: string
-  rightColumn: string
-  where?: string
+  leftSubquery?: string
   leftAlias?: string | null
+  prior?: FromItem[]
+  right: string
+  rightSubquery?: string
   rightAlias?: string | null
+  on?: string
+  cross?: boolean
+  where?: string
   orderBy?: OrderItem[]
+  select?: string[]
 }
 
 /** 짝 있는 행(실제 INNER JOIN 결과)과 양쪽의 짝 없는 행. keep 값은 WHERE를 보냈을 때만 있다. */
 export type JoinSample = {
   left: { table: string; columns: string[] }
   right: { table: string; columns: string[] }
-  matched: { left: CellValue[]; right: CellValue[]; keep?: boolean | null; rank?: number | null }[]
+  matched: { left: CellValue[]; right: CellValue[]; keep?: boolean | null; rank?: number | null; values?: CellValue[] | null }[]
   leftOnly: CellValue[][]
   rightOnly: CellValue[][]
   leftOnlyKeep?: boolean[] | null
   rightOnlyKeep?: boolean[] | null
   leftOnlyRank?: (number | null)[] | null
   rightOnlyRank?: (number | null)[] | null
+  leftOnlyValues?: CellValue[][] | null
+  rightOnlyValues?: CellValue[][] | null
 }
 
 export const sampleTable = (table: string, filter?: SampleFilter) =>
@@ -165,10 +187,13 @@ export const sampleJoin = (request: JoinSampleRequest) => call<JoinSample>('/api
 /** GROUP BY로 묻는 것. 조인이 있으면 right·컬럼·joinKind까지. */
 export type GroupSampleRequest = {
   left: string
+  leftSubquery?: string
   leftAlias?: string | null
+  prior?: FromItem[]
   right?: string
-  leftColumn?: string
-  rightColumn?: string
+  rightSubquery?: string
+  on?: string
+  cross?: boolean
   joinKind?: 'INNER' | 'LEFT' | 'RIGHT' | 'FULL'
   rightAlias?: string | null
   where?: string
@@ -225,3 +250,43 @@ export type DmlPreview = {
 }
 
 export const previewDml = (request: DmlPreviewRequest) => call<DmlPreview>('/api/preview/dml', 'POST', request)
+
+/** 행 개수 제한으로 묻는 것. count가 null이면 OFFSET만. select는 결과 컬럼 식. */
+export type LimitSampleRequest = {
+  left: string
+  leftSubquery?: string
+  leftAlias?: string | null
+  prior?: FromItem[]
+  right?: string
+  rightSubquery?: string
+  on?: string
+  cross?: boolean
+  joinKind?: 'INNER' | 'LEFT' | 'RIGHT' | 'FULL'
+  rightAlias?: string | null
+  where?: string
+  orderBy?: OrderItem[]
+  select: string[]
+  count: number | null
+  offset: number
+  syntax: 'FETCH' | 'LIMIT' | 'ROWNUM'
+}
+
+/** pos: 결과 순서의 위치(0부터). skipped: OFFSET으로 건너뜀, kept: 남음, cut: 잘림 */
+export type LimitRow = { pos: number; state: 'skipped' | 'kept' | 'cut'; values: CellValue[] }
+
+/** total: 제한 전 행 수, resultCount: 남는 행 수(DB가 센 것), sorted: ROWNUM 뒤 ORDER BY로 정렬한 결과 */
+export type LimitSample = {
+  total: number
+  resultCount: number
+  offset: number
+  count: number | null
+  rows: LimitRow[]
+  sorted: CellValue[][] | null
+}
+
+export const sampleLimit = (request: LimitSampleRequest) => call<LimitSample>('/api/sample/limit', 'POST', request)
+
+/** 서브쿼리를 따로 실행한 결과: 앞쪽 몇 행과 전체 행 수 */
+export type SubquerySample = { columns: string[]; rows: CellValue[][]; total: number }
+
+export const sampleSubquery = (sql: string) => call<SubquerySample>('/api/sample/subquery', 'POST', { sql })

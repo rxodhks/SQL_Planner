@@ -1,7 +1,7 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
-import type { CellValue, GroupSample, JoinSample, TableSample } from '../api'
+import type { CellValue, GroupSample, JoinSample, LimitSample, SubquerySample, TableSample } from '../api'
 import { whereExample } from '../sqlBuilders'
-import type { DmlShape, JoinKind, Picked, QueryShape, Slot } from './queryShape'
+import { joinReady, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
 import type { Load, Samples } from './useSamples'
 import './ChangeCanvas.css'
 
@@ -10,8 +10,11 @@ const NAME_H = 26
 const ROW_H = 26
 const LINK_W = 56
 
-/** delete·change·insert: 데이터 변경 미리보기(빨강·노랑·초록) */
-type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null' | 'delete' | 'change' | 'insert'
+/**
+ * delete·change·insert: 데이터 변경 미리보기(빨강·노랑·초록).
+ * cut·skip·gap: 행 개수 제한에서 잘리는 행, OFFSET으로 건너뛰는 행, 사이에 생략한 행.
+ */
+type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null' | 'delete' | 'change' | 'insert' | 'cut' | 'skip' | 'gap'
 /** group: GROUP BY에서 속한 그룹 번호(색), dropped: HAVING에서 빠지는 그룹, cellClass: 칸마다 덧붙일 클래스 */
 type RowView = { key: string; cells: CellValue[]; tone: Tone; group?: number; dropped?: boolean; cellClass?: (string | undefined)[] }
 type TableView = {
@@ -23,6 +26,8 @@ type TableView = {
   keyColumn: number
   /** SELECT에서 고른 컬럼이면 true. null이면 고르지 않음(모두 보통). */
   pick?: boolean[] | null
+  /** SELECT 식으로 새로 생긴(계산한) 컬럼이면 true */
+  fresh?: boolean[] | null
   busy: boolean
   error: string | null
 }
@@ -175,6 +180,59 @@ function byRank<T extends { rank?: number | null }>(rows: T[]): { rows: T[]; ord
   }
 }
 
+/**
+ * 계산 컬럼: 조인의 행마다 DB가 계산한 SELECT 값. 조인 종류에 맞게 짝 없는 행을 남기고,
+ * WHERE에서 빠진 행은 빼고, ORDER BY 순위가 있으면 그 순서로 놓는다(합쳐진 테이블과 같은 규칙).
+ */
+function projectedJoinRows(kind: JoinKind, data: JoinSample): CellValue[][] {
+  const keepLeft = kind === 'LEFT' || kind === 'FULL'
+  const keepRight = kind === 'RIGHT' || kind === 'FULL'
+  const rows: { values: CellValue[]; keep: boolean; rank: number | null | undefined }[] = []
+  for (const pair of data.matched) rows.push({ values: pair.values ?? [], keep: pair.keep !== false, rank: pair.rank })
+  if (keepLeft) {
+    data.leftOnly.forEach((_, n) =>
+      rows.push({ values: data.leftOnlyValues?.[n] ?? [], keep: data.leftOnlyKeep?.[n] !== false, rank: data.leftOnlyRank?.[n] }),
+    )
+  }
+  if (keepRight) {
+    data.rightOnly.forEach((_, n) =>
+      rows.push({ values: data.rightOnlyValues?.[n] ?? [], keep: data.rightOnlyKeep?.[n] !== false, rank: data.rightOnlyRank?.[n] }),
+    )
+  }
+  return byRank(rows.filter((r) => r.keep)).rows.map((r) => r.values)
+}
+
+/** 계산 컬럼: 기준 테이블의 대표 행마다 DB가 계산한 SELECT 값(WHERE를 통과한 행만, 순위대로). */
+function projectedTableRows(data: TableSample): CellValue[][] {
+  const rows = data.rows
+    .map((_, i) => ({ values: data.values?.[i] ?? [], keep: data.keep?.[i] !== false, rank: data.rank ? data.rank[i] : undefined }))
+    .filter((r) => r.keep)
+  return byRank(rows).rows.map((r) => r.values)
+}
+
+/** 행 개수 제한: 결과 순서 번호와 함께, 위치가 건너뛰는 곳에는 ⋯ 행을 넣는다. */
+function limitRows(data: LimitSample, width: number): Omit<RowView, 'key'>[] {
+  const out: Omit<RowView, 'key'>[] = []
+  const tone = { kept: 'plain', cut: 'cut', skipped: 'skip' } as const
+  data.rows.forEach((r, i) => {
+    if (i > 0 && r.pos !== data.rows[i - 1].pos + 1) out.push({ cells: Array<CellValue>(width + 1).fill('⋯'), tone: 'gap' })
+    out.push({ cells: [r.pos + 1, ...r.values], tone: tone[r.state] })
+  })
+  return out
+}
+
+function limitText(limit: LimitShape, data: LimitSample): string {
+  const s = limit.syntax
+  if (s === 'ROWNUM') return `ROWNUM: WHERE를 통과한 행에 읽은 순서대로 번호를 붙여 ${data.resultCount}행만 남깁니다`
+  if (data.offset > 0) {
+    return limit.count === null
+      ? `${s}: 전체 ${data.total}행 중 앞의 ${data.offset}행을 건너뛰고 나머지 ${data.resultCount}행이 남습니다`
+      : `${s}: 전체 ${data.total}행 중 앞의 ${data.offset}행을 건너뛰고 다음 ${data.resultCount}행만 남습니다`
+  }
+  if (data.resultCount >= data.total) return `${s}: 전체 ${data.total}행이 제한보다 적어 모두 남습니다`
+  return `${s}: 전체 ${data.total}행 중 앞의 ${data.resultCount}행만 남고 나머지는 잘립니다`
+}
+
 function Table({
   view,
   label,
@@ -204,7 +262,7 @@ function Table({
         <thead>
           <tr>
             {view.columns.map((c, i) => (
-              <th key={`${c}-${i}`} scope="col" title={c} className={pickClass(view.pick, i)}>
+              <th key={`${c}-${i}`} scope="col" title={c} className={[pickClass(view.pick, i), view.fresh?.[i] ? 'col-new' : ''].join(' ').trim() || undefined}>
                 {c}
               </th>
             ))}
@@ -225,7 +283,11 @@ function Table({
                 {r.cells.map((v, i) => (
                   <td
                     key={i}
-                    className={[v === null ? 'null' : '', i === view.keyColumn ? 'key' : '', pickClass(view.pick, i) ?? '', r.cellClass?.[i] ?? ''].join(' ').trim() || undefined}
+                    className={
+                      [v === null ? 'null' : '', i === view.keyColumn ? 'key' : '', pickClass(view.pick, i) ?? '', view.fresh?.[i] ? 'col-new' : '', r.cellClass?.[i] ?? '']
+                        .join(' ')
+                        .trim() || undefined
+                    }
                     title={show(v)}
                   >
                     {show(v)}
@@ -250,6 +312,10 @@ function Table({
     </motion.div>
   )
 }
+
+/** ORDER BY를 DB에 보낼 수 있는 상태인지(useSamples와 같은 판단) */
+const sentOrderReady = (o: NonNullable<Extract<QueryShape, { state: 'select' }>['order']>) =>
+  o.complete && !o.blocked && !o.issue && o.items.length > 0
 
 const pickClass = (pick: boolean[] | null | undefined, i: number) => (pick ? (pick[i] ? 'col-picked' : 'col-dim') : undefined)
 
@@ -416,6 +482,78 @@ function dmlBody(shape: DmlShape, load: Samples['preview']) {
   )
 }
 
+/** 화면에 쓸 테이블 이름. 인라인 뷰는 '인라인 뷰'. */
+const displayName = (slot: Slot) => (slot.kind === 'table' ? (slot.subquery ? '인라인 뷰' : slot.table.name) : slot.kind === 'derived' ? '인라인 뷰' : '')
+
+/** 조인을 쓴 모양 그대로의 이름 */
+function joinLabel(j: JoinShape): string {
+  if (j.how === 'CROSS' || j.how === 'COMMA') return 'CROSS JOIN'
+  if (j.how === 'NATURAL') return `NATURAL ${j.kind} JOIN`
+  return `${j.kind} JOIN`
+}
+
+/** 짝을 정한 방식 설명. 단순한 = 조건 하나면 설명하지 않는다(연결선이 말해 준다). */
+function joinExplain(j: JoinShape): string | null {
+  const names = j.using.map((u) => u.name).join(', ')
+  if (j.how === 'COMMA') return '쉼표로 이은 테이블은 조건 없이 모든 조합(CROSS JOIN)을 만든 뒤 WHERE로 거릅니다'
+  if (j.how === 'CROSS') return 'CROSS JOIN: 조건 없이 왼쪽의 모든 행이 오른쪽의 모든 행과 하나씩 짝을 이룹니다(왼쪽 행 수 × 오른쪽 행 수)'
+  if (j.how === 'NATURAL' && j.cross) return 'NATURAL JOIN인데 이름이 같은 컬럼이 없어 모든 조합(CROSS JOIN)이 됩니다'
+  if (j.how === 'NATURAL') return `NATURAL JOIN: 이름이 같은 컬럼(${names})끼리 값이 같은 행을 짝지었습니다. 결과에는 그 컬럼이 한 번만 나옵니다`
+  if (j.how === 'USING') return `USING (${names}): 두 쪽의 ${names} 값이 같은 행끼리 짝지었습니다. 결과에는 그 컬럼이 한 번만 나옵니다`
+  if (!j.on) return 'ON 조건을 DB가 행 쌍마다 판정해 짝을 정했습니다'
+  return null
+}
+
+/** 조인을 기다릴 때의 안내 */
+function joinWait(j: JoinShape): string {
+  if (j.how === 'USING') return 'USING (컬럼) 입력 대기'
+  if (j.how === 'NATURAL') return '이름이 같은 컬럼을 찾는 중'
+  return 'ON 조건 입력 대기'
+}
+
+/** 앞에서 이은 결과의 컬럼마다 고른 것인지(테이블마다 고른 컬럼을 이어 붙인다). */
+function chainPick(columns: string[], slots: Slot[], sides: ('all' | string[] | undefined)[]): boolean[] | null {
+  if (sides.every((x) => x === undefined)) return null
+  const out: boolean[] = []
+  let at = 0
+  slots.forEach((slot, k) => {
+    const n = slot.kind === 'table' ? slot.table.columns.length : 0
+    const side = sides[k]
+    for (let c = at; c < at + n && c < columns.length; c++) out.push(side === undefined ? true : side === 'all' || side.includes(columns[c]))
+    at += n
+  })
+  while (out.length < columns.length) out.push(true)
+  return out
+}
+
+/** WHERE 속 서브쿼리가 하는 일 */
+function subqueryText(q: SubqueryUse, data: SubquerySample | null): string {
+  const n = data ? `${data.total}행` : ''
+  if (q.correlated) {
+    const what = q.role === 'EXISTS' || q.role === 'NOT EXISTS' ? q.role : `${q.role === 'SCALAR' ? '비교' : q.role} 서브쿼리`
+    return `상관 서브쿼리(${what}): 바깥 행마다 그 행의 값을 넣어 다시 실행합니다. 행마다 통과 여부는 DB가 판정했습니다`
+  }
+  switch (q.role) {
+    case 'IN':
+      return `IN (서브쿼리): DB가 서브쿼리를 먼저 실행한 결과 ${n} 중 하나와 같은 값을 가진 행만 남습니다`
+    case 'NOT IN':
+      return `NOT IN (서브쿼리): 서브쿼리 결과 ${n} 어느 것과도 같지 않은 행만 남습니다. 결과에 NULL이 하나라도 있으면 어떤 행도 남지 않습니다`
+    case 'EXISTS':
+      return `EXISTS: 서브쿼리 결과가 ${n}이라 ${data && data.total > 0 ? '모든 행이 남습니다' : '모든 행이 빠집니다'}(바깥 행을 부르지 않는 서브쿼리)`
+    case 'NOT EXISTS':
+      return `NOT EXISTS: 서브쿼리 결과가 ${n}이라 ${data && data.total > 0 ? '모든 행이 빠집니다' : '모든 행이 남습니다'}(바깥 행을 부르지 않는 서브쿼리)`
+    case 'SCALAR':
+      return data && data.total > 1
+        ? `비교 서브쿼리가 ${n}을 돌려줍니다. 값 하나와 비교하는 자리라 실행하면 오류가 납니다`
+        : '비교 서브쿼리: DB가 먼저 실행한 값 하나와 비교합니다'
+    case 'ANY':
+    case 'ALL':
+      return `${q.role} (서브쿼리): 서브쿼리 결과 ${n}${q.role === 'ANY' ? ' 중 하나라도' : ' 모두와'} 비교가 맞는 행만 남습니다`
+    default:
+      return `서브쿼리: DB가 먼저 실행한 결과 ${n}`
+  }
+}
+
 function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   if (shape.state === 'empty') return <Hint>FROM 뒤에 테이블 이름을 쓰면 여기에 나타납니다</Hint>
   if (shape.state === 'dml') return dmlBody(shape, samples.preview)
@@ -426,11 +564,48 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   const on = join?.on ?? null
   const base = shape.base
   const rightSlot = join?.table
+  const prior = shape.prior
+  // 셋 이상 이을 때는 앞에서 이은 결과가 왼쪽이다.
+  const chainSlots: Slot[] = [base, ...prior.map((p) => p.table)]
+  const chained = prior.length > 0
+  const chainName = chainSlots.map(displayName).join(' ⋈ ')
+  const chainOk = prior.every(joinReady)
+  const ready = !!join && joinReady(join) && chainOk && base.kind === 'table'
+  const joinPending = !!join && !ready
 
-  // 양쪽 모두 *이면 강조할 것이 없으므로 고르지 않은 것과 같이 본다.
-  const picked = shape.picked && !(shape.picked.base === 'all' && shape.picked.join === 'all') ? shape.picked : null
-  let left: TableView | null = base.kind === 'table' ? tableView(base, samples.base, on?.left ?? null, picked?.base ?? null) : null
-  let right: TableView | null = rightSlot?.kind === 'table' ? tableView(rightSlot, samples.right, on?.right ?? null, picked?.join ?? null) : null
+  // 모두 *이면 강조할 것이 없으므로 고르지 않은 것과 같이 본다.
+  const allPicked = !!shape.picked && shape.picked.base === 'all' && shape.picked.join === 'all' && (shape.picked.prior ?? []).every((x) => x === 'all')
+  const picked = shape.picked && !allPicked ? shape.picked : null
+  const leftPick = (columns: string[]) =>
+    chained ? (picked ? chainPick(columns, chainSlots, [picked.base, ...(picked.prior ?? [])]) : null) : pickFlags(columns, picked?.base ?? null)
+  let left: TableView | null = null
+  if (chained && base.kind === 'table') {
+    const chain = samples.chain
+    const columns = chainSlots.flatMap((sl) => (sl.kind === 'table' ? sl.table.columns.map((c) => c.name) : []))
+    const lastPrior = prior[prior.length - 1]
+    let rows: RowView[] = []
+    let cols = columns
+    if (chain.status === 'ready') {
+      const blank: TableView = { name: '', alias: null, columns: [], rows: [], keyColumn: -1, busy: false, error: null }
+      const v = joinView(lastPrior.kind, chain.data, blank, blank)
+      cols = v.combined.columns
+      rows = keyed(v.combined.rows.map((r) => ({ cells: r.cells, tone: 'plain' as Tone })), 'r')
+    }
+    left = {
+      name: chainName,
+      alias: null,
+      columns: cols,
+      rows,
+      keyColumn: on ? cols.indexOf(on.left) : -1,
+      pick: leftPick(cols),
+      busy: chain.status === 'loading',
+      error: chain.status === 'error' ? chain.error : null,
+    }
+  } else if (base.kind === 'table') {
+    left = { ...tableView(base, samples.base, on?.left ?? null, picked?.base ?? null), name: displayName(base) }
+  }
+  let right: TableView | null =
+    rightSlot?.kind === 'table' ? { ...tableView(rightSlot, samples.right, on?.right ?? null, picked?.join ?? null), name: displayName(rightSlot) } : null
   let links: Link[] = []
   let combined: JoinView['combined'] | null = null
   let status: { text: string; tone: 'wait' | 'error' } | null = null
@@ -440,11 +615,11 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   let counts: { total: number; kept: number } | null = null
   let ordered: 'none' | 'sorted' | 'unknown' = 'none'
 
-  if (join && left && right && on) {
+  if (join && left && right && ready) {
     const joinData = judged && 'matched' in judged ? judged : samples.join.status === 'ready' ? samples.join.data : null
     if (joinData) {
       const v = joinView(join.kind, joinData, left, right)
-      left = { ...v.left, pick: pickFlags(v.left.columns, picked?.base ?? null) }
+      left = { ...v.left, keyColumn: on ? v.left.columns.indexOf(on.left) : -1, pick: leftPick(v.left.columns) }
       right = { ...v.right, pick: pickFlags(v.right.columns, picked?.join ?? null) }
       links = v.links
       combined = v.combined
@@ -458,9 +633,13 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       status = { text: '짝을 찾는 중', tone: 'wait' }
     }
   } else if (join && rightSlot?.kind === 'table') {
-    status = join.issue ? { text: join.issue, tone: 'error' } : { text: 'ON 조건 입력 대기', tone: 'wait' }
+    status = join.issue
+      ? { text: join.issue, tone: 'error' }
+      : !chainOk
+        ? { text: '앞의 JOIN 조건을 먼저 완성하면 다음 테이블을 잇습니다', tone: 'wait' }
+        : { text: joinWait(join), tone: 'wait' }
   }
-  const showOnHelp = !!join && rightSlot?.kind === 'table' && base.kind === 'table' && !on && !join.issue
+  const showOnHelp = !!join && join.how === 'ON' && chainOk && rightSlot?.kind === 'table' && base.kind === 'table' && !join.cond && !join.issue
 
   // 기준 테이블만 있을 때 WHERE: 조건에 맞지 않는 행이 기준 테이블에서 빠진다.
   // ORDER BY가 있으면 남은 행을 DB가 정한 순위대로 세운다.
@@ -483,21 +662,22 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
 
   // 무엇을 DB에 물었는지(useSamples와 같은 판단). 오류 문구를 맞게 붙인다.
   const order = shape.order
-  const sentWhere = !!where && where.complete && !where.blocked && !!where.text
+  const sentWhere = !!where && where.complete && !where.blocked && !where.unsupported && !!where.text
   // GROUP BY가 있으면 ORDER BY는 그룹 순서로 묻는다(useSamples와 같은 판단).
-  const sentOrder = !!order && order.complete && !order.blocked && !order.issue && order.items.length > 0 && !shape.group
+  const sentOrder = !!order && order.complete && !order.blocked && !order.issue && order.items.length > 0 && !shape.group && !shape.distinct && shape.limit?.syntax !== 'ROWNUM'
   const askedWhat = sentWhere && sentOrder ? 'WHERE·ORDER BY를' : sentWhere ? 'WHERE 조건을' : 'ORDER BY를'
 
   let whereStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
   let whereHelp: string | null = null
   let awaiting = false
   if (where && left) {
-    const joinPending = !!join && !(on && rightSlot?.kind === 'table')
     if (where.blocked) {
       whereStatus = {
         text: `데이터를 바꿀 수 있는 조건(${where.blocked})은 입력 중에 미리 실행하지 않습니다. 실행 버튼으로 확인하세요`,
         tone: 'error',
       }
+    } else if (where.unsupported) {
+      whereStatus = { text: where.unsupported, tone: 'info' }
     } else if (joinPending) {
       whereStatus = { text: 'ON 조건을 먼저 완성하면 WHERE를 반영합니다', tone: 'wait' }
     } else if (!where.complete) {
@@ -523,7 +703,8 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   }
   // GROUP BY: 대표 행을 그룹끼리 모으고(같은 색), 아래에 그룹마다 한 행. 그룹 값은 전체 데이터 기준.
   const group = shape.group
-  const grouped: GroupSample | null = group && samples.grouped.status === 'ready' ? samples.grouped.data : null
+  const distinct = shape.distinct && !group
+  const grouped: GroupSample | null = (group || distinct) && samples.grouped.status === 'ready' ? samples.grouped.data : null
   let groupView: { columns: string[]; rows: RowView[] } | null = null
   if (grouped) {
     const members = grouped.groups.flatMap((gr, gi) => gr.members.map((cells) => ({ cells, tone: 'plain' as Tone, group: gi })))
@@ -532,8 +713,9 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     } else if (!grouped.right && left) {
       left = { ...left, columns: grouped.left.columns, pick: pickFlags(grouped.left.columns, picked?.base ?? null), rows: keyed(members, 'g'), busy: false }
     }
+    const keyNames = distinct && shape.output ? shape.output.items.map((i) => i.label) : grouped.keys
     groupView = {
-      columns: [...grouped.keys, ...grouped.aggregates, '모인 행'],
+      columns: [...keyNames, ...grouped.aggregates, distinct ? '합쳐진 행' : '모인 행'],
       rows: keyed(
         grouped.groups.map((gr, gi) => ({
           cells: [...gr.keys, ...gr.values, `${gr.size}행 → 1행`],
@@ -551,8 +733,25 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   }
   let groupStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
   let havingStatus: { text: string; tone: 'wait' | 'info' } | null = null
+  if (distinct && left) {
+    const out = shape.output
+    if (joinPending) {
+      groupStatus = { text: 'ON 조건을 먼저 완성하면 DISTINCT를 반영합니다', tone: 'wait' }
+    } else if (out?.blocked) {
+      groupStatus = { text: `데이터를 바꿀 수 있는 식(${out.blocked})은 입력 중에 미리 실행하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+    } else if (!out || !out.complete) {
+      groupStatus = { text: 'SELECT 항목 입력 대기', tone: 'wait' }
+    } else if (where && (!where.complete || where.blocked)) {
+      groupStatus = { text: 'WHERE를 마저 쓰면 같은 값의 행을 합칩니다', tone: 'wait' }
+    } else if (samples.grouped.status === 'error') {
+      groupStatus = { text: `DISTINCT를 아직 확인할 수 없습니다: ${samples.grouped.error}`, tone: 'info' }
+    } else if (grouped) {
+      groupStatus = { text: `DISTINCT: 같은 값의 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 ${grouped.totalGroups}행입니다`, tone: 'info' }
+    } else {
+      groupStatus = { text: '같은 값의 행을 합치는 중', tone: 'wait' }
+    }
+  }
   if (group && left) {
-    const joinPending = !!join && !(on && rightSlot?.kind === 'table')
     if (joinPending) {
       groupStatus = { text: 'ON 조건을 먼저 완성하면 GROUP BY를 반영합니다', tone: 'wait' }
     } else if (group.blocked) {
@@ -589,7 +788,6 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
 
   let orderStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
   if (order && left) {
-    const joinPending = !!join && !(on && rightSlot?.kind === 'table')
     if (joinPending) {
       orderStatus = { text: 'ON 조건을 먼저 완성하면 ORDER BY를 반영합니다', tone: 'wait' }
     } else if (order.blocked) {
@@ -603,6 +801,14 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       orderStatus = { text: 'ORDER BY 기준 입력 대기', tone: 'wait' }
     } else if (shape.group) {
       orderStatus = grouped ? { text: `그룹을 ORDER BY ${order.text} 순서로 놓았습니다`, tone: 'info' } : null
+    } else if (distinct) {
+      orderStatus = grouped ? { text: `중복을 뺀 행을 ORDER BY ${order.text} 순서로 놓았습니다`, tone: 'info' } : null
+    } else if (shape.limit) {
+      // ROWNUM은 정렬 전에 자르므로 그 설명은 행 개수 제한 줄에서 한다.
+      orderStatus =
+        samples.limited.status === 'ready' && shape.limit.syntax !== 'ROWNUM'
+          ? { text: `결과를 ORDER BY ${order.text} 순서로 세운 뒤 자릅니다`, tone: 'info' }
+          : null
     } else if (samples.filtered.status === 'error') {
       // WHERE와 함께 물었으면 WHERE 줄에 이미 나온다.
       orderStatus = sentWhere ? null : { text: `${askedWhat} 아직 확인할 수 없습니다: ${samples.filtered.error}`, tone: 'info' }
@@ -615,25 +821,163 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     }
   }
 
+  // 계산 컬럼: 대표 행마다 DB가 계산한 SELECT 결과. 행 개수 제한이 있으면 그 결과에 함께 나온다.
+  const output: OutputShape | null = shape.output
+  const limit = !group && !distinct ? shape.limit : null
+  let projectedView: { columns: string[]; fresh: boolean[]; rows: RowView[] } | null = null
+  let projectedStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
+  const computedItems = output ? output.items.filter((i) => i.computed) : []
+  if (output && computedItems.length > 0 && !group && !distinct && !limit && left) {
+    const p = samples.projected
+    if (output.unsupported) {
+      projectedStatus = { text: output.unsupported, tone: 'info' }
+    } else if (output.blocked) {
+      projectedStatus = { text: `데이터를 바꿀 수 있는 식(${output.blocked})은 입력 중에 미리 계산하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+    } else if (p.status === 'ready') {
+      const values = 'rows' in p.data ? projectedTableRows(p.data) : projectedJoinRows(join?.kind ?? 'INNER', p.data)
+      projectedView = {
+        columns: output.items.map((i) => i.label),
+        fresh: output.items.map((i) => i.computed),
+        rows: keyed(values.map((cells) => ({ cells, tone: 'plain' as Tone })), 'p'),
+      }
+      projectedStatus = {
+        text:
+          `SELECT: 새로 계산한 컬럼 ${computedItems.length}개(${computedItems.map((i) => i.label).join(', ')})는 DB가 대표 행마다 계산한 값입니다` +
+          (output.scalarSubquery ? '. 스칼라 서브쿼리는 행마다 DB가 실행해 값 하나를 돌려줍니다' : ''),
+        tone: 'info',
+      }
+    } else if (p.status === 'error') {
+      projectedStatus = { text: `SELECT 식을 아직 계산할 수 없습니다: ${p.error}`, tone: 'info' }
+    } else if (p.status === 'loading') {
+      projectedStatus = { text: 'SELECT 결과를 계산하는 중', tone: 'wait' }
+    } else if (!output.complete) {
+      projectedStatus = { text: 'SELECT 항목 입력 대기', tone: 'wait' }
+    } else if (joinPending) {
+      projectedStatus = { text: 'ON 조건을 먼저 완성하면 SELECT 결과를 계산합니다', tone: 'wait' }
+    } else if (where && (!where.complete || where.blocked || where.unsupported)) {
+      projectedStatus = { text: 'WHERE를 마저 쓰면 SELECT 결과를 계산합니다', tone: 'wait' }
+    }
+  }
+
+  // 행 개수 제한: 실제 결과 순서에서 잘리는 곳 근처의 행. 번호, 남는 행, 잘리는 행, 건너뛰는 행.
+  let limitView: { columns: string[]; fresh: boolean[]; rows: RowView[] } | null = null
+  let sortedView: { columns: string[]; fresh: boolean[]; rows: RowView[] } | null = null
+  const limitLines: { text: string; tone: 'wait' | 'error' | 'info' }[] = []
+  if (limit && left) {
+    const l = samples.limited
+    const labels = output ? output.items.map((i) => i.label) : []
+    const fresh = output ? output.items.map((i) => i.computed) : []
+    if (limit.issue) limitLines.push({ text: limit.issue, tone: 'info' })
+    if (!limit.complete) {
+      limitLines.push({ text: '행 개수 제한 입력 대기', tone: 'wait' })
+    } else if (output?.blocked) {
+      limitLines.push({ text: `데이터를 바꿀 수 있는 식(${output.blocked})은 입력 중에 미리 실행하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' })
+    } else if (l.status === 'ready') {
+      limitView = { columns: ['#', ...labels], fresh: [false, ...fresh], rows: keyed(limitRows(l.data, labels.length), 'L') }
+      limitLines.push({ text: limitText(limit, l.data), tone: 'info' })
+      if (limit.syntax === 'ROWNUM' && l.data.sorted) {
+        sortedView = { columns: labels, fresh, rows: keyed(l.data.sorted.map((cells) => ({ cells, tone: 'plain' as Tone })), 'S') }
+      }
+      if (limit.syntax === 'ROWNUM' && order) {
+        limitLines.push({ text: 'ORDER BY는 ROWNUM으로 자른 뒤에 남은 행만 정렬합니다. 정렬한 다음 앞의 행을 고르려면 FETCH FIRST n ROWS ONLY를 쓰세요', tone: 'info' })
+      } else if (limit.syntax !== 'ROWNUM' && !order) {
+        limitLines.push({ text: 'ORDER BY가 없으면 어떤 행이 남을지는 DB가 행을 읽는 순서에 따라 달라집니다', tone: 'info' })
+      }
+    } else if (l.status === 'error') {
+      limitLines.push({ text: `행 개수 제한을 아직 확인할 수 없습니다: ${l.error}`, tone: 'info' })
+    } else if (l.status === 'loading') {
+      limitLines.push({ text: '남는 행을 찾는 중', tone: 'wait' })
+    } else if (joinPending) {
+      limitLines.push({ text: 'ON 조건을 먼저 완성하면 행 개수 제한을 반영합니다', tone: 'wait' })
+    } else if (!output || !output.complete) {
+      limitLines.push({ text: 'SELECT 항목 입력 대기', tone: 'wait' })
+    } else if ((where && (!where.complete || where.blocked || where.unsupported)) || (order && !sentOrderReady(order))) {
+      limitLines.push({ text: 'WHERE·ORDER BY를 마저 쓰면 행 개수 제한을 반영합니다', tone: 'wait' })
+    }
+  }
+
   let pickStatus: string | null = null
   if (picked && left) {
     const count = (side: Picked['base'], slot: Slot | undefined) =>
       side === 'all' ? (slot?.kind === 'table' ? slot.table.columns.length : 0) : side.length
-    const n = count(picked.base, base) + (join ? count(picked.join, rightSlot) : 0)
+    const n =
+      count(picked.base, base) + (picked.prior ?? []).reduce((sum, side, k) => sum + count(side, prior[k]?.table), 0) + (join ? count(picked.join, rightSlot) : 0)
     pickStatus = n > 0 ? `SELECT: 고른 컬럼 ${n}개는 진하게, 나머지는 흐리게 보입니다` : 'SELECT: 테이블 컬럼을 직접 고르지 않아 모두 흐리게 보입니다'
+  }
+
+  // 조인 방식 설명, 셀프 조인, 셋 이상 이을 때. DB가 짝을 알려 준 뒤에만 말한다.
+  const joinLines: string[] = []
+  if (join && ready && combined) {
+    if (chained) joinLines.push(`앞에서 이은 결과(${chainName})에 ${displayName(join.table)}을(를) ${joinLabel(join)}으로 잇습니다`)
+    const explain = joinExplain(join)
+    if (explain) joinLines.push(explain)
+    const named = [...chainSlots, join.table].filter((sl): sl is Extract<Slot, { kind: 'table' }> => sl.kind === 'table' && !sl.subquery)
+    const self = named.find((sl, k) => named.some((o, m) => m > k && o.table.name === sl.table.name))
+    if (self) {
+      const calls = named.filter((sl) => sl.table.name === self.table.name).map((sl) => sl.alias ?? sl.table.name)
+      joinLines.push(`셀프 조인: ${self.table.name}을(를) ${calls.join(', ')}(으)로 여러 번 불러 서로 잇습니다`)
+    }
+  }
+  // 인라인 뷰(FROM 속 서브쿼리)
+  const viewLines: { text: string; tone: 'wait' | 'error' | 'info' }[] = []
+  for (const sl of [...chainSlots, ...(rightSlot ? [rightSlot] : [])]) {
+    const sql = sl.kind === 'derived' ? (sl.closed ? sl.sql : null) : sl.kind === 'table' ? (sl.subquery ?? null) : null
+    if (!sql) continue
+    const load = samples.subqueries.get(sql)
+    if (load?.status === 'error') viewLines.push({ text: `인라인 뷰를 실행할 수 없습니다: ${load.error}`, tone: 'error' })
+    else if (load?.status === 'ready')
+      viewLines.push({ text: `인라인 뷰: FROM 속 서브쿼리를 DB가 먼저 실행한 결과(전체 ${load.data.total}행)를 테이블처럼 씁니다`, tone: 'info' })
+  }
+  // WHERE 속 서브쿼리: 따로 실행할 수 있으면 그 결과를 보여 준다.
+  const subqueryViews: { key: string; label: string; view: { columns: string[]; rows: RowView[] } }[] = []
+  const subqueryLines: { text: string; tone: 'wait' | 'error' | 'info' }[] = []
+  for (const [k, q] of (where?.subqueries ?? []).slice(0, 2).entries()) {
+    if (q.correlated) {
+      subqueryLines.push({ text: subqueryText(q, null), tone: 'info' })
+      continue
+    }
+    const load = samples.subqueries.get(q.sql)
+    if (load?.status === 'ready') {
+      const d = load.data
+      subqueryViews.push({
+        key: `sub-${k}`,
+        label: q.role === 'SCALAR' || q.role === 'OTHER' ? '서브쿼리 결과' : `${q.role} 서브쿼리 결과`,
+        view: { columns: d.columns, rows: keyed(d.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), `q${k}`) },
+      })
+      subqueryLines.push({ text: subqueryText(q, d) + (d.rows.length < d.total ? ` (앞의 ${d.rows.length}행을 보여 줍니다)` : ''), tone: 'info' })
+    } else if (load?.status === 'error') {
+      subqueryLines.push({ text: `서브쿼리를 따로 실행할 수 없습니다: ${load.error}`, tone: 'info' })
+    } else if (load) {
+      subqueryLines.push({ text: '서브쿼리를 먼저 실행하는 중', tone: 'wait' })
+    }
+  }
+  const derivedBox = (sl: Slot | undefined, key: string) => {
+    if (sl?.kind !== 'derived') return null
+    const load = sl.closed ? samples.subqueries.get(sl.sql) : undefined
+    const titleText = !sl.closed ? '인라인 뷰 입력 중' : load?.status === 'error' ? '인라인 뷰를 실행할 수 없습니다' : '인라인 뷰 실행 중'
+    return <SlotBox key={key} title={titleText} text={sl.alias ?? undefined} />
   }
 
   const awaitBase = awaiting && !join
   const awaitCombined = awaiting && !!join
 
   const linkRows = Math.max(left?.rows.length ?? 0, right?.rows.length ?? 0)
+  // 셀프 조인처럼 같은 이름의 테이블이 둘이면 별칭으로 구분한다.
+  const sameNames = !!left && !!right && left.name === right.name
   return (
     <>
       <div className="live-stage">
         <AnimatePresence mode="popLayout">
           {base.kind === 'table' && left && (
-            <Table key={`base-${left.name}`} view={left} label={`${left.name} 대표 행`} title={title(left.name, left.alias)} awaiting={awaitBase} />
+            <Table
+              key={chained ? 'chain' : `base-${left.name}`}
+              view={left}
+              label={chained ? `${left.name} 앞에서 이은 결과` : `${sameNames && left.alias ? `${left.name} ${left.alias}` : left.name} 대표 행`}
+              title={chained ? <>{left.name} <span className="alias">앞에서 이은 결과</span></> : title(left.name, left.alias)}
+              awaiting={awaitBase}
+            />
           )}
+          {derivedBox(base, 'base-derived')}
           {base.kind === 'waiting' && <SlotBox key="base-wait" title="테이블 이름 입력 대기" />}
           {base.kind === 'typing' && <SlotBox key="base-typing" title="테이블 이름 입력 중" text={base.text} />}
           {base.kind === 'unknown' && <SlotBox key="base-unknown" title="테이블 목록에 없는 이름" text={base.text} />}
@@ -644,8 +988,14 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           {join && rightSlot?.kind === 'waiting' && <SlotBox key="join-wait" title="조인할 테이블 입력 대기" />}
           {join && rightSlot?.kind === 'typing' && <SlotBox key="join-typing" title="조인할 테이블 이름 입력 중" text={rightSlot.text} />}
           {join && rightSlot?.kind === 'unknown' && <SlotBox key="join-unknown" title="테이블 목록에 없는 이름" text={rightSlot.text} />}
+          {join && derivedBox(rightSlot, 'join-derived')}
           {join && right && (
-            <Table key={`join-${right.name}`} view={right} label={`${right.name} 대표 행`} title={title(right.name, right.alias)} />
+            <Table
+              key={`join-${right.name}`}
+              view={right}
+              label={`${sameNames && right.alias ? `${right.name} ${right.alias}` : right.name} 대표 행`}
+              title={title(right.name, right.alias)}
+            />
           )}
 
           {join && combined && (
@@ -665,24 +1015,76 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
                       ]
                     : null,
               }}
-              label={`합쳐진 테이블 ${join.kind} JOIN 결과`}
+              label={`합쳐진 테이블 ${joinLabel(join)} 결과`}
               awaiting={awaitCombined}
               title={
                 <span className="combined-title">
-                  합쳐진 테이블 <span className="alias">{join.kind} JOIN 결과 일부</span>
+                  합쳐진 테이블 <span className="alias">{joinLabel(join)} 결과 일부</span>
                 </span>
               }
             />
           )}
-          {groupView && (
+          {subqueryViews.map((q) => (
             <Table
-              key="grouped"
-              view={{ columns: groupView.columns, rows: groupView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
-              label="그룹 결과"
+              key={q.key}
+              view={{ columns: q.view.columns, rows: q.view.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+              label={q.label}
               placeholderRows={0}
               title={
                 <span className="combined-title">
-                  그룹 결과 <span className="alias">그룹마다 한 행</span>
+                  {q.label} <span className="alias">DB가 먼저 실행</span>
+                </span>
+              }
+            />
+          ))}
+          {groupView && (
+            <Table
+              key={distinct ? 'distinct' : 'grouped'}
+              view={{ columns: groupView.columns, rows: groupView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+              label={distinct ? '중복 제거 결과' : '그룹 결과'}
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  {distinct ? '중복 제거 결과' : '그룹 결과'} <span className="alias">{distinct ? '같은 값은 한 행으로' : '그룹마다 한 행'}</span>
+                </span>
+              }
+            />
+          )}
+          {projectedView && (
+            <Table
+              key="projected"
+              view={{ columns: projectedView.columns, fresh: projectedView.fresh, rows: projectedView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+              label="SELECT 결과"
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  SELECT 결과 <span className="alias">대표 행으로 계산</span>
+                </span>
+              }
+            />
+          )}
+          {limitView && (
+            <Table
+              key="limited"
+              view={{ columns: limitView.columns, fresh: limitView.fresh, rows: limitView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+              label="행 개수 제한 결과"
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  결과 <span className="alias">{limit?.syntax === 'ROWNUM' ? 'ROWNUM으로 자른 행(정렬 전)' : '실제 순서에서 자르는 곳'}</span>
+                </span>
+              }
+            />
+          )}
+          {sortedView && (
+            <Table
+              key="limit-sorted"
+              view={{ columns: sortedView.columns, fresh: sortedView.fresh, rows: sortedView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+              label="ROWNUM 뒤 ORDER BY 결과"
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  정렬한 결과 <span className="alias">ROWNUM 뒤 ORDER BY</span>
                 </span>
               }
             />
@@ -691,6 +1093,16 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       </div>
       <div className="live-status" aria-live="polite">
         {status && <p className={status.tone === 'error' ? 'live-error' : 'live-wait'}>{status.text}</p>}
+        {joinLines.map((text) => (
+          <p key={text} className="live-info">
+            {text}
+          </p>
+        ))}
+        {viewLines.map((line) => (
+          <p key={line.text} className={line.tone === 'error' ? 'live-error' : 'live-info'}>
+            {line.text}
+          </p>
+        ))}
         {showOnHelp && (
           <p className="live-help">
             두 테이블에서 같은 값을 가진 컬럼끼리 =로 이어 주세요. 예: <code>{onExample ?? 'ON 기준.컬럼 = 조인.컬럼'}</code>
@@ -706,6 +1118,11 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
             조건에 맞는 행만 남습니다. 예: <code>{whereHelp}</code>
           </p>
         )}
+        {subqueryLines.map((line) => (
+          <p key={line.text} className={line.tone === 'wait' ? 'live-wait' : 'live-info'}>
+            {line.text}
+          </p>
+        ))}
         {orderStatus && (
           <p className={orderStatus.tone === 'error' ? 'live-error' : orderStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>
             {orderStatus.text}
@@ -717,6 +1134,16 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           </p>
         )}
         {havingStatus && <p className={havingStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{havingStatus.text}</p>}
+        {projectedStatus && (
+          <p className={projectedStatus.tone === 'error' ? 'live-error' : projectedStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>
+            {projectedStatus.text}
+          </p>
+        )}
+        {limitLines.map((line) => (
+          <p key={line.text} className={line.tone === 'error' ? 'live-error' : line.tone === 'wait' ? 'live-wait' : 'live-info'}>
+            {line.text}
+          </p>
+        ))}
         {pickStatus && <p className="live-info">{pickStatus}</p>}
         {shape.note && <p className="live-note">{shape.note}</p>}
       </div>

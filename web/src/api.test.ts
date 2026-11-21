@@ -52,15 +52,14 @@ describe('api', () => {
   it('sampleTable and sampleJoin post names to the sample API', async () => {
     const fetchFn = mockFetch(async () => json(200, {}))
     await sampleTable('ORDERS')
-    await sampleJoin({ left: 'ORDERS', right: 'CUSTOMERS', leftColumn: 'CUSTOMER_ID', rightColumn: 'CUSTOMER_ID' })
+    await sampleJoin({ left: 'ORDERS', right: 'CUSTOMERS', on: 'ORDERS.CUSTOMER_ID = CUSTOMERS.CUSTOMER_ID' })
     expect(fetchFn.mock.calls[0][0]).toBe('/api/sample/table')
     expect(JSON.parse(String(fetchFn.mock.calls[0][1]?.body))).toEqual({ table: 'ORDERS' })
     expect(fetchFn.mock.calls[1][0]).toBe('/api/sample/join')
     expect(JSON.parse(String(fetchFn.mock.calls[1][1]?.body))).toEqual({
       left: 'ORDERS',
       right: 'CUSTOMERS',
-      leftColumn: 'CUSTOMER_ID',
-      rightColumn: 'CUSTOMER_ID',
+      on: 'ORDERS.CUSTOMER_ID = CUSTOMERS.CUSTOMER_ID',
     })
   })
 })

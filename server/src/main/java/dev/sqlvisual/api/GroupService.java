@@ -1,7 +1,6 @@
 package dev.sqlvisual.api;
 
 import dev.sqlvisual.engine.EngineManager;
-import dev.sqlvisual.engine.JdbcEngine;
 import dev.sqlvisual.engine.QueryResult;
 import dev.sqlvisual.engine.SqlEngine;
 import dev.sqlvisual.engine.SqlEngineException;
@@ -12,9 +11,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * GROUP BY를 보여 줄 재료. 그룹 값(COUNT, SUM 등)은 대표 행이 아니라 전체 데이터로 DB가 계산한다.
@@ -30,9 +27,9 @@ public class GroupService {
     /** 대표 행을 찾으려고 읽어 보는 행의 최대 수 */
     static final int MEMBER_CANDIDATES = 2000;
 
-    private static final Set<String> KINDS = Set.of("INNER", "LEFT", "RIGHT", "FULL");
-
-    public record GroupRequest(String left, String right, String leftColumn, String rightColumn, String joinKind,
+    public record GroupRequest(String left, String leftSubquery, List<FromChain.Item> prior, String right,
+                               String rightSubquery, String on, Boolean cross,
+                               String leftColumn, String rightColumn, String joinKind,
                                String leftAlias, String rightAlias, String where, List<String> groupBy,
                                List<String> aggregates, String having, List<SampleService.OrderItem> orderBy) {
     }
@@ -76,29 +73,16 @@ public class GroupService {
 
         SqlEngine engine = manager.current();
         List<TableInfo> tables = engine.listTables();
-        TableInfo left = SampleService.findTable(tables, req.left());
-        String lt = JdbcEngine.quote(left.name());
-        String la = alias(req.leftAlias(), lt);
-        String from;
-        String select;
-        TableInfo right = null;
-        if (req.right() == null || req.right().isBlank()) {
-            from = lt + " " + la;
-            select = la + ".*";
-        } else {
-            right = SampleService.findTable(tables, req.right());
-            String kind = req.joinKind() == null ? "INNER" : req.joinKind().trim().toUpperCase(Locale.ROOT);
-            if (!KINDS.contains(kind)) {
-                throw new SqlEngineException("조인 종류는 INNER, LEFT, RIGHT, FULL 중 하나여야 합니다");
-            }
-            String rt = JdbcEngine.quote(right.name());
-            String ra = alias(req.rightAlias(), rt);
-            String lc = JdbcEngine.quote(SampleService.findColumn(left, req.leftColumn()));
-            String rc = JdbcEngine.quote(SampleService.findColumn(right, req.rightColumn()));
-            from = lt + " " + la + " " + (kind.equals("INNER") ? "INNER" : kind + " OUTER") + " JOIN " + rt + " " + ra
-                    + " ON " + la + "." + lc + " = " + ra + "." + rc;
-            select = la + ".*, " + ra + ".*";
-        }
+        List<FromChain.Part> parts = FromChain.whole(tables, req.left(), req.leftSubquery(), req.leftAlias(), req.prior(),
+                req.right(), req.rightSubquery(), req.rightAlias(), req.joinKind(), req.on(), req.cross(),
+                req.leftColumn(), req.rightColumn());
+        String from = FromChain.from(engine, parts, 0);
+        boolean joined = parts.size() > 1;
+        // 대표 행: 왼쪽 열들, 나눔 표시 열, 마지막 항목의 열. 나눔 표시로 왼쪽·오른쪽 열을 가른다.
+        List<FromChain.Part> leftParts = joined ? parts.subList(0, parts.size() - 1) : parts;
+        String select = joined
+                ? FromChain.all(leftParts) + ", 0 AS \"SQLP_MID\", " + parts.get(parts.size() - 1).alias() + ".*"
+                : FromChain.all(parts);
         String where = judged ? " WHERE (" + req.where() + "\n)" : "";
 
         // 1) 그룹: 기준 값, 집계 값, 행 수, HAVING 판정, 전체 그룹 수
@@ -131,11 +115,20 @@ public class GroupService {
         QueryResult m = engine.execute(memberSql.toString(), keys.isEmpty() ? MEMBERS : MEMBER_CANDIDATES,
                 SampleService.TIMEOUT_SECONDS);
         int userCols = m.columns().size() - keys.size();
+        List<String> memberCols = m.columns().subList(0, userCols);
+        int mid = joined ? memberCols.indexOf("SQLP_MID") : memberCols.size();
+        if (mid < 0) {
+            throw new SqlEngineException("대표 행의 열을 나누지 못했습니다");
+        }
         Map<List<Object>, List<List<Object>>> byKey = new HashMap<>();
         for (List<Object> row : m.rows()) {
             List<List<Object>> bucket = byKey.computeIfAbsent(normalize(row.subList(userCols, row.size())), k -> new ArrayList<>());
             if (bucket.size() < MEMBERS) {
-                bucket.add(row.subList(0, userCols));
+                List<Object> cells = new ArrayList<>(row.subList(0, mid));
+                if (joined) {
+                    cells.addAll(row.subList(mid + 1, userCols));
+                }
+                bucket.add(cells);
             }
         }
 
@@ -150,16 +143,11 @@ public class GroupService {
             groups.add(new Group(keyValues, row.subList(k, k + a), ((Number) row.get(k + a)).longValue(), keep, members));
             total = ((Number) row.get(row.size() - 1)).intValue();
         }
-        int leftCount = left.columns().size();
-        List<String> memberCols = m.columns().subList(0, userCols);
-        SampleService.Side leftSide = new SampleService.Side(left.name(), memberCols.subList(0, Math.min(leftCount, memberCols.size())));
-        SampleService.Side rightSide = right == null ? null
-                : new SampleService.Side(right.name(), memberCols.subList(Math.min(leftCount, memberCols.size()), memberCols.size()));
+        SampleService.Side leftSide = new SampleService.Side(FromChain.names(leftParts), memberCols.subList(0, mid));
+        SampleService.Side rightSide = joined
+                ? new SampleService.Side(parts.get(parts.size() - 1).name(), memberCols.subList(mid + 1, memberCols.size()))
+                : null;
         return new GroupSample(leftSide, rightSide, keys, aggregates, total, groups);
-    }
-
-    private static String alias(String alias, String quotedTable) {
-        return alias == null || alias.isBlank() ? quotedTable : WhereGuard.alias(alias);
     }
 
     private static void checked(String expr, String emptyMessage) {

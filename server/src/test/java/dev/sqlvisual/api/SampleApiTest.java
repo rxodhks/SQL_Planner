@@ -394,4 +394,230 @@ class SampleApiTest {
                 .andExpect(status().isBadRequest());
         org.assertj.core.api.Assertions.assertThat(manager.current().execute("SELECT COUNT(*) FROM S_ORDERS", 1).rows().get(0).get(0).toString()).isEqualTo("6");
     }
+
+    // ---- SELECT 결과 컬럼: DB가 대표 행마다 계산한 값 ----
+
+    @Test
+    void tableSampleWithoutSelectHasNoValues() throws Exception {
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.values").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test
+    void tableSampleComputesSelectExpressionsForTheSameRows() throws Exception {
+        String body = call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\","
+                + "\"select\":[\"o.ORDER_NO * 10\",\"CASE WHEN o.CUSTOMER_ID IS NULL THEN 'none' ELSE o.CUSTOMER_ID END\"]}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns", contains("ORDER_NO", "CUSTOMER_ID")))
+                .andExpect(jsonPath("$.values", hasSize(5)))
+                .andReturn().getResponse().getContentAsString();
+        java.util.List<java.util.List<Object>> rows = com.jayway.jsonpath.JsonPath.read(body, "$.rows");
+        java.util.List<java.util.List<Object>> values = com.jayway.jsonpath.JsonPath.read(body, "$.values");
+        for (int i = 0; i < rows.size(); i++) {
+            org.assertj.core.api.Assertions.assertThat(((Number) values.get(i).get(0)).intValue())
+                    .isEqualTo(((Number) rows.get(i).get(0)).intValue() * 10);
+            Object customer = rows.get(i).get(1);
+            org.assertj.core.api.Assertions.assertThat(values.get(i).get(1)).isEqualTo(customer == null ? "none" : customer);
+        }
+    }
+
+    @Test
+    void selectValuesComeWithWhereAndOrderBy() throws Exception {
+        String body = call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":null,\"where\":\"ORDER_NO > 2\","
+                + "\"orderBy\":[{\"expr\":\"ORDER_NO\",\"dir\":\"DESC\"}],\"select\":[\"ORDER_NO + 100\"]}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.keep", hasSize(5)))
+                .andExpect(jsonPath("$.rank", hasSize(5)))
+                .andExpect(jsonPath("$.values", hasSize(5)))
+                .andReturn().getResponse().getContentAsString();
+        java.util.List<java.util.List<Object>> rows = com.jayway.jsonpath.JsonPath.read(body, "$.rows");
+        java.util.List<java.util.List<Object>> values = com.jayway.jsonpath.JsonPath.read(body, "$.values");
+        for (int i = 0; i < rows.size(); i++) {
+            org.assertj.core.api.Assertions.assertThat(((Number) values.get(i).get(0)).intValue())
+                    .isEqualTo(((Number) rows.get(i).get(0)).intValue() + 100);
+        }
+    }
+
+    @Test
+    void joinSampleComputesSelectExpressionsForPairsAndRowsWithoutPartners() throws Exception {
+        String body = call("/api/sample/join", "{\"left\":\"S_ORDERS\",\"right\":\"S_CUSTOMERS\","
+                + "\"leftColumn\":\"CUSTOMER_ID\",\"rightColumn\":\"CUSTOMER_ID\",\"leftAlias\":\"o\",\"rightAlias\":\"c\","
+                + "\"select\":[\"o.ORDER_NO\",\"NVL(c.NAME, '-')\"]}")
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        java.util.List<java.util.Map<String, Object>> matched = com.jayway.jsonpath.JsonPath.read(body, "$.matched");
+        org.assertj.core.api.Assertions.assertThat(matched).isNotEmpty();
+        for (var pair : matched) {
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> left = (java.util.List<Object>) pair.get("left");
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> right = (java.util.List<Object>) pair.get("right");
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> values = (java.util.List<Object>) pair.get("values");
+            org.assertj.core.api.Assertions.assertThat(values).containsExactly(left.get(0), right.get(1));
+        }
+        java.util.List<java.util.List<Object>> leftOnly = com.jayway.jsonpath.JsonPath.read(body, "$.leftOnly");
+        java.util.List<java.util.List<Object>> leftOnlyValues = com.jayway.jsonpath.JsonPath.read(body, "$.leftOnlyValues");
+        org.assertj.core.api.Assertions.assertThat(leftOnlyValues).hasSize(leftOnly.size());
+        for (int i = 0; i < leftOnly.size(); i++) {
+            org.assertj.core.api.Assertions.assertThat(leftOnlyValues.get(i).get(1)).isEqualTo("-");
+        }
+        java.util.List<java.util.List<Object>> rightOnlyValues = com.jayway.jsonpath.JsonPath.read(body, "$.rightOnlyValues");
+        org.assertj.core.api.Assertions.assertThat(rightOnlyValues).hasSize(1);
+        org.assertj.core.api.Assertions.assertThat(rightOnlyValues.get(0).get(0)).isNull();
+        org.assertj.core.api.Assertions.assertThat(rightOnlyValues.get(0).get(1)).isEqualTo("d");
+    }
+
+    @Test
+    void selectExpressionsAreCheckedLikeConditions() throws Exception {
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"select\":[\"(SELECT 1 FROM FINAL TABLE (DELETE FROM S_ORDERS))\"]}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(WhereGuard.PREFIX + "DELETE"));
+        org.assertj.core.api.Assertions.assertThat(manager.current().execute("SELECT COUNT(*) FROM S_ORDERS", 1).rows().get(0).get(0).toString()).isEqualTo("6");
+    }
+
+    // ── JOIN 종류: 사용자가 쓴 ON 조건, CROSS, 세 테이블 이상, 셀프 조인, 인라인 뷰 ──
+
+    private static final String OC = "\"left\":\"S_ORDERS\",\"leftAlias\":\"o\",\"right\":\"S_CUSTOMERS\",\"rightAlias\":\"c\"";
+
+    @Test
+    void onConditionWithAndIsJudgedByTheDatabase() throws Exception {
+        String b = body("/api/sample/join", "{" + OC + ",\"on\":\"o.CUSTOMER_ID = c.CUSTOMER_ID AND c.NAME <> 'b'\"}");
+        java.util.List<Object> names = com.jayway.jsonpath.JsonPath.read(b, "$.matched[*].right[1]");
+        org.assertj.core.api.Assertions.assertThat(names).as(b).isNotEmpty().doesNotContain("b");
+        // C2 고객의 이름이 b이므로 주문 2는 짝이 없다. 고객 C2도 짝이 없다.
+        java.util.List<Object> rightOnly = com.jayway.jsonpath.JsonPath.read(b, "$.rightOnly[*][0]");
+        org.assertj.core.api.Assertions.assertThat(rightOnly).as(b).contains("C2");
+    }
+
+    @Test
+    void nonEqualityConditionPairsEveryRowThatFits() throws Exception {
+        String b = body("/api/sample/join", "{" + OC + ",\"on\":\"o.ORDER_NO = 1 AND c.CUSTOMER_ID >= 'C3'\"}");
+        java.util.List<java.util.Map<String, java.util.List<Object>>> matched = com.jayway.jsonpath.JsonPath.read(b, "$.matched");
+        org.assertj.core.api.Assertions.assertThat(matched).as(b).hasSize(2);
+        for (var pair : matched) {
+            org.assertj.core.api.Assertions.assertThat(pair.get("left").get(0)).isEqualTo(1);
+            org.assertj.core.api.Assertions.assertThat((String) pair.get("right").get(0)).isIn("C3", "C4");
+        }
+    }
+
+    @Test
+    void crossJoinPairsRowsWithoutACondition() throws Exception {
+        String b = body("/api/sample/join", "{" + OC + ",\"cross\":true}");
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<java.util.List<Object>>read(b, "$.matched")).as(b).hasSize(5);
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<java.util.List<Object>>read(b, "$.leftOnly")).as(b).isEmpty();
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<java.util.List<Object>>read(b, "$.rightOnly")).as(b).isEmpty();
+    }
+
+    @Test
+    void crossJoinWithWhereJudgesEachPair() throws Exception {
+        String b = body("/api/sample/join", "{" + OC + ",\"cross\":true,\"where\":\"o.CUSTOMER_ID = c.CUSTOMER_ID\"}");
+        java.util.List<java.util.Map<String, Object>> matched = com.jayway.jsonpath.JsonPath.read(b, "$.matched");
+        for (var pair : matched) {
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> left = (java.util.List<Object>) pair.get("left");
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> right = (java.util.List<Object>) pair.get("right");
+            org.assertj.core.api.Assertions.assertThat(truthy(pair.get("keep"))).as(b).isEqualTo(java.util.Objects.equals(left.get(1), right.get(0)));
+        }
+    }
+
+    @Test
+    void selfJoinUsesTwoAliasesOfTheSameTable() throws Exception {
+        String b = body("/api/sample/join", "{\"left\":\"S_ORDERS\",\"leftAlias\":\"a\",\"right\":\"S_ORDERS\",\"rightAlias\":\"b\","
+                + "\"on\":\"a.CUSTOMER_ID = b.CUSTOMER_ID AND a.ORDER_NO < b.ORDER_NO\"}");
+        java.util.List<java.util.Map<String, java.util.List<Object>>> matched = com.jayway.jsonpath.JsonPath.read(b, "$.matched");
+        org.assertj.core.api.Assertions.assertThat(matched).as(b).hasSize(1);
+        org.assertj.core.api.Assertions.assertThat(matched.get(0).get("left").get(0)).isEqualTo(1);
+        org.assertj.core.api.Assertions.assertThat(matched.get(0).get("right").get(0)).isEqualTo(4);
+    }
+
+    @Test
+    void threeTablesJoinTheEarlierResultToTheNextTable() throws Exception {
+        sql("DROP TABLE IF EXISTS S_ITEMS");
+        sql("CREATE TABLE S_ITEMS(ORDER_NO NUMBER, ITEM VARCHAR2(10))");
+        sql("INSERT INTO S_ITEMS VALUES (1,'pen'),(1,'ink'),(3,'cup'),(99,'lost')");
+        manager.current().commit();
+        String b = body("/api/sample/join", "{\"left\":\"S_ORDERS\",\"leftAlias\":\"o\","
+                + "\"prior\":[{\"table\":\"S_CUSTOMERS\",\"alias\":\"c\",\"kind\":\"INNER\",\"on\":\"o.CUSTOMER_ID = c.CUSTOMER_ID\"}],"
+                + "\"right\":\"S_ITEMS\",\"rightAlias\":\"i\",\"on\":\"i.ORDER_NO = o.ORDER_NO\",\"where\":\"c.NAME = 'a'\"}");
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<String>read(b, "$.left.table")).isEqualTo("S_ORDERS ⋈ S_CUSTOMERS");
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<java.util.List<Object>>read(b, "$.left.columns")).hasSize(4);
+        java.util.List<java.util.Map<String, Object>> matched = com.jayway.jsonpath.JsonPath.read(b, "$.matched");
+        org.assertj.core.api.Assertions.assertThat(matched).as(b).isNotEmpty();
+        for (var pair : matched) {
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> left = (java.util.List<Object>) pair.get("left");
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> right = (java.util.List<Object>) pair.get("right");
+            org.assertj.core.api.Assertions.assertThat(left).hasSize(4);
+            org.assertj.core.api.Assertions.assertThat(right.get(0)).isEqualTo(left.get(0));
+            org.assertj.core.api.Assertions.assertThat(truthy(pair.get("keep"))).isEqualTo("a".equals(left.get(3)));
+        }
+        // 고객이 없는 주문(C9, NULL)은 앞 조인(INNER)에서 이미 빠지므로 왼쪽 행이 아니다.
+        java.util.List<Object> leftOnly = com.jayway.jsonpath.JsonPath.read(b, "$.leftOnly[*][0]");
+        org.assertj.core.api.Assertions.assertThat(leftOnly).as(b).doesNotContain(5, 6);
+        java.util.List<Object> rightOnly = com.jayway.jsonpath.JsonPath.read(b, "$.rightOnly[*][1]");
+        org.assertj.core.api.Assertions.assertThat(rightOnly).as(b).containsExactly("lost");
+    }
+
+    @Test
+    void laterItemsNeedAConditionUnlessCross() throws Exception {
+        call("/api/sample/join", "{\"left\":\"S_ORDERS\",\"leftAlias\":\"o\",\"prior\":[{\"table\":\"S_CUSTOMERS\",\"alias\":\"c\",\"kind\":\"LEFT\"}],"
+                + "\"right\":\"S_ORDERS\",\"rightAlias\":\"p\",\"cross\":true}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("S_CUSTOMERS를 잇는 ON 조건이 없습니다"));
+    }
+
+    @Test
+    void inlineViewIsSampledLikeATable() throws Exception {
+        String b = body("/api/sample/table", "{\"table\":\"v\",\"alias\":\"v\","
+                + "\"subquery\":\"SELECT CUSTOMER_ID, COUNT(*) AS N FROM S_ORDERS GROUP BY CUSTOMER_ID\",\"where\":\"v.N > 1\"}");
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<String>read(b, "$.table")).isEqualTo("v");
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<java.util.List<Object>>read(b, "$.columns")).containsExactly("CUSTOMER_ID", "N");
+        java.util.List<java.util.List<Object>> rows = com.jayway.jsonpath.JsonPath.read(b, "$.rows");
+        java.util.List<Object> keep = com.jayway.jsonpath.JsonPath.read(b, "$.keep");
+        for (int i = 0; i < rows.size(); i++) {
+            org.assertj.core.api.Assertions.assertThat(truthy(keep.get(i))).as(b).isEqualTo(((Number) rows.get(i).get(1)).intValue() > 1);
+        }
+    }
+
+    @Test
+    void inlineViewCanBeJoined() throws Exception {
+        String b = body("/api/sample/join", "{\"left\":\"S_CUSTOMERS\",\"leftAlias\":\"c\",\"right\":\"v\",\"rightAlias\":\"v\","
+                + "\"rightSubquery\":\"SELECT CUSTOMER_ID, COUNT(*) AS N FROM S_ORDERS GROUP BY CUSTOMER_ID\","
+                + "\"on\":\"v.CUSTOMER_ID = c.CUSTOMER_ID\"}");
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<String>read(b, "$.right.table")).isEqualTo("v");
+        java.util.List<Object> c1 = com.jayway.jsonpath.JsonPath.read(b, "$.matched[?(@.left[0] == 'C1')].right[1]");
+        org.assertj.core.api.Assertions.assertThat(c1).as(b).containsExactly(2);
+    }
+
+    @Test
+    void subqueryRunsOnItsOwnWithItsRowCount() throws Exception {
+        call("/api/sample/subquery", "{\"sql\":\"SELECT CUSTOMER_ID FROM S_CUSTOMERS WHERE NAME IN ('a', 'b') ORDER BY CUSTOMER_ID\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns", contains("CUSTOMER_ID")))
+                .andExpect(jsonPath("$.rows[*][0]", contains("C1", "C2")))
+                .andExpect(jsonPath("$.total").value(2));
+    }
+
+    @Test
+    void subqueryMustBeAReadOnlyQuery() throws Exception {
+        call("/api/sample/subquery", "{\"sql\":\"SELECT 1 FROM FINAL TABLE (DELETE FROM S_ORDERS)\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(WhereGuard.PREFIX + "DELETE"));
+        call("/api/sample/subquery", "{\"sql\":\"1) UNION ALL (SELECT 1 FROM DUAL\"}")
+                .andExpect(status().isBadRequest());
+        call("/api/sample/subquery", "{\"sql\":\"VALUES 1\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("서브쿼리는 SELECT나 WITH로 시작해야 합니다"));
+        org.assertj.core.api.Assertions.assertThat(manager.current().execute("SELECT COUNT(*) FROM S_ORDERS", 1).rows().get(0).get(0).toString()).isEqualTo("6");
+    }
+
+    @Test
+    void correlatedSubqueryCannotRunAlone() throws Exception {
+        call("/api/sample/subquery", "{\"sql\":\"SELECT 1 FROM S_ORDERS o WHERE o.CUSTOMER_ID = c.CUSTOMER_ID\"}")
+                .andExpect(status().isBadRequest());
+    }
 }

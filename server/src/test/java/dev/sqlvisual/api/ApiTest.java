@@ -57,6 +57,9 @@ class ApiTest {
     @MockitoBean
     DmlPreviewService dmlPreviewService;
 
+    @MockitoBean
+    LimitService limitService;
+
     SqlEngine engine = mock(SqlEngine.class);
 
     @BeforeEach

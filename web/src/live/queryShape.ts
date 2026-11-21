@@ -4,7 +4,10 @@ import type { TableInfo } from '../api'
 
 /** 캔버스에 놓일 테이블 자리 하나. */
 export type Slot =
-  | { kind: 'table'; table: TableInfo; alias: string | null }
+  /** subquery가 있으면 인라인 뷰(FROM 속 서브쿼리). 컬럼은 DB가 실행해 알려 준 것. */
+  | { kind: 'table'; table: TableInfo; alias: string | null; subquery?: string }
+  /** 인라인 뷰를 썼지만 아직 컬럼을 모른다(실행 중이거나 쓰는 중). closed: 괄호를 닫았는지 */
+  | { kind: 'derived'; sql: string; alias: string | null; closed: boolean }
   /** 이름을 치는 중(어떤 테이블 이름의 앞부분) */
   | { kind: 'typing'; text: string }
   /** 테이블 목록에 없는 이름(dual 같은 시스템 테이블 포함). 미리 볼 수 없다. */
@@ -16,13 +19,36 @@ export type Slot =
 
 export type JoinKind = 'LEFT' | 'INNER' | 'RIGHT' | 'FULL'
 
+/** 조인을 쓴 모양. COMMA는 FROM a, b(조건 없이 모든 조합). */
+export type JoinHow = 'ON' | 'USING' | 'NATURAL' | 'CROSS' | 'COMMA'
+
 export type JoinShape = {
   kind: JoinKind
+  how: JoinHow
   table: Slot
-  /** left는 기준 테이블 컬럼, right는 조인 테이블 컬럼(둘 다 실제 이름). 완성 전에는 null. */
+  /** 조건·식에서 이 테이블을 부르는 이름(별칭 또는 쓴 테이블 이름) */
+  call: string | null
+  /** 컬럼 하나끼리 =로 이은 조건이면 강조할 두 컬럼(left는 앞 테이블, right는 이 테이블). 아니면 null. */
   on: { left: string; right: string } | null
+  /** DB에 보낼 짝 조건(USING·NATURAL은 같은 뜻의 = 조건으로 바꾼 것). 아직 쓰는 중이면 null. */
+  cond: string | null
+  /** 조건 없이 모든 조합(CROSS JOIN, 쉼표, 공통 컬럼 없는 NATURAL) */
+  cross: boolean
+  /** USING·NATURAL로 합쳐지는 컬럼. 결과에서 한 번만 나오고, 한정자 없이 쓰면 expr(COALESCE)와 같다. */
+  using: { name: string; expr: string }[]
   /** 조건을 다 쓴 것 같은데 이름이 맞지 않을 때 그 이유. 아직 쓰는 중이면 null. */
   issue: string | null
+}
+
+/** 짝을 정할 수 있는 조인인지(테이블을 알고, 조건을 다 썼거나 조건이 필요 없다). */
+export const joinReady = (j: JoinShape | null | undefined): boolean =>
+  !!j && j.table.kind === 'table' && !j.issue && (j.cross || j.cond !== null)
+
+/** WHERE 속 서브쿼리. role은 쓰인 자리, correlated는 바깥 테이블을 불러 따로 실행할 수 없는지. */
+export type SubqueryUse = {
+  sql: string
+  role: 'IN' | 'NOT IN' | 'EXISTS' | 'NOT EXISTS' | 'ANY' | 'ALL' | 'SCALAR' | 'OTHER'
+  correlated: boolean
 }
 
 /** WHERE 절. text는 쓴 그대로의 조건, baseCall/joinCall은 조건에서 테이블을 부르는 이름(별칭 또는 쓴 테이블 이름). */
@@ -32,12 +58,16 @@ export type WhereShape = {
   complete: boolean
   /** 입력 중에 미리 실행하지 않는 조건이면 걸린 단어 */
   blocked: string | null
+  /** 아직 미리 보여 주지 않는 모양이면 그 이유(이때는 DB에 묻지 않는다) */
+  unsupported: string | null
   baseCall: string | null
   joinCall: string | null
+  /** 조건 속 서브쿼리(IN, EXISTS, 비교 등) */
+  subqueries: SubqueryUse[]
 }
 
-/** SELECT에서 고른 컬럼. 'all'은 전부. null이면 아직 고르지 않음(전부 보통으로 보인다). */
-export type Picked = { base: 'all' | string[]; join: 'all' | string[] }
+/** SELECT에서 고른 컬럼. 'all'은 전부. null이면 아직 고르지 않음(전부 보통으로 보인다). prior는 가운데 조인 테이블들. */
+export type Picked = { base: 'all' | string[]; join: 'all' | string[]; prior?: ('all' | string[])[] }
 
 export type OrderItem = { expr: string; dir: 'ASC' | 'DESC' | null; nulls: 'FIRST' | 'LAST' | null }
 
@@ -84,6 +114,34 @@ export type DmlShape = {
   blocked: string | null
 }
 
+/** SELECT 결과 컬럼 하나. expr는 DB에 보낼 식(*는 컬럼으로 펼친 것), label은 결과에서의 이름. */
+export type OutputItem = { expr: string; label: string; computed: boolean }
+
+/** SELECT 목록. unsupported: 대표 행으로는 바르게 계산할 수 없는 컬럼이 있으면 그 이유. */
+export type OutputShape = {
+  items: OutputItem[]
+  complete: boolean
+  blocked: string | null
+  unsupported: string | null
+  /** 식에서 테이블을 부르는 이름(별칭 또는 쓴 테이블 이름) */
+  call: string | null
+  joinCall: string | null
+  /** 스칼라 서브쿼리를 쓴 항목이 있는지 */
+  scalarSubquery: boolean
+}
+
+/**
+ * 행 개수 제한. count가 null이면 OFFSET만 쓴 것(뒤는 모두 남는다).
+ * ROWNUM은 ORDER BY보다 먼저 적용된다. issue는 쓴 대로 실행하면 놀랄 만한 점.
+ */
+export type LimitShape = {
+  count: number | null
+  offset: number
+  syntax: 'FETCH' | 'LIMIT' | 'ROWNUM'
+  complete: boolean
+  issue: string | null
+}
+
 export type QueryShape =
   | { state: 'empty' }
   | DmlShape
@@ -91,11 +149,18 @@ export type QueryShape =
   | {
       state: 'select'
       base: Slot
+      /** 조건·식에서 기준 테이블을 부르는 이름 */
+      baseCall: string | null
+      /** 셋 이상 이을 때 마지막 조인 앞의 조인들(차례대로). 마지막 조인은 join. */
+      prior: JoinShape[]
       join: JoinShape | null
       where: WhereShape | null
       order: OrderShape | null
       picked: Picked | null
       group: GroupShape | null
+      output: OutputShape | null
+      distinct: boolean
+      limit: LimitShape | null
       note: string | null
     }
 
@@ -335,31 +400,32 @@ function findByName<T extends { name: string }>(items: T[], part: NamePart): T |
   return items.find((i) => i.name === part.text) ?? (part.quoted ? null : items.find((i) => sameName(part, i.name)) ?? null)
 }
 
-type JoinStart = { kind: JoinKind | 'CROSS' | 'NATURAL'; next: number }
+type JoinStart = { how: 'ON' | 'CROSS' | 'NATURAL'; kind: JoinKind; next: number }
 
 /** i 위치에서 조인 키워드를 읽는다. JOIN까지 쓰지 않았으면 null. */
 function readJoinStart(ts: Tok[], i: number): JoinStart | null {
   let j = i
-  let kind: JoinStart['kind'] = 'INNER'
-  const w = word(ts[j])
+  let kind: JoinKind = 'INNER'
+  let how: JoinStart['how'] = 'ON'
+  let w = word(ts[j])
   if (w === 'NATURAL') {
-    kind = 'NATURAL'
+    how = 'NATURAL'
     j++
-    if (['LEFT', 'RIGHT', 'FULL', 'INNER'].includes(word(ts[j]) ?? '')) j++
-    if (word(ts[j]) === 'OUTER') j++
-  } else if (w === 'LEFT' || w === 'RIGHT' || w === 'FULL') {
+    w = word(ts[j])
+  }
+  if (w === 'LEFT' || w === 'RIGHT' || w === 'FULL') {
     kind = w
     j++
     if (word(ts[j]) === 'OUTER') j++
   } else if (w === 'INNER') {
     j++
-  } else if (w === 'CROSS') {
-    kind = 'CROSS'
+  } else if (w === 'CROSS' && how === 'ON') {
+    how = 'CROSS'
     j++
   } else if (w !== 'JOIN') {
     return null
   }
-  return word(ts[j]) === 'JOIN' ? { kind, next: j + 1 } : null
+  return word(ts[j]) === 'JOIN' ? { how, kind, next: j + 1 } : null
 }
 
 const isJoinWord = (t: Tok | undefined) => ['JOIN', 'LEFT', 'RIGHT', 'FULL', 'INNER', 'CROSS', 'NATURAL'].includes(word(t) ?? '')
@@ -367,13 +433,41 @@ const isJoinWord = (t: Tok | undefined) => ['JOIN', 'LEFT', 'RIGHT', 'FULL', 'IN
 /** FROM/JOIN 뒤 테이블 자리와 별칭을 읽는다. */
 const written = (p: NamePart) => (p.quoted ? `"${p.text.replace(/"/g, '""')}"` : p.text)
 
-function readTable(ts: Tok[], i: number, tables: TableInfo[]): { slot: Slot; next: number; note: string | null; call: string | null } {
+/** 괄호 속이 조회 문장(SELECT·WITH)이면 주석을 뺀 그 문장 */
+function subqueryText(doc: string, t: Tok | undefined): string | null {
+  if (!t || t.type !== 'parens') return null
+  const inner = stripComments(parensInner(doc, t)).trim()
+  return /^\(*\s*(SELECT|WITH)\b/i.test(inner) ? inner : null
+}
+
+/** 인라인 뷰의 컬럼: 서브쿼리 글자 → DB가 알려 준 컬럼 */
+export type DerivedColumns = ReadonlyMap<string, TableInfo['columns']>
+const NO_DERIVED: DerivedColumns = new Map()
+
+function readTable(
+  doc: string,
+  ts: Tok[],
+  i: number,
+  tables: TableInfo[],
+  derived: DerivedColumns = NO_DERIVED,
+): { slot: Slot; next: number; note: string | null; call: string | null } {
   const t = ts[i]
   if (t?.type === 'parens') {
     let next = i + 1
     if (word(ts[next]) === 'AS') next++
-    if (isName(ts[next])) next++
-    return { slot: { kind: 'none' }, next, note: later('서브쿼리'), call: null }
+    let alias: string | null = null
+    let call: string | null = null
+    const a = ts[next]
+    if (isName(a) && a.parts.length === 1 && !a.open) {
+      alias = a.parts[0].text
+      call = written(a.parts[0])
+      next++
+    }
+    const sql = subqueryText(doc, t)
+    if (!sql) return { slot: { kind: 'none' }, next, note: later('FROM 괄호'), call: null }
+    const columns = t.closed ? derived.get(sql) : undefined
+    if (columns) return { slot: { kind: 'table', table: { name: alias ?? '인라인 뷰', columns }, alias, subquery: sql }, next, note: null, call }
+    return { slot: { kind: 'derived', sql, alias, closed: t.closed }, next, note: null, call }
   }
   if (!isName(t) || t.open) {
     return { slot: t && isName(t) ? { kind: 'typing', text: t.parts.map((p) => p.text).join('.') } : { kind: 'waiting' }, next: isName(t) ? i + 1 : i, note: null, call: null }
@@ -397,90 +491,127 @@ function readTable(ts: Tok[], i: number, tables: TableInfo[]): { slot: Slot; nex
   return { slot: { kind: partial ? 'typing' : 'unknown', text: last.text }, next, note: null, call: null }
 }
 
-type Side = 'base' | 'join'
+type TableSlot = Extract<Slot, { kind: 'table' }>
+/** FROM에 놓인 테이블 하나와 그 테이블을 부르는 이름 */
+type Scoped = { slot: TableSlot; call: string | null }
 
 const startsWithName = (part: NamePart, actual: string) =>
   part.quoted ? actual.startsWith(part.text) : actual.toUpperCase().startsWith(part.text.toUpperCase())
 
-type Resolved = { side: Side; column: string } | { ambiguous: string } | { problem: string }
+type Resolved = { side: number; column: string } | { ambiguous: string } | { problem: string }
+
+const callName = (s: Scoped) => s.slot.alias ?? s.slot.table.name
+/** 식에서 이 테이블을 부를 때 쓰는 글자(별칭 없는 인라인 뷰는 서버가 붙이는 이름) */
+const refName = (s: Scoped) => s.call ?? (s.slot.subquery ? '"SQLP_V"' : ident(s.slot.table.name))
 
 /**
- * ON 조건의 컬럼 하나를 어느 테이블의 어떤 컬럼인지로 푼다.
+ * 조건의 컬럼 하나를 어느 테이블(sides의 위치)의 어떤 컬럼인지로 푼다.
  * 아직 쓰는 중(어떤 이름의 앞부분)이면 null, 이름이 맞지 않으면 problem에 이유.
  */
-function resolveColumn(t: Tok | undefined, sides: Record<Side, Extract<Slot, { kind: 'table' }>>): Resolved | null {
+function resolveColumn(t: Tok | undefined, sides: Scoped[]): Resolved | null {
   if (!isName(t) || t.open) return null
   const col = t.parts[t.parts.length - 1]
   const qualifier = t.parts.length >= 2 ? t.parts[t.parts.length - 2] : null
-  const sideNames: Side[] = ['base', 'join']
-  const callName = (s: Side) => sides[s].alias ?? sides[s].table.name
   if (qualifier) {
-    const side = sideNames.find((s) => sameName(qualifier, callName(s)))
-    if (!side) {
-      const aliased = sideNames.find((s) => sides[s].alias && sameName(qualifier, sides[s].table.name))
+    const side = sides.findIndex((s) => sameName(qualifier, callName(s)))
+    if (side < 0) {
+      const aliased = sides.find((s) => s.slot.alias && sameName(qualifier, s.slot.table.name))
       if (aliased) {
-        const alias = sides[aliased].alias!
-        const found = findByName(sides[aliased].table.columns, col)
+        const alias = aliased.slot.alias!
+        const found = findByName(aliased.slot.table.columns, col)
         return { problem: `${qualifier.text}에는 별칭 ${alias}를 붙였으므로 ${alias}.${found?.name ?? col.text}로 써야 합니다` }
       }
-      if (sideNames.some((s) => startsWithName(qualifier, callName(s)))) return null
-      return { problem: `${qualifier.text}라는 테이블이나 별칭이 없습니다 (${sideNames.map(callName).join(', ')} 중에서 쓰세요)` }
+      if (sides.some((s) => startsWithName(qualifier, callName(s)))) return null
+      return { problem: `${qualifier.text}라는 테이블이나 별칭이 없습니다 (${sides.map(callName).join(', ')} 중에서 쓰세요)` }
     }
-    const found = findByName(sides[side].table.columns, col)
+    const found = findByName(sides[side].slot.table.columns, col)
     if (found) return { side, column: found.name }
-    if (sides[side].table.columns.some((c) => startsWithName(col, c.name))) return null
-    return { problem: `${sides[side].table.name}에 ${col.text} 컬럼이 없습니다` }
+    if (sides[side].slot.table.columns.some((c) => startsWithName(col, c.name))) return null
+    return { problem: `${sides[side].slot.table.name}에 ${col.text} 컬럼이 없습니다` }
   }
-  const hits = sideNames
-    .map((s) => ({ side: s, found: findByName(sides[s].table.columns, col) }))
-    .filter((h) => h.found)
-  if (hits.length === 2) return { ambiguous: hits[0].found!.name }
+  const hits = sides.map((s, side) => ({ side, found: findByName(s.slot.table.columns, col) })).filter((h) => h.found)
+  if (hits.length >= 2) return { ambiguous: hits[0].found!.name }
   if (hits.length === 1) return { side: hits[0].side, column: hits[0].found!.name }
-  const typing = sideNames.some(
-    (s) => startsWithName(col, callName(s)) || sides[s].table.columns.some((c) => startsWithName(col, c.name)),
-  )
-  return typing ? null : { problem: `${col.text} 컬럼이 두 테이블 어디에도 없습니다` }
+  const typing = sides.some((s) => startsWithName(col, callName(s)) || s.slot.table.columns.some((c) => startsWithName(col, c.name)))
+  if (typing) return null
+  return { problem: `${col.text} 컬럼이 ${sides.length === 2 ? '두 테이블 어디에도' : '어느 테이블에도'} 없습니다` }
 }
 
-function readOn(
-  cond: Tok[],
-  base: Slot,
-  join: Slot,
-): { on: JoinShape['on']; note: string | null; issue: string | null } {
-  const none = { on: null, note: null, issue: null }
-  if (base.kind !== 'table' || join.kind !== 'table') return none
-  const complex = { on: null, note: later('여러 조건이나 = 아닌 조건'), issue: null }
-  if (cond.some((t) => word(t) === 'AND' || word(t) === 'OR' || word(t) === 'NOT')) return complex
-  const opTok = cond[1]
-  if (opTok && !(opTok.type === 'op' && opTok.text === '=')) return complex
-  if (cond.length > 3) return complex
-  const sides = { base, join }
-  const a = resolveColumn(cond[0], sides)
-  const b = resolveColumn(cond[2], sides)
-  for (const r of [a, b]) {
-    if (r && 'ambiguous' in r) {
-      return { on: null, note: `${r.ambiguous} 컬럼이 두 테이블에 모두 있어 앞에 테이블 이름이나 별칭을 붙여야 합니다`, issue: null }
+type OnRead = { on: JoinShape['on']; cond: string | null; note: string | null; issue: string | null }
+
+/**
+ * ON 조건을 읽는다. 쓴 그대로를 DB에 보낼 조건(cond)으로 두고, 한정자를 붙인 이름은 테이블·컬럼이 맞는지 본다.
+ * 컬럼 하나끼리 =로 이은 조건이면 두 컬럼을 강조할 수 있게 준다.
+ */
+function readOn(doc: string, ct: Tok[], scope: Scoped[], joined: Scoped): OnRead {
+  const none: OnRead = { on: null, cond: null, note: null, issue: null }
+  if (ct.length === 0) return none
+  const sides = [...scope, joined]
+  for (let k = 0; k < ct.length; k++) {
+    const t = ct[k]
+    if (t.type !== 'name' || t.parts.length < 2 || ct[k + 1]?.type === 'parens') continue
+    const r = resolveColumn(t, sides)
+    if (!r) return none
+    if ('problem' in r) return { ...none, issue: r.problem }
+  }
+  if (!looksComplete(ct)) return none
+  const text = sliceText(doc, ct)
+  const blocked = blockedWord(text)
+  if (blocked) return { ...none, note: `데이터를 바꿀 수 있는 조건(${blocked})은 입력 중에 미리 실행하지 않습니다` }
+  let on: JoinShape['on'] = null
+  if (ct.length === 3 && ct[1].type === 'op' && ct[1].text === '=') {
+    const ends = [ct[0], ct[2]].map((t) => (t.type === 'name' && word(t) === null ? resolveColumn(t, sides) : 'value' as const))
+    for (const r of ends) {
+      if (r && r !== 'value' && 'ambiguous' in r) {
+        return { ...none, note: `${r.ambiguous} 컬럼이 여러 테이블에 있어 앞에 테이블 이름이나 별칭을 붙여야 합니다` }
+      }
+      if (r && r !== 'value' && 'problem' in r) return { ...none, issue: r.problem }
+      if (r === null) return none
+    }
+    const [a, b] = ends
+    if (a !== 'value' && b !== 'value' && a && b && 'side' in a && 'side' in b) {
+      const last = sides.length - 1
+      if (a.side === last && b.side !== last) on = { left: b.column, right: a.column }
+      else if (b.side === last && a.side !== last) on = { left: a.column, right: b.column }
     }
   }
-  for (const r of [a, b]) {
-    if (r && 'problem' in r) return { on: null, note: null, issue: r.problem }
-  }
-  if (!a || !b || !('side' in a) || !('side' in b)) return none
-  if (a.side === b.side) return { on: null, note: later('같은 테이블끼리 비교하는 조건'), issue: null }
-  return a.side === 'base'
-    ? { on: { left: a.column, right: b.column }, note: null, issue: null }
-    : { on: { left: b.column, right: a.column }, note: null, issue: null }
+  return { on, cond: text, note: null, issue: null }
 }
 
-/** 지금까지 쓴 SQL에서 커서가 있는 문장의 FROM/JOIN 구조를 읽는다. 쓰다 만 상태도 읽는다. */
-export function readShape(doc: string, cursor: number, tables: TableInfo[]): QueryShape {
+/** USING (컬럼, …)이나 NATURAL의 공통 컬럼을 같은 뜻의 = 조건으로 바꾼다. */
+function usingCond(names: NamePart[], scope: Scoped[], joined: Scoped): { cond: string | null; using: JoinShape['using']; issue: string | null } {
+  const conds: string[] = []
+  const using: JoinShape['using'] = []
+  for (const n of names) {
+    const right = findByName(joined.slot.table.columns, n)
+    if (!right) return { cond: null, using: [], issue: `${joined.slot.table.name}에 ${n.text} 컬럼이 없습니다` }
+    const lefts = scope
+      .map((s) => ({ s, col: findByName(s.slot.table.columns, n) }))
+      .filter((x): x is { s: Scoped; col: { name: string; type: string } } => !!x.col)
+      .map((x) => `${refName(x.s)}.${ident(x.col.name)}`)
+    if (lefts.length === 0) return { cond: null, using: [], issue: `${n.text} 컬럼이 앞 테이블에 없습니다` }
+    const leftRef = lefts.length === 1 ? lefts[0] : `COALESCE(${lefts.join(', ')})`
+    const rightRef = `${refName(joined)}.${ident(right.name)}`
+    conds.push(`${leftRef} = ${rightRef}`)
+    using.push({ name: right.name, expr: `COALESCE(${[...lefts, rightRef].join(', ')})` })
+  }
+  return { cond: conds.join(' AND '), using, issue: null }
+}
+
+/**
+ * 지금까지 쓴 SQL에서 커서가 있는 문장의 FROM/JOIN 구조를 읽는다. 쓰다 만 상태도 읽는다.
+ * derived: 인라인 뷰(FROM 속 서브쿼리)의 컬럼을 DB가 알려 줬으면 그것.
+ */
+export function readShape(doc: string, cursor: number, tables: TableInfo[], derived: DerivedColumns = NO_DERIVED): QueryShape {
   const statement = statementAt(doc, cursor)
   if (!statement) return { state: 'empty' }
   const ts = tokens(doc, statement).filter((t) => !(t.type === 'punct' && t.text === ';'))
   if (ts.length === 0) return { state: 'empty' }
   const first = ts[0]
   const firstWord = first.type === 'name' && first.parts.length === 1 ? first.parts[0].text.toUpperCase() : null
-  if (firstWord === 'WITH') return { state: 'select', base: { kind: 'none' }, join: null, where: null, order: null, picked: null, group: null, note: later('WITH') }
+  if (firstWord === 'WITH') {
+    return { state: 'select', base: { kind: 'none' }, baseCall: null, prior: [], join: null, where: null, order: null, picked: null, group: null, output: null, distinct: false, limit: null, note: later('WITH') }
+  }
   if (firstWord === 'INSERT' || firstWord === 'UPDATE' || firstWord === 'DELETE') {
     return readDml(doc, ts, tables, firstWord) ?? { state: 'other', keyword: firstWord }
   }
@@ -491,53 +622,88 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
     if (n && !note) note = n
   }
   const fromIdx = ts.findIndex((t) => word(t) === 'FROM')
-  for (let k = 1; k < (fromIdx < 0 ? ts.length : fromIdx); k++) {
+  const firstItem = word(ts[1]) ?? plainWord(ts[1])
+  const distinctWord = firstItem === 'DISTINCT' || firstItem === 'UNIQUE'
+  for (let k = distinctWord ? 2 : 1; k < (fromIdx < 0 ? ts.length : fromIdx); k++) {
     const w = word(ts[k])
     if (w && ROW_CLAUSES[w]) noteOnce(later(ROW_CLAUSES[w]))
   }
   if (fromIdx < 0) return { state: 'empty' }
 
-  const baseRead = readTable(ts, fromIdx + 1, tables)
+  const baseRead = readTable(doc, ts, fromIdx + 1, tables, derived)
   noteOnce(baseRead.note)
   const base = baseRead.slot
   let i = baseRead.next
-  let join: JoinShape | null = null
-  let joinCall: string | null = null
 
-  if (ts[i]?.type === 'punct' && (ts[i] as { text: string }).text === ',') {
-    noteOnce(later('쉼표로 잇는 조인'))
-    i = ts.length
-  }
-
-  const start = readJoinStart(ts, i)
-  if (start && base.kind !== 'none') {
-    if (start.kind === 'CROSS' || start.kind === 'NATURAL') {
-      noteOnce(later(`${start.kind} JOIN`))
-      i = ts.length
+  // 조인을 차례로 읽는다. 쉼표도 조건 없는 조인(모든 조합)이다.
+  const joins: JoinShape[] = []
+  const scope: Scoped[] = base.kind === 'table' ? [{ slot: base, call: baseRead.call }] : []
+  while (i < ts.length && base.kind !== 'none') {
+    let how: JoinHow
+    let kind: JoinKind = 'INNER'
+    let next: number
+    if (isComma(ts[i])) {
+      how = 'COMMA'
+      next = i + 1
     } else {
-      const tableRead = readTable(ts, start.next, tables)
-      noteOnce(tableRead.note)
-      joinCall = tableRead.call
-      i = tableRead.next
-      let on: JoinShape['on'] = null
-      let issue: string | null = null
-      if (word(ts[i]) === 'USING') {
-        noteOnce(later('USING'))
-        i++
-      } else if (word(ts[i]) === 'ON') {
-        let end = i + 1
-        while (end < ts.length && !isJoinWord(ts[end]) && !CLAUSE_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
-        const read = readOn(ts.slice(i + 1, end), base, tableRead.slot)
-        on = read.on
-        issue = read.issue
-        noteOnce(read.note)
-        i = end
-      }
-      join = { kind: start.kind, table: tableRead.slot, on, issue }
+      const start = readJoinStart(ts, i)
+      if (!start) break
+      how = start.how
+      kind = start.kind
+      next = start.next
     }
+    const tableRead = readTable(doc, ts, next, tables, derived)
+    noteOnce(tableRead.note)
+    i = tableRead.next
+    const slot = tableRead.slot
+    const j: JoinShape = { kind, how, table: slot, call: tableRead.call, on: null, cond: null, cross: how === 'CROSS' || how === 'COMMA', using: [], issue: null }
+    // 앞의 테이블을 모두 알아야 조건의 이름을 맞춰 볼 수 있다.
+    const known = slot.kind === 'table' && scope.length === joins.length + 1
+    const joined: Scoped | null = slot.kind === 'table' ? { slot, call: tableRead.call } : null
+    if (how === 'ON' && word(ts[i]) === 'USING') {
+      j.how = 'USING'
+      const p = ts[i + 1]
+      i += p?.type === 'parens' ? 2 : 1
+      if (known && joined && p?.type === 'parens' && p.closed) {
+        const names = splitList(parensInner(doc, p))
+        if (names.length > 0 && names.every((n) => n !== '')) {
+          const r = usingCond(names.map(part), scope, joined)
+          j.cond = r.cond
+          j.using = r.using
+          j.issue = r.issue
+        }
+      }
+    } else if (how === 'ON' && word(ts[i]) === 'ON') {
+      let end = i + 1
+      while (end < ts.length && !isJoinWord(ts[end]) && !isComma(ts[end]) && !CLAUSE_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
+      if (known && joined) {
+        const r = readOn(doc, ts.slice(i + 1, end), scope, joined)
+        j.on = r.on
+        j.cond = r.cond
+        j.issue = r.issue
+        noteOnce(r.note)
+      }
+      i = end
+    } else if (how === 'NATURAL' && known && joined) {
+      const common = joined.slot.table.columns.filter((c) => scope.some((sc) => sc.slot.table.columns.some((x) => x.name === c.name)))
+      if (common.length === 0) {
+        j.cross = true
+      } else {
+        const r = usingCond(common.map((c) => ({ text: c.name, quoted: true })), scope, joined)
+        j.cond = r.cond
+        j.using = r.using
+      }
+    }
+    joins.push(j)
+    if (joined) scope.push(joined)
   }
+  const join: JoinShape | null = joins.length > 0 ? joins[joins.length - 1] : null
+  const prior = joins.slice(0, -1)
+  const joinCall = join?.call ?? null
 
   let where: WhereShape | null = null
+  let whereCt: Tok[] = []
+  let limit: LimitShape | null = null
   let order: OrderShape | null = null
   let groupRead: { keys: string[]; complete: boolean; text: string } | null = null
   let groupUnsupported = false
@@ -545,7 +711,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
   const selectItems = readSelectItems(doc, ts.slice(1, fromIdx))
   for (; i < ts.length; i++) {
     if (readJoinStart(ts, i)) {
-      noteOnce(later(join ? '두 번째 JOIN' : 'JOIN'))
+      noteOnce(later('WHERE 뒤에 쓴 JOIN'))
       break
     }
     const w = word(ts[i])
@@ -554,14 +720,27 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
       while (end < ts.length && !CLAUSE_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
       const ct = ts.slice(i + 1, end)
       const text = ct.length ? stripComments(doc.slice(ct[0].from, ct[ct.length - 1].to)).trim() : ''
+      const plain = text.replace(/'(?:[^']|'')*'?|"(?:[^"]|"")*"?/g, ' ')
       where = {
         text,
         complete: looksComplete(ct),
         blocked: blockedWord(text),
+        unsupported: /\(\s*\+\s*\)/.test(plain)
+          ? '(+)로 쓴 오라클 바깥 조인은 아직 미리 보여 주지 않습니다. LEFT JOIN … ON으로 쓰면 짝이 보입니다'
+          : null,
         baseCall: baseRead.call,
         joinCall,
+        subqueries: readSubqueries(doc, ct, scope, tables),
       }
+      whereCt = ct
       i = end - 1
+      continue
+    }
+    if ((w === 'OFFSET' || w === 'FETCH' || w === 'LIMIT') && !limit) {
+      const read = readLimit(ts, i)
+      if (read.unsupported) noteOnce(later(read.unsupported))
+      else limit = read.limit
+      i = read.next - 1
       continue
     }
     if (w === 'GROUP' && word(ts[i + 1]) === 'BY' && !groupRead && !groupUnsupported) {
@@ -619,22 +798,310 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
   } else if (having) {
     noteOnce(later('HAVING'))
   }
-  return { state: 'select', base, join, where, order, picked: pick(selectItems, base, join?.table ?? null), group, note }
+  let distinct = distinctWord
+  if (distinct && group) {
+    noteOnce(later('GROUP BY와 함께 쓴 DISTINCT'))
+    distinct = false
+  }
+  // ROWNUM 조건: GROUP BY·DISTINCT는 WHERE를 그대로 DB에 보내므로 그때는 떼어 내지 않는다.
+  if (where && where.complete && !group && !distinct && !limit) {
+    const r = readRownum(doc, whereCt)
+    if (r === 'unsupported') {
+      where = { ...where, unsupported: ROWNUM_SHAPES }
+    } else if (r) {
+      limit = r.limit
+      where = r.rest ? { ...where, text: r.rest, blocked: blockedWord(r.rest) } : null
+    }
+  }
+  if (limit && group) {
+    noteOnce(later('GROUP BY와 함께 쓴 행 개수 제한'))
+    limit = null
+  } else if (limit && distinct) {
+    noteOnce(later('DISTINCT와 함께 쓴 행 개수 제한'))
+    limit = null
+  }
+  const merged = joins.flatMap((j) => j.using)
+  let output = readOutput(doc, ts.slice(distinctWord ? 2 : 1, fromIdx), selectItems, scope, merged, baseRead.call, joinCall)
+  const picked = pick(selectItems, base, prior.map((p) => p.table), join?.table ?? null)
+  // USING·NATURAL로 합친 컬럼은 한정자 없이 쓸 수 있다. DB에 보낼 식에서는 같은 뜻의 COALESCE(…)로 바꾼다.
+  if (merged.length > 0) {
+    const sub = (text: string) => substituteMerged(text, merged)
+    if (where) where = { ...where, text: sub(where.text) }
+    if (order) order = { ...order, items: order.items.map((it) => ({ ...it, expr: sub(it.expr) })) }
+    if (group) {
+      group = {
+        ...group,
+        keys: group.keys.map(sub),
+        aggregates: group.aggregates.map(sub),
+        having: group.having ? { ...group.having, text: sub(group.having.text) } : null,
+      }
+    }
+    if (output) output = { ...output, items: output.items.map((it) => ({ ...it, expr: sub(it.expr) })) }
+  }
+  return { state: 'select', base, baseCall: baseRead.call, prior, join, where, order, picked, group, output, distinct, limit, note }
+}
+
+const isInt = (t: Tok | undefined) => t?.type === 'literal' && /^\d+$/.test(t.text)
+
+/**
+ * OFFSET m ROWS / FETCH FIRST|NEXT n ROWS ONLY / LIMIT n OFFSET m 를 읽는다.
+ * 아직 보여 주지 않는 모양(PERCENT, WITH TIES)이면 unsupported에 그 이름.
+ */
+function readLimit(ts: Tok[], start: number): { limit: LimitShape; unsupported: string | null; next: number } {
+  let i = start
+  const limit: LimitShape = { count: null, offset: 0, syntax: 'FETCH', complete: true, issue: null }
+  const out = (unsupported: string | null = null) => ({ limit, unsupported, next: i })
+  const incomplete = () => {
+    limit.complete = false
+    return out()
+  }
+  const rowsWord = () => {
+    const w = plainWord(ts[i])
+    if (w === 'ROW' || w === 'ROWS') {
+      i++
+      return true
+    }
+    return false
+  }
+  if (word(ts[i]) === 'LIMIT') {
+    limit.syntax = 'LIMIT'
+    i++
+    if (!isInt(ts[i])) return incomplete()
+    limit.count = Number((ts[i] as { text: string }).text)
+    i++
+    if (word(ts[i]) === 'OFFSET') {
+      i++
+      if (!isInt(ts[i])) return incomplete()
+      limit.offset = Number((ts[i] as { text: string }).text)
+      i++
+    }
+    return out()
+  }
+  if (word(ts[i]) === 'OFFSET') {
+    i++
+    if (!isInt(ts[i])) return incomplete()
+    limit.offset = Number((ts[i] as { text: string }).text)
+    i++
+    rowsWord()
+  }
+  if (word(ts[i]) !== 'FETCH') return out()
+  i++
+  const firstNext = plainWord(ts[i])
+  if (firstNext !== 'FIRST' && firstNext !== 'NEXT') return incomplete()
+  i++
+  limit.count = 1
+  if (isInt(ts[i])) {
+    limit.count = Number((ts[i] as { text: string }).text)
+    i++
+  }
+  if (plainWord(ts[i]) === 'PERCENT') return out('FETCH … PERCENT')
+  if (!rowsWord()) return incomplete()
+  if (plainWord(ts[i]) === 'ONLY') {
+    i++
+    return out()
+  }
+  if (word(ts[i]) === 'WITH' && plainWord(ts[i + 1]) === 'TIES') return out('FETCH … WITH TIES')
+  return incomplete()
+}
+
+const ROWNUM_SHAPES = 'ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다'
+const mentions = (doc: string, ts: Tok[], name: string) =>
+  ts.length > 0 && new RegExp(String.raw`\b${name}\b`, 'i').test(sliceText(doc, ts).replace(/'(?:[^']|'')*'?|"(?:[^"]|"")*"?/g, ' '))
+
+/**
+ * WHERE 맨 바깥 AND로 이은 ROWNUM <= n 같은 조건을 행 개수 제한으로 떼어 낸다.
+ * rest는 남은 조건(없으면 null). ROWNUM이 다른 모양으로 쓰였으면 'unsupported'.
+ */
+function readRownum(doc: string, ct: Tok[]): { limit: LimitShape; rest: string | null } | 'unsupported' | null {
+  if (!mentions(doc, ct, 'ROWNUM')) return null
+  if (ct.some((t) => word(t) === 'OR')) return 'unsupported'
+  const terms: Tok[][] = [[]]
+  let inBetween = false
+  for (const t of ct) {
+    const w = word(t) ?? plainWord(t)
+    if (w === 'BETWEEN') inBetween = true
+    if (w === 'AND') {
+      if (inBetween) {
+        inBetween = false
+      } else {
+        terms.push([])
+        continue
+      }
+    }
+    terms[terms.length - 1].push(t)
+  }
+  let limit: LimitShape | null = null
+  const rest: Tok[][] = []
+  for (const term of terms) {
+    if (!mentions(doc, term, 'ROWNUM')) {
+      rest.push(term)
+      continue
+    }
+    if (limit || term.length !== 3 || term[1].type !== 'op') return 'unsupported'
+    const flipped = plainWord(term[2]) === 'ROWNUM'
+    const num = flipped ? term[0] : term[2]
+    if (plainWord(flipped ? term[2] : term[0]) !== 'ROWNUM' || !isInt(num)) return 'unsupported'
+    const n = Number((num as { text: string }).text)
+    const op = flipped ? ({ '>=': '<=', '>': '<', '=': '=' } as Record<string, string>)[term[1].text] : term[1].text
+    const base = { offset: 0, syntax: 'ROWNUM' as const, complete: true }
+    if (op === '<=') limit = { ...base, count: n, issue: null }
+    else if (op === '<') limit = { ...base, count: Math.max(n - 1, 0), issue: null }
+    else if (op === '=')
+      limit = n === 1
+        ? { ...base, count: 1, issue: null }
+        : { ...base, count: 0, issue: `ROWNUM은 1부터 차례로 붙으므로 ROWNUM = ${n}는 행이 하나도 나오지 않습니다` }
+    else return 'unsupported'
+  }
+  if (!limit) return 'unsupported'
+  return { limit, rest: rest.length ? rest.map((r) => sliceText(doc, r)).join(' AND ') : null }
+}
+
+/** 따옴표가 필요 없는 이름(대문자로 시작하는 보통 이름)인지 */
+const plainIdent = (name: string) => /^[A-Z][A-Z0-9_$#]*$/.test(name)
+const ident = (name: string) => (plainIdent(name) ? name : `"${name.replace(/"/g, '""')}"`)
+
+/**
+ * SELECT 목록을 결과 컬럼으로 읽는다. *와 별칭.*는 컬럼으로 펼친다.
+ * USING·NATURAL로 합친 컬럼은 *에서 맨 앞에 한 번만 나온다(오라클과 같은 순서).
+ */
+function readOutput(
+  doc: string,
+  listTs: Tok[],
+  items: SelectItem[],
+  sides: Scoped[],
+  merged: JoinShape['using'],
+  baseCall: string | null,
+  joinCall: string | null,
+): OutputShape | null {
+  if (items.length === 0) return null
+  const qualify = sides.length > 1
+  const mergedNames = new Set(merged.map((m) => m.name))
+  const expand = (side: Scoped, qualified: boolean, skipMerged: boolean) =>
+    side.slot.table.columns
+      .filter((c) => !(skipMerged && mergedNames.has(c.name)))
+      .map((c) => ({
+        expr: qualified ? `${refName(side)}.${ident(c.name)}` : ident(c.name),
+        label: c.name,
+        computed: false,
+      }))
+  const out: OutputItem[] = []
+  for (const it of items) {
+    const only = it.ts
+    if (only.length === 1 && only[0].type === 'op' && only[0].text === '*') {
+      const seen = new Set<string>()
+      for (const m of merged) {
+        if (seen.has(m.name)) continue
+        seen.add(m.name)
+        out.push({ expr: m.expr, label: m.name, computed: false })
+      }
+      for (const s of sides) out.push(...expand(s, qualify, merged.length > 0))
+      continue
+    }
+    if (only.length === 2 && only[0].type === 'name' && only[0].open && only[1].type === 'op' && only[1].text === '*') {
+      const q = only[0].parts[only[0].parts.length - 1]
+      const side = sides.find((s) => sameName(q, callName(s)))
+      if (side) out.push(...expand(side, true, false))
+      continue
+    }
+    const plain = only.length === 1 && only[0].type === 'name' && !only[0].open && word(only[0]) === null
+    const name = plain ? (only[0] as Extract<Tok, { type: 'name' }>).parts.at(-1)!.text : null
+    out.push({ expr: it.expr, label: it.alias ?? name ?? it.expr, computed: !plain })
+  }
+  const text = sliceText(doc, listTs)
+  const pieces = splitTop(listTs)
+  const code = items.map((it) => it.code).join(', ')
+  const unsupported = /\bOVER\s*\(/i.test(code)
+    ? '분석 함수(OVER) 컬럼은 아직 계산해 보여 주지 않습니다'
+    : /\bROWNUM\b/i.test(code)
+      ? 'ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다'
+      : null
+  return {
+    items: out,
+    complete: looksComplete(listTs) && pieces.every((p) => p.length > 0),
+    blocked: blockedWord(text),
+    unsupported,
+    call: baseCall,
+    joinCall,
+    scalarSubquery: items.some((it) => it.ts.some((t) => subqueryText(doc, t) !== null)),
+  }
+}
+
+/**
+ * USING·NATURAL로 합친 컬럼을 한정자 없이 쓴 곳을 COALESCE(…)로 바꾼다.
+ * 문자열 속, 한정자 뒤(x.컬럼), 함수 이름(컬럼 뒤에 괄호)은 그대로 둔다.
+ */
+function substituteMerged(text: string, merged: JoinShape['using']): string {
+  return text.replace(/'(?:[^']|'')*'?|"(?:[^"]|"")*"?|[\p{L}_][\p{L}\p{N}_$#]*/gu, (m, offset: number) => {
+    if (m.startsWith("'")) return m
+    const before = text.slice(0, offset).trimEnd()
+    const after = text.slice(offset + m.length).trimStart()
+    if (before.endsWith('.') || after.startsWith('.') || after.startsWith('(')) return m
+    const hit = m.startsWith('"')
+      ? merged.find((x) => x.name === m.slice(1, -1).replace(/""/g, '"'))
+      : merged.find((x) => x.name.toUpperCase() === m.toUpperCase())
+    return hit ? hit.expr : m
+  })
+}
+
+/** WHERE 속 서브쿼리를 찾는다. 바깥 테이블을 한정자로 부르면 따로 실행할 수 없는 상관 서브쿼리다. */
+function readSubqueries(doc: string, ct: Tok[], scope: Scoped[], tables: TableInfo[]): SubqueryUse[] {
+  const out: SubqueryUse[] = []
+  ct.forEach((t, k) => {
+    const sql = subqueryText(doc, t)
+    if (!sql || t.type !== 'parens' || !t.closed) return
+    const prev = ct[k - 1]
+    const w = prev ? (word(prev) ?? plainWord(prev)) : null
+    const not = plainWord(ct[k - 2]) === 'NOT' || word(ct[k - 2]) === 'NOT'
+    const role: SubqueryUse['role'] =
+      w === 'EXISTS' ? (not ? 'NOT EXISTS' : 'EXISTS')
+        : w === 'IN' ? (not ? 'NOT IN' : 'IN')
+          : w === 'ANY' || w === 'SOME' ? 'ANY'
+            : w === 'ALL' ? 'ALL'
+              : prev?.type === 'op' ? 'SCALAR'
+                : 'OTHER'
+    // 안쪽에서 정의한 이름은 바깥 이름을 가린다.
+    const inner = readShape(sql, sql.length, tables)
+    const innerNames: string[] = []
+    if (inner.state === 'select') {
+      const slots: { slot: Slot; call: string | null }[] = [
+        { slot: inner.base, call: inner.baseCall },
+        ...inner.prior.map((j) => ({ slot: j.table, call: j.call })),
+        ...(inner.join ? [{ slot: inner.join.table, call: inner.join.call }] : []),
+      ]
+      for (const x of slots) {
+        if (x.call) innerNames.push(x.call.replace(/^"|"$/g, ''))
+        if (x.slot.kind === 'table') innerNames.push(x.slot.table.name)
+      }
+    }
+    const code = sql.replace(/'(?:[^']|'')*'?/g, ' ')
+    let correlated = false
+    for (const m of code.matchAll(REF)) {
+      if (!m[1] || !m[2]) continue
+      const q = part(m[1])
+      if (innerNames.some((n) => sameName(q, n))) continue
+      if (scope.some((s) => sameName(q, callName(s)))) correlated = true
+    }
+    out.push({ sql, role, correlated })
+  })
+  return out
 }
 
 const AGGREGATE = /\b(?:COUNT|SUM|AVG|MIN|MAX|LISTAGG|STDDEV|VARIANCE|MEDIAN|COLLECT|STATS_MODE)\s*\(/i
 
 /** 집계 함수를 쓴 SELECT 항목. OVER가 붙은 분석 함수는 아니다. */
 function isAggregate(item: SelectItem): boolean {
-  const code = item.expr.replace(/'(?:[^']|'')*'?/g, "''")
+  const code = item.code.replace(/'(?:[^']|'')*'?/g, "''")
   return AGGREGATE.test(code) && !/\bOVER\s*\(/i.test(code)
 }
 
 /** ORDER BY가 끝나는 단어 */
 const ORDER_END = new Set(['FETCH', 'LIMIT', 'OFFSET', 'FOR'])
 
-/** SELECT 목록의 항목 하나: 식의 토큰, 쓴 그대로의 식, 결과 별칭 */
-type SelectItem = { ts: Tok[]; expr: string; alias: string | null }
+/** 식 끝에 와도 별칭이 아닌 단어 */
+const NOT_ALIAS = new Set(['END', 'NULL', 'TRUE', 'FALSE'])
+
+/** SELECT 목록의 항목 하나: 식의 토큰, 쓴 그대로의 식, 서브쿼리를 비운 식(집계·컬럼을 찾을 때), 결과 별칭 */
+type SelectItem = { ts: Tok[]; expr: string; code: string; alias: string | null }
 
 const isComma = (t: Tok | undefined) => t?.type === 'punct' && t.text === ','
 
@@ -668,12 +1135,13 @@ function readSelectItems(doc: string, ts: Tok[]): SelectItem[] {
         const last = it[it.length - 1]
         const prev = it[it.length - 2]
         const prevEndsExpr = prev.type === 'name' ? !prev.open : prev.type === 'literal' || prev.type === 'parens'
-        if (last.type === 'name' && last.parts.length === 1 && !last.open && prevEndsExpr) {
+        if (last.type === 'name' && last.parts.length === 1 && !last.open && prevEndsExpr && !NOT_ALIAS.has(plainWord(last) ?? '')) {
           alias = last.parts[0].text
           body = it.slice(0, -1)
         }
       }
-      return { ts: body, expr: sliceText(doc, body), alias }
+      const code = body.map((t) => (subqueryText(doc, t) ? '()' : doc.slice(t.from, t.to))).join(' ')
+      return { ts: body, expr: sliceText(doc, body), code: stripComments(code), alias }
     })
 }
 
@@ -684,39 +1152,44 @@ function part(text: string): NamePart {
   return text.startsWith('"') ? { text: text.slice(1, -1).replace(/""/g, '"'), quoted: true } : { text, quoted: false }
 }
 
-/** 고른 컬럼을 테이블별로 모은다. 식 속 컬럼도 센다. 문자열·함수 이름은 컬럼이 아니다. */
-function pick(items: SelectItem[], base: Slot, join: Slot | null): Picked | null {
+/** 고른 컬럼을 테이블별로 모은다. 식 속 컬럼도 센다. 문자열·함수 이름·서브쿼리 속 이름은 컬럼이 아니다. */
+function pick(items: SelectItem[], base: Slot, priorSlots: Slot[], join: Slot | null): Picked | null {
   if (items.length === 0) return null
-  const sides: { key: 'base' | 'join'; slot: Extract<Slot, { kind: 'table' }> }[] = []
+  type Key = 'base' | 'join' | number
+  const sides: { key: Key; slot: TableSlot }[] = []
   if (base.kind === 'table') sides.push({ key: 'base', slot: base })
+  priorSlots.forEach((p, k) => {
+    if (p.kind === 'table') sides.push({ key: k, slot: p })
+  })
   if (join?.kind === 'table') sides.push({ key: 'join', slot: join })
-  const out: { base: 'all' | Set<string>; join: 'all' | Set<string> } = { base: new Set(), join: new Set() }
-  const add = (key: 'base' | 'join', col: string) => {
-    const set = out[key]
-    if (set !== 'all') set.add(col)
+  const out = new Map<Key, 'all' | Set<string>>()
+  const keys: Key[] = ['base', ...priorSlots.map((_, k) => k), 'join']
+  for (const k of keys) out.set(k, new Set())
+  const add = (key: Key, col: string) => {
+    const set = out.get(key)
+    if (set && set !== 'all') set.add(col)
   }
-  const callName = (s: (typeof sides)[number]) => s.slot.alias ?? s.slot.table.name
+  const name = (s: (typeof sides)[number]) => s.slot.alias ?? s.slot.table.name
   for (const it of items) {
     const only = it.ts
     if (only.length === 1 && only[0].type === 'op' && only[0].text === '*') {
-      out.base = 'all'
-      out.join = 'all'
+      for (const k of keys) out.set(k, 'all')
       continue
     }
     if (only.length === 2 && only[0].type === 'name' && only[0].open && only[1].type === 'op' && only[1].text === '*') {
       const q = only[0].parts[only[0].parts.length - 1]
-      const side = sides.find((s) => sameName(q, callName(s)))
-      if (side) out[side.key] = 'all'
+      const side = sides.find((s) => sameName(q, name(s)))
+      if (side) out.set(side.key, 'all')
       continue
     }
     // 문자열은 지우고, 이름 뒤에 (가 오면 함수 이름이므로 건너뛴다.
-    const code = it.expr.replace(/'(?:[^']|'')*'?/g, (m) => ' '.repeat(m.length))
+    const code = it.code.replace(/'(?:[^']|'')*'?/g, (m) => ' '.repeat(m.length))
     for (const m of code.matchAll(REF)) {
       const after = code.slice((m.index ?? 0) + m[0].length).trimStart()
       if (after.startsWith('(')) continue
       if (m[1] && m[2]) {
         const q = part(m[1])
-        const side = sides.find((s) => sameName(q, callName(s)))
+        const side = sides.find((s) => sameName(q, name(s)))
         const col = side ? findByName(side.slot.table.columns, part(m[2])) : null
         if (side && col) add(side.key, col.name)
       } else if (m[3]) {
@@ -727,12 +1200,13 @@ function pick(items: SelectItem[], base: Slot, join: Slot | null): Picked | null
       }
     }
   }
-  const order = (key: 'base' | 'join', v: 'all' | Set<string>): 'all' | string[] => {
+  const order = (key: Key): 'all' | string[] => {
+    const v = out.get(key)!
     if (v === 'all') return 'all'
     const side = sides.find((s) => s.key === key)
     return side ? side.slot.table.columns.map((c) => c.name).filter((c) => v.has(c)) : []
   }
-  return { base: order('base', out.base), join: order('join', out.join) }
+  return { base: order('base'), join: order('join'), ...(priorSlots.length > 0 ? { prior: priorSlots.map((_, k) => order(k)) } : {}) }
 }
 
 /** ORDER BY 항목을 읽는다. 위치 번호와 SELECT 별칭은 그 식으로 바꾼다. */
@@ -819,7 +1293,7 @@ function readDml(doc: string, ts: Tok[], tables: TableInfo[], kind: DmlShape['ki
   } else if (kind === 'DELETE' && word(ts[1]) === 'FROM') {
     i = 2
   }
-  const tableRead = readTable(ts, i, tables)
+  const tableRead = readTable(doc, ts, i, tables)
   i = tableRead.next
   const shape: DmlShape = {
     state: 'dml',

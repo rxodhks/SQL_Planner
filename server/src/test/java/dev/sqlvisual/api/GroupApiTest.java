@@ -180,14 +180,38 @@ class GroupApiTest {
         call("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],\"having\":\"s.NEXTVAL > 0\"}")
                 .andExpect(status().isBadRequest());
         call("{\"left\":\"S_ORDERS\",\"right\":\"S_CUSTOMERS\",\"leftColumn\":\"CUSTOMER_ID\",\"rightColumn\":\"CUSTOMER_ID\","
-                + "\"joinKind\":\"CROSS\",\"groupBy\":[\"1\"],\"aggregates\":[]}")
+                + "\"joinKind\":\"SIDEWAYS\",\"groupBy\":[\"1\"],\"aggregates\":[]}")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error").value("조인 종류는 INNER, LEFT, RIGHT, FULL 중 하나여야 합니다"));
+                .andExpect(jsonPath("$.error").value("조인 종류는 INNER, LEFT, RIGHT, FULL, CROSS 중 하나여야 합니다"));
         call("{" + ORDERS + ",\"groupBy\":[],\"aggregates\":[]}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("GROUP BY 기준이나 집계 함수가 필요합니다"));
         // 그룹 기준이 아닌 컬럼을 집계 없이 쓰면 DB가 알려 주는 오류 그대로
         call("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"o.ORDER_NO\"]}").andExpect(status().isBadRequest());
         assertThat(manager.current().execute("SELECT COUNT(*) FROM S_ORDERS", 1).rows().get(0).get(0).toString()).isEqualTo("7");
+    }
+
+    @Test
+    void groupsOverAChainOfJoinsWrittenWithOnConditions() throws Exception {
+        String b = body("{\"left\":\"S_CUSTOMERS\",\"leftAlias\":\"c\",\"right\":\"S_ORDERS\",\"rightAlias\":\"o\",\"joinKind\":\"LEFT\","
+                + "\"on\":\"o.CUSTOMER_ID = c.CUSTOMER_ID AND o.ORDER_NO < 7\",\"groupBy\":[\"c.NAME\"],\"aggregates\":[\"COUNT(o.ORDER_NO)\"],"
+                + "\"orderBy\":[{\"expr\":\"c.NAME\"}]}");
+        List<Map<String, Object>> g = groups(b);
+        assertThat(g).hasSize(4);
+        // a(C1): 주문 1, 4 (7은 ON 조건에서 빠진다), d(C4): 0
+        assertThat(((List<?>) g.get(0).get("values")).get(0)).as(b).isEqualTo(2);
+        assertThat(((List<?>) g.get(3).get("values")).get(0)).as(b).isEqualTo(0);
+        assertThat(JsonPath.<List<Object>>read(b, "$.left.columns")).containsExactly("CUSTOMER_ID", "NAME");
+        assertThat(JsonPath.<List<Object>>read(b, "$.right.columns")).containsExactly("ORDER_NO", "CUSTOMER_ID");
+        @SuppressWarnings("unchecked")
+        List<List<Object>> members = (List<List<Object>>) g.get(0).get("members");
+        assertThat(members).allMatch(m -> m.size() == 4);
+    }
+
+    @Test
+    void crossJoinGroupsEveryPair() throws Exception {
+        String b = body("{\"left\":\"S_CUSTOMERS\",\"leftAlias\":\"c\",\"right\":\"S_ORDERS\",\"rightAlias\":\"o\",\"cross\":true,"
+                + "\"groupBy\":[],\"aggregates\":[\"COUNT(*)\"]}");
+        assertThat(((List<?>) groups(b).get(0).get("values")).get(0)).as(b).isEqualTo(28);
     }
 }
