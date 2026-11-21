@@ -33,7 +33,8 @@ public class LimitService {
                                String rightSubquery, String on, Boolean cross,
                                String leftColumn, String rightColumn, String joinKind,
                                String leftAlias, String rightAlias, String where, List<SampleService.OrderItem> orderBy,
-                               List<String> select, Integer count, Integer offset, String syntax) {
+                               List<String> select, Integer count, Integer offset, String syntax,
+                               Boolean percent, Boolean ties) {
     }
 
     /** pos: 결과 순서에서의 위치(0부터). state: skipped(OFFSET으로 건너뜀), kept(남음), cut(잘림). */
@@ -111,13 +112,23 @@ public class LimitService {
             }
             end = Math.min(count, read.size());
         } else {
-            String clause = clause(syntax, count, offset);
+            boolean byPercent = Boolean.TRUE.equals(req.percent());
+            boolean withTies = Boolean.TRUE.equals(req.ties());
+            if ((byPercent || withTies) && !syntax.equals("FETCH")) {
+                throw new SqlEngineException("PERCENT와 WITH TIES는 FETCH에만 쓸 수 있습니다");
+            }
+            if (byPercent && count != null && count > 100) {
+                throw new SqlEngineException("PERCENT는 0에서 100 사이여야 합니다");
+            }
+            String clause = clause(syntax, count, offset, byPercent, withTies);
             resultCount = number(engine.execute("SELECT COUNT(*) FROM (SELECT 1 AS \"SQLP_ONE\" FROM " + from + where
                     + order + clause + ") q", 1, SampleService.TIMEOUT_SECONDS));
-            int upTo = offset + (count == null ? 3 : count) + 2;
+            // 남는 행 수는 DB가 센 값(PERCENT·WITH TIES도 그대로 맞다)으로 자르는 곳을 정한다.
+            long kept = count == null ? 3 : resultCount;
+            int upTo = (int) Math.min(MAX_POSITION, offset + kept + 2);
             read = engine.execute("SELECT " + values + " FROM " + from + where + order, upTo,
                     SampleService.TIMEOUT_SECONDS).rows();
-            end = count == null ? read.size() : (int) Math.min((long) offset + count, read.size());
+            end = count == null ? read.size() : (int) Math.min((long) offset + resultCount, read.size());
         }
 
         // 건너뛰는 끝 2행, 남는 처음 3행과 끝 2행, 잘리는 처음 2행
@@ -136,11 +147,12 @@ public class LimitService {
     }
 
     /** 사용자가 쓴 문법 그대로의 제한 절. 숫자만 넣으므로 다른 것이 끼어들 수 없다. */
-    private static String clause(String syntax, Integer count, int offset) {
+    private static String clause(String syntax, Integer count, int offset, boolean percent, boolean ties) {
         if (syntax.equals("LIMIT")) {
             return " LIMIT " + count + (offset > 0 ? " OFFSET " + offset : "");
         }
-        return (offset > 0 ? " OFFSET " + offset + " ROWS" : "") + (count == null ? "" : " FETCH FIRST " + count + " ROWS ONLY");
+        return (offset > 0 ? " OFFSET " + offset + " ROWS" : "")
+                + (count == null ? "" : " FETCH FIRST " + count + (percent ? " PERCENT" : "") + " ROWS" + (ties ? " WITH TIES" : " ONLY"));
     }
 
     private static String from(SqlEngine engine, LimitRequest req) {

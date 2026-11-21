@@ -46,6 +46,19 @@ public class QueryController {
     public record CountRequest(String id) {
     }
 
+    /** 되돌리며 미리보기: sql을 실제로 실행한 뒤 되돌린다. tables는 바뀐 행을 비교할 테이블. */
+    public record RehearseRequest(String sql, List<String> tables) {
+    }
+
+    /** 바뀐 행을 비교할 최대 행 수(넘으면 행 수만 비교) */
+    static final int REHEARSE_CAP = 50_000;
+    /** 실행하면 자동으로 커밋되거나 직접 커밋해 되돌릴 수 없는 것 */
+    private static final java.util.regex.Pattern IRREVERSIBLE = java.util.regex.Pattern.compile(
+            "\\b(CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|COMMIT|ROLLBACK|SAVEPOINT|IMMEDIATE|DBMS_SQL|AUTONOMOUS_TRANSACTION|PURGE|FLASHBACK)\\b",
+            java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final java.util.regex.Pattern CHANGES = java.util.regex.Pattern.compile(
+            "^\\s*(INSERT|UPDATE|DELETE|MERGE|BEGIN|DECLARE|CALL|EXEC|EXECUTE)\\b", java.util.regex.Pattern.CASE_INSENSITIVE);
+
     public record CountResponse(long total) {
     }
 
@@ -92,6 +105,27 @@ public class QueryController {
         Paged p = current(request == null ? null : request.id());
         QueryResult r = p.engine().execute("SELECT COUNT(*) FROM (\n" + p.sql() + "\n) \"SQLP_COUNT\"", 1, COUNT_TIMEOUT_SECONDS);
         return new CountResponse(((Number) r.rows().get(0).get(0)).longValue());
+    }
+
+    @PostMapping("/api/preview/rehearse")
+    public dev.sqlvisual.engine.Rehearsal rehearse(@RequestBody RehearseRequest request) {
+        if (request == null || request.sql() == null || request.sql().isBlank()) {
+            throw new SqlEngineException("실행할 SQL이 없습니다");
+        }
+        String code = WhereGuard.codeOnly(request.sql());
+        if (!CHANGES.matcher(code).find()) {
+            throw new SqlEngineException("되돌리며 미리보기는 INSERT·UPDATE·DELETE·MERGE와 PL/SQL 블록·프로시저 호출에만 씁니다");
+        }
+        java.util.regex.Matcher m = IRREVERSIBLE.matcher(code);
+        if (m.find()) {
+            throw new SqlEngineException("자동으로 커밋되거나 직접 커밋해 되돌릴 수 없는 부분(" + m.group(1).toUpperCase(java.util.Locale.ROOT)
+                    + ")이 있어 되돌리며 미리보기를 하지 않습니다");
+        }
+        String sql = request.sql().strip();
+        if (!code.strip().toUpperCase(java.util.Locale.ROOT).matches("^(BEGIN|DECLARE)\\b[\\s\\S]*")) {
+            sql = sql.replaceAll(";\\s*$", "");
+        }
+        return manager.current().rehearse(sql, request.tables() == null ? List.of() : request.tables(), REHEARSE_CAP);
     }
 
     private Paged current(String id) {

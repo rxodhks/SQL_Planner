@@ -52,6 +52,54 @@ class JdbcEngineTest {
     }
 
     @Test
+    void rehearsalRunsThenRollsBackAndReportsChangedRows() {
+        insertTwo();
+        engine.commit();
+        Rehearsal r = engine.rehearse("UPDATE t SET name = 'z' WHERE id = 2", List.of("T"), 1000);
+        assertThat(r.updateCount()).isEqualTo(1);
+        assertThat(r.tables()).hasSize(1);
+        Rehearsal.TableChange c = r.tables().get(0);
+        assertThat(c.table()).isEqualTo("T");
+        assertThat(c.added()).containsExactly(List.of(2L, "z"));
+        assertThat(c.removed()).containsExactly(List.of(2L, "b"));
+        assertThat(c.addedCount()).isEqualTo(1);
+        assertThat(c.exact()).isTrue();
+        assertThat(engine.execute("SELECT name FROM t WHERE id = 2", 10).rows()).containsExactly(List.of("b"));
+    }
+
+    @Test
+    void rehearsalKeepsEarlierUncommittedWork() {
+        insertTwo();
+        engine.commit();
+        engine.execute("INSERT INTO t VALUES (3, 'c')", 10);
+        Rehearsal r = engine.rehearse("DELETE FROM t", List.of("T"), 1000);
+        assertThat(r.tables().get(0).removedCount()).isEqualTo(3);
+        assertThat(engine.execute("SELECT COUNT(*) FROM t", 10).rows().get(0).get(0)).isEqualTo(3L);
+        engine.rollback();
+        assertThat(engine.execute("SELECT COUNT(*) FROM t", 10).rows().get(0).get(0)).isEqualTo(2L);
+    }
+
+    @Test
+    void rehearsalOfAFailingStatementStillRollsBack() {
+        insertTwo();
+        engine.commit();
+        assertThatThrownBy(() -> engine.rehearse("BEGIN INSERT INTO t VALUES (9, 'x'); INSERT INTO nope VALUES (1); END;", List.of("T"), 1000))
+                .isInstanceOf(SqlEngineException.class);
+        assertThat(engine.execute("SELECT COUNT(*) FROM t", 10).rows().get(0).get(0)).isEqualTo(2L);
+    }
+
+    @Test
+    void largeTablesReportCountsOnly() {
+        insertMany(50);
+        engine.commit();
+        Rehearsal r = engine.rehearse("DELETE FROM t WHERE id <= 10", List.of("T"), 20);
+        Rehearsal.TableChange c = r.tables().get(0);
+        assertThat(c.exact()).isFalse();
+        assertThat(c.beforeTotal()).isEqualTo(50);
+        assertThat(c.afterTotal()).isEqualTo(40);
+    }
+
+    @Test
     void readsAnyPageOfALargeResultInOrder() {
         insertMany(2500);
         String sql = "SELECT id FROM t ORDER BY id";

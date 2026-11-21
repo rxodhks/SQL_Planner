@@ -31,6 +31,14 @@ public interface SqlEngine {
         throw new SqlEngineException("이 엔진은 결과를 페이지로 나눠 읽을 수 없습니다");
     }
 
+    /**
+     * 세이브포인트를 두고 sql을 실제로 실행한 뒤 그 세이브포인트까지 되돌린다. 실행 전에 하던(커밋하지 않은) 변경은 남는다.
+     * tables는 바뀐 행을 비교할 테이블, cap은 행을 비교할 최대 행 수(넘으면 행 수만 비교).
+     */
+    default Rehearsal rehearse(String sql, List<String> tables, int cap) {
+        throw new SqlEngineException("이 엔진은 되돌리며 미리보기를 할 수 없습니다");
+    }
+
     void commit();
 
     void rollback();

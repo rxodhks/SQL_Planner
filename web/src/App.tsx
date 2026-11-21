@@ -85,6 +85,11 @@ export default function App() {
   // 입력하는 대로 캔버스가 바뀐다. 구조는 즉시 읽고, 값은 대표 행 API로 채운다.
   // 인라인 뷰·WHERE 속 서브쿼리는 먼저 따로 실행해 본다. 인라인 뷰의 컬럼을 알면 테이블처럼 다시 읽는다.
   const canSample = session.connected && tables !== null
+  // 커서가 있는 문장 하나(PL/SQL 블록은 통째로). 되돌리며 미리보기가 이 문장을 실행해 본다.
+  const cursorPiece = useMemo(() => {
+    const pieces = splitScript(sqlText)
+    return pieces.find((p) => p.from <= selection.to && selection.to <= p.end) ?? pieces.filter((p) => p.end <= selection.to).at(-1) ?? null
+  }, [sqlText, selection.to])
   const firstShape = useMemo(() => readShape(sqlText, selection.to, tables ?? []), [sqlText, selection.to, tables])
   const subqueries = useSubqueries(subqueriesToRun(firstShape), canSample, dataVersion)
   const derived = useMemo(() => derivedColumns(subqueries), [subqueries])
@@ -361,6 +366,9 @@ export default function App() {
                       connected={session.connected}
                       tablesLoading={tables === null && !tablesError}
                       onExample={joinOnExample}
+                      statement={cursorPiece?.text ?? null}
+                      plsql={cursorPiece?.kind === 'plsql'}
+                      tables={tables ?? []}
                     />
                   </div>
                 </section>

@@ -132,10 +132,18 @@ public class SampleService {
 
     /** with가 있으면 그 WITH 절을 앞에 붙여 실행한다(서브쿼리가 WITH로 정의한 이름을 부를 수 있다). */
     public SubquerySample subquery(String sql, String with) {
+        return subquery(sql, with, null);
+    }
+
+    /** 결과를 더 보여 줘야 할 때(계층 쿼리 등) 앞쪽 rows행까지 돌려준다. */
+    static final int MAX_SUBQUERY_ROWS = 50;
+
+    public SubquerySample subquery(String sql, String with, Integer rows) {
+        int limit = rows == null ? SUBQUERY_ROWS : Math.max(1, Math.min(rows, MAX_SUBQUERY_ROWS));
         String checked = FromChain.checkedSubquery(sql);
         SqlEngine engine = WithPrefixEngine.of(manager.current(), with);
         String source = "(" + checked + "\n) \"SQLP_SUB\"";
-        QueryResult r = run(engine, "SELECT \"SQLP_SUB\".* FROM " + source, SUBQUERY_ROWS);
+        QueryResult r = run(engine, "SELECT \"SQLP_SUB\".* FROM " + source, limit);
         long total = ((Number) run(engine, "SELECT COUNT(*) FROM " + source, 1).rows().get(0).get(0)).longValue();
         return new SubquerySample(r.columns(), r.rows(), total);
     }

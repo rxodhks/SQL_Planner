@@ -28,7 +28,8 @@ public class SampleController {
                               List<SampleService.OrderItem> orderBy, List<String> select, String with) {
     }
 
-    public record SubqueryRequest(String sql, String with) {
+    /** rows: 돌려줄 앞쪽 행 수(없으면 6, 최대 50) */
+    public record SubqueryRequest(String sql, String with, Integer rows) {
     }
 
     private final SampleService service;
@@ -72,6 +73,30 @@ public class SampleController {
         return dml.preview(request);
     }
 
+    /** ALTER TABLE … ADD 컬럼: 기존 행에 들어갈 값. 데이터는 바뀌지 않는다. */
+    @PostMapping("/api/preview/add-column")
+    public DmlPreviewService.AddColumnPreview previewAddColumn(@RequestBody DmlPreviewService.AddColumnRequest request) {
+        return dml.addColumn(request);
+    }
+
+    /** MERGE로 바뀌는·지워지는·새로 들어가는 행. 데이터는 바뀌지 않는다. */
+    @PostMapping("/api/preview/merge")
+    public DmlPreviewService.MergePreview previewMerge(@RequestBody DmlPreviewService.MergeRequest request) {
+        return dml.merge(request);
+    }
+
+    /** INSERT ALL·FIRST: INTO마다 들어갈 행. 데이터는 바뀌지 않는다. */
+    @PostMapping("/api/preview/insert-multi")
+    public DmlPreviewService.InsertMultiPreview previewInsertMulti(@RequestBody DmlPreviewService.InsertMultiRequest request) {
+        return dml.insertMulti(request);
+    }
+
+    /** 제약을 추가할 때 어기는 행. 데이터는 바뀌지 않는다. */
+    @PostMapping("/api/preview/constraint")
+    public DmlPreviewService.ConstraintPreview previewConstraint(@RequestBody DmlPreviewService.ConstraintRequest request) {
+        return dml.constraint(request);
+    }
+
     /** GROUP BY: 그룹 결과(전체 데이터로 계산)와 그룹마다 대표 행. */
     @PostMapping("/api/sample/group")
     public GroupService.GroupSample group(@RequestBody GroupService.GroupRequest request) {
@@ -87,7 +112,7 @@ public class SampleController {
     /** 서브쿼리를 따로 실행한 결과(앞쪽 몇 행과 전체 행 수). IN·EXISTS 서브쿼리와 인라인 뷰를 보여 줄 때 쓴다. */
     @PostMapping("/api/sample/subquery")
     public SampleService.SubquerySample subquery(@RequestBody SubqueryRequest request) {
-        return service.subquery(request.sql(), request.with());
+        return service.subquery(request.sql(), request.with(), request.rows());
     }
 
     @PostMapping("/api/sample/join")

@@ -1,8 +1,13 @@
-import { render, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import * as api from '../api'
 import type { DmlPreview, GroupSample, JoinSample, LimitSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
-import type { DmlShape, GroupShape, JoinKind, JoinShape, LimitShape, OrderShape, OutputShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
+
+vi.mock('../api', async (orig) => ({ ...(await orig<typeof import('../api')>()), rehearse: vi.fn() }))
+import type { DdlShape } from './ddl'
+import type { DmlShape, GroupShape, HierarchyShape, JoinKind, JoinShape, LimitShape, OrderShape, OutputShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
 import { subqueryKey } from './queryShape'
 import type { Load, Samples } from './useSamples'
 
@@ -92,6 +97,10 @@ const none: Samples = {
   setop: idle,
   windowed: idle,
   result: idle,
+  hierarchy: idle,
+  hierarchyStats: idle,
+  ddl: idle,
+  change: idle,
 }
 const all: Samples = {
   base: ready(ordersSample),
@@ -107,6 +116,10 @@ const all: Samples = {
   setop: idle,
   windowed: idle,
   result: idle,
+  hierarchy: idle,
+  hierarchyStats: idle,
+  ddl: idle,
+  change: idle,
 }
 
 const show = (shape: QueryShape, samples: Samples = none, connected = true) =>
@@ -840,6 +853,13 @@ describe('ChangeCanvas 행 개수 제한', () => {
     expect(screen.getByText('FETCH: 전체 7행 중 앞의 2행만 남고 나머지는 잘립니다')).toBeInTheDocument()
   })
 
+  it('PERCENT는 비율로 센 행 수, WITH TIES는 같은 값까지 남는 행 수', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { output, order, limit: lim({ count: 30, percent: true }) }), { ...none, base: ready(ordersSample), limited: ready(sample({ count: 30, resultCount: 3 })) })
+    expect(screen.getByText('FETCH 30 PERCENT: 전체 7행의 30%를 올림한 3행만 남고 나머지는 잘립니다')).toBeInTheDocument()
+    show(select(table(ORDERS, 'o'), null, null, null, { output, order, limit: lim({ count: 1, ties: true }) }), { ...none, base: ready(ordersSample), limited: ready(sample({ count: 1, resultCount: 2 })) })
+    expect(screen.getByText('FETCH … WITH TIES: 앞의 1행에 더해 마지막 행과 ORDER BY 값이 같은 행까지 2행이 남습니다')).toBeInTheDocument()
+  })
+
   it('OFFSET으로 건너뛴 행과 사이에서 생략한 행을 표시한다', () => {
     const data = sample({
       offset: 1,
@@ -957,6 +977,15 @@ describe('ChangeCanvas: JOIN 종류', () => {
       all,
     )
     expect(screen.getByText(/USING \(CUSTOMER_ID\): 두 쪽의 CUSTOMER_ID 값이 같은 행끼리/)).toBeInTheDocument()
+  })
+
+  it('(+) 표기는 바깥 조인 이름과 뜻을 알린다', () => {
+    show(
+      select(table(ORDERS, 'o'), { kind: 'LEFT', how: 'PLUS', table: table(CUSTOMERS, 'c'), on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, cond: 'o.customer_id = c.customer_id', issue: null }),
+      all,
+    )
+    expect(screen.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN (+) 결과' })).toBeInTheDocument()
+    expect(screen.getByText("(+) 표기: c 쪽에 (+)를 붙여, 짝이 없는 o 행도 c 칸을 NULL로 채워 남기는 LEFT JOIN입니다(LEFT JOIN … ON o.customer_id = c.customer_id와 같음)")).toBeInTheDocument()
   })
 
   it('USING을 쓰는 중이면 USING 대기', () => {
@@ -1241,5 +1270,209 @@ describe('ChangeCanvas: SELECT로 시작하지 않는 조회', () => {
     expect(screen.getByText('SQL 오류: Parser Error')).toBeInTheDocument()
     show(q(false), none)
     expect(screen.getByText('PIVOT 문장을 마저 쓰면 DB가 실행한 결과가 여기에 나타납니다')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: 계층 쿼리', () => {
+  const H: HierarchyShape = { start: "o.STATUS = 'root'", connect: 'PRIOR o.ORDER_ID = o.CUSTOMER_ID', nocycle: false, complete: true, blocked: null, sql: 'SELECT LEVEL …' }
+  const shape = (h = H) => ({ ...select(table(ORDERS, 'o')), hierarchy: h }) as QueryShape
+  const rows = { columns: ['SQLP_LEVEL', 'ORDER_ID'], rows: [[1, 1001], [2, 1002], [3, 1004], [1, 1003]], total: 9 }
+
+  it('단계만큼 들여 쓴 계층 결과와 시작·깊이 설명', () => {
+    show(shape(), { ...none, base: ready(ordersSample), hierarchy: ready(rows), hierarchyStats: ready({ columns: ['N', 'D', 'R'], rows: [[9, 3, 2]], total: 1 }) })
+    const t = screen.getByRole('table', { name: '계층 결과' })
+    const cells = within(t).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').map((c) => c.textContent))
+    expect(cells).toEqual([['1', '1001'], ['2', '└ 1002'], ['3', '\u00a0\u00a0└ 1004'], ['1', '1003']])
+    expect(screen.getByText("계층 쿼리: START WITH o.STATUS = 'root'에 맞는 2행에서 시작해, CONNECT BY PRIOR o.ORDER_ID = o.CUSTOMER_ID로 아래 단계를 차례로 붙입니다. 전체 9행, 가장 깊은 단계 3")).toBeInTheDocument()
+    expect(screen.getByText('전체 9행 중 앞의 4행')).toBeInTheDocument()
+  })
+
+  it('START WITH가 없으면 모든 행이 시작 행, 쓰는 중이면 대기, 오류면 오류', () => {
+    show(shape({ ...H, start: null }), { ...none, base: ready(ordersSample), hierarchy: ready(rows), hierarchyStats: ready({ columns: ['N', 'D', 'R'], rows: [[9, 3, 5]], total: 1 }) })
+    expect(screen.getByText(/START WITH가 없어 모든 행\(5행\)이 1단계에서 시작합니다/)).toBeInTheDocument()
+    show(shape({ ...H, complete: false }), { ...none, base: ready(ordersSample) })
+    expect(screen.getByText('CONNECT BY 조건을 마저 쓰면 계층을 펼칩니다')).toBeInTheDocument()
+    show(shape(), { ...none, base: ready(ordersSample), hierarchy: { status: 'error', error: 'ORA-01436: CONNECT BY loop in user data' } })
+    expect(screen.getByText('계층 쿼리 오류: ORA-01436: CONNECT BY loop in user data')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: PIVOT', () => {
+  it('펼치기 전 표와 무엇을 펼치는지', () => {
+    show({ ...select(table(ORDERS, 'o')), pivot: { kind: 'PIVOT', aggregate: 'SUM(amount)', column: 'customer_id', values: "'C1' AS c1, 'C2' AS c2" } } as QueryShape, { ...none, base: ready(ordersSample) })
+    expect(screen.getByText("PIVOT: customer_id 값('C1' AS c1, 'C2' AS c2)마다 컬럼을 하나씩 만들고 SUM(amount)로 채웁니다. 위 표가 펼치기 전, 최종 결과가 펼친 뒤입니다")).toBeInTheDocument()
+    show({ ...select(table(ORDERS, 'o')), pivot: { kind: 'UNPIVOT', aggregate: 'v', column: 'k', values: 'amount, order_id' } } as QueryShape, { ...none, base: ready(ordersSample) })
+    expect(screen.getByText('UNPIVOT: 컬럼 amount, order_id를 행으로 세워, 컬럼 이름은 k에, 값은 v에 담습니다. 위 표가 세우기 전, 최종 결과가 세운 뒤입니다')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: 구조를 바꾸는 문장', () => {
+  const T = { kind: 'table', table: ORDERS, alias: null } as const
+  const ddl = (over: Partial<DdlShape>): QueryShape =>
+    ({
+      state: 'ddl', kind: 'DROP', name: 'ORDERS', table: T, columns: [], asSelect: null, defaultValue: null, notNull: false,
+      constraint: null, target: [], unique: false, sequence: null, complete: true, blocked: null, issue: null, ...over,
+    }) as QueryShape
+  const base = { ...none, base: ready(ordersSample) }
+  const tones = (name: string) => rowsOf(name).map((r) => r.className.match(/tone-\w+/)?.[0])
+
+  it('CREATE TABLE: 컬럼만 있는 빈 새 테이블, AS SELECT는 담길 행', () => {
+    show(ddl({ kind: 'CREATE_TABLE', name: 'T_NEW', table: null, columns: [{ name: 'ID', type: 'NUMBER' }, { name: 'NAME', type: 'VARCHAR2(20)' }] }))
+    const t = screen.getByRole('table', { name: 'T_NEW 새 테이블' })
+    expect(within(t).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['ID', 'NAME'])
+    expect(screen.getByText('CREATE TABLE: 컬럼 2개짜리 빈 테이블 T_NEW가 생깁니다')).toBeInTheDocument()
+    show(ddl({ kind: 'CREATE_TABLE', name: 'BIG', table: null, asSelect: 'SELECT …' }), { ...none, result: ready({ columns: ['A'], rows: [[1], [2]], total: 9 }) })
+    expect(tones('BIG 새 테이블')).toEqual(['tone-insert', 'tone-insert'])
+    expect(screen.getByText('CREATE TABLE … AS SELECT: SELECT 결과 9행을 그대로 담은 새 테이블 BIG가 생깁니다')).toBeInTheDocument()
+    show(ddl({ kind: 'CREATE_VIEW', name: 'V', table: null, asSelect: 'SELECT …' }), { ...none, result: ready({ columns: ['A'], rows: [[1]], total: 1 }) })
+    expect(screen.getByText('CREATE VIEW: 데이터를 복사하지 않고, V를 부를 때마다 이 SELECT를 실행합니다(지금 1행)')).toBeInTheDocument()
+  })
+
+  it('DROP·TRUNCATE: 모든 행이 지워질 행으로', () => {
+    show(ddl({ kind: 'TRUNCATE' }), base)
+    expect(tones('ORDERS 지워질 행').every((t) => t === 'tone-delete')).toBe(true)
+    expect(screen.getByText('TRUNCATE: 구조는 남기고 ORDERS의 모든 행을 지웁니다. 자동으로 커밋되어 ROLLBACK으로 되돌릴 수 없습니다')).toBeInTheDocument()
+    show(ddl({ kind: 'DROP' }), base)
+    expect(screen.getByText('DROP TABLE: ORDERS 테이블이 구조·데이터와 함께 사라집니다. 오라클은 PURGE를 쓰지 않았다면 FLASHBACK TABLE로 되살릴 수 있습니다')).toBeInTheDocument()
+  })
+
+  it('ADD 컬럼: 기존 행에 들어갈 값, DEFAULT 없는 NOT NULL은 오류', () => {
+    const add = { table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], rows: [[1, 'C1'], [2, 'C2']], value: 'none', total: 7 }
+    show(ddl({ kind: 'ADD_COLUMN', columns: [{ name: 'MEMO', type: 'VARCHAR2(9)' }], defaultValue: "'none'" }), { ...base, ddl: ready(add) })
+    const t = screen.getByRole('table', { name: 'ORDERS 새 컬럼' })
+    expect(within(t).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['ORDER_ID', 'CUSTOMER_ID', 'MEMO'])
+    expect(screen.getByText("ADD MEMO: 기존 7행의 새 컬럼은 DEFAULT 'none' 값(none)으로 채워집니다")).toBeInTheDocument()
+    show(ddl({ kind: 'ADD_COLUMN', columns: [{ name: 'MEMO', type: 'NUMBER' }], notNull: true }), { ...base, ddl: ready({ ...add, value: null }) })
+    expect(screen.getByText('기존 행이 7개 있어 DEFAULT 없이 NOT NULL 컬럼을 추가하면 DB가 오류를 냅니다')).toBeInTheDocument()
+  })
+
+  it('제약: 어기는 행은 빨갛게, 모두 지키면 추가된다고', () => {
+    const c = (violating: number) => ({ table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], rows: violating ? [[2, 'C2'], [2, 'C9']] : [], violating, total: 7 })
+    const pk = ddl({ kind: 'CONSTRAINT', constraint: { kind: 'PRIMARY', columns: ['ORDER_ID'], check: null, refTable: null, refColumns: [] } })
+    show(pk, { ...base, ddl: ready(c(2)) })
+    expect(tones('ORDERS 제약을 어기는 행')).toEqual(['tone-delete', 'tone-delete'])
+    expect(screen.getByText('PRIMARY KEY (ORDER_ID): 7행 중 2행이 어겨 DB가 제약을 추가하지 않습니다(빨간 행)')).toBeInTheDocument()
+    show(pk, { ...base, ddl: ready(c(0)) })
+    expect(screen.getByText('PRIMARY KEY (ORDER_ID): 7행 모두 지켜 제약이 추가됩니다')).toBeInTheDocument()
+  })
+
+  it('이름 바꾸기·인덱스·시퀀스·트랜잭션', () => {
+    show(ddl({ kind: 'RENAME', name: 'O2' }), base)
+    expect(screen.getByRole('table', { name: 'O2 대표 행' })).toBeInTheDocument()
+    expect(screen.getByText('이름이 ORDERS에서 O2로 바뀝니다. 데이터는 그대로입니다')).toBeInTheDocument()
+    show(ddl({ kind: 'INDEX', name: 'IX', target: ['CUSTOMER_ID'] }), base)
+    expect(screen.getByText('INDEX IX: CUSTOMER_ID 값으로 행을 빨리 찾는 목차를 만듭니다. 데이터는 그대로입니다')).toBeInTheDocument()
+    show(ddl({ kind: 'SEQUENCE', name: 'SEQ', table: null, sequence: { start: 100, step: 10 } }))
+    expect(rowsOf('SEQ NEXTVAL').map(cells)).toEqual([['1', '100'], ['2', '110'], ['3', '120'], ['4', '130'], ['5', '140']])
+    show(ddl({ kind: 'TX', name: 'ROLLBACK', table: null, target: ['SP1'] }))
+    expect(screen.getByText('ROLLBACK TO SP1: 세이브포인트 SP1 뒤의 변경만 되돌립니다')).toBeInTheDocument()
+  })
+
+  it('쓰는 중·이름 문제', () => {
+    show(ddl({ kind: 'ADD_COLUMN', complete: false }))
+    expect(screen.getByText('ALTER TABLE 입력 중')).toBeInTheDocument()
+    show(ddl({ kind: 'DROP_COLUMN', target: ['NOPE'], issue: 'ORDERS에 NOPE 컬럼이 없습니다' }), base)
+    expect(screen.getByText('ORDERS에 NOPE 컬럼이 없습니다')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: MERGE·INSERT ALL', () => {
+  const T = { kind: 'table', table: ORDERS, alias: null } as const
+  it('MERGE: 바뀌는 행은 이전 → 이후, 지워지는 행은 빨갛게, 새 행은 초록으로', () => {
+    const merge = {
+      state: 'merge', target: T, targetAlias: 't', source: 'customers', sourceSubquery: null, sourceAlias: 's', on: 't.a = s.a',
+      sets: [{ column: 'CUSTOMER_ID', expr: 's.x' }], updateWhere: null, deleteWhere: "t.CUSTOMER_ID = 'D'", insertColumns: [], insertValues: ['1', "'N'"], insertWhere: null, complete: true, blocked: null,
+    } as QueryShape
+    show(merge, {
+      ...none,
+      base: ready(ordersSample),
+      change: ready({
+        table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], before: [[1, 'A'], [2, 'B']], after: [[1, 'X'], [2, 'D']], deleted: [false, true], changed: ['CUSTOMER_ID'],
+        updatedTotal: 2, deletedTotal: 1, inserted: [[9, 'N']], omitted: [], insertedTotal: 4, duplicateTargets: 0,
+      }),
+    })
+    const rows = rowsOf('ORDERS MERGE 결과')
+    expect(rows.map(cells)).toEqual([['1', 'A → X'], ['2', 'B → D'], ['9', 'N']])
+    expect(rows.map((r) => r.className.match(/tone-\w+/)?.[0])).toEqual(['tone-change', 'tone-delete', 'tone-insert'])
+    expect(screen.getByText('MERGE: 짝이 맞는 2행은 바뀌고(그중 1행은 DELETE WHERE로 지워짐), 짝이 없는 4행은 새로 들어갑니다. 실행 버튼을 눌러야 실제로 반영됩니다')).toBeInTheDocument()
+  })
+
+  it('MERGE: 대상 한 행에 원본 여러 행이 짝지어지면 DB가 거부한다고', () => {
+    const merge = {
+      state: 'merge', target: T, targetAlias: 't', source: 'customers', sourceSubquery: null, sourceAlias: 's', on: 't.a = s.a',
+      sets: [{ column: 'CUSTOMER_ID', expr: 's.x' }], updateWhere: null, deleteWhere: null, insertColumns: [], insertValues: [], insertWhere: null, complete: true, blocked: null,
+    } as QueryShape
+    show(merge, { ...none, change: ready({ table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], before: [[1, 'A']], after: [[1, 'X']], deleted: null, changed: ['CUSTOMER_ID'], updatedTotal: 3, deletedTotal: null, inserted: [], omitted: [], insertedTotal: 0, duplicateTargets: 2 }) })
+    expect(screen.getByText('원본의 여러 행과 짝이 맞는 ORDERS 행이 2행 있어, 어느 값으로 바꿀지 정할 수 없으므로 DB가 MERGE를 거부합니다(오라클 ORA-30926). ON 조건이 대상 한 행에 원본 한 행만 맞도록 고치세요')).toBeInTheDocument()
+  })
+
+  it('INSERT FIRST: INTO마다 들어갈 행과 조건', () => {
+    const multi = { state: 'insertMulti', mode: 'FIRST', select: 'SELECT …', branches: [{ when: 'a > 1', else: false, table: T, columns: [], values: [] }, { when: null, else: true, table: T, columns: [], values: [] }], complete: true, blocked: null } as QueryShape
+    show(multi, {
+      ...none,
+      change: ready({ sourceTotal: 5, branches: [{ table: 'ORDERS', columns: ['ORDER_ID'], rows: [[1], [2]], omitted: [], total: 2 }, { table: 'ORDERS', columns: ['ORDER_ID'], rows: [[3]], omitted: [], total: 3 }] }),
+    })
+    expect(screen.getByRole('table', { name: 'ORDERS WHEN a > 1' })).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: 'ORDERS ELSE' })).toBeInTheDocument()
+    expect(screen.getByText('INSERT FIRST: SELECT 결과 5행을 처음 맞는 WHEN 하나에만 넣습니다 — ORDERS 2행, ORDERS 3행. 실행 버튼을 눌러야 실제로 반영됩니다')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: 되돌리며 미리보기 (나)', () => {
+  const dml = { state: 'dml', kind: 'DELETE', table: { kind: 'table', table: ORDERS, alias: null }, call: 'ORDERS', where: null, sets: [], columns: [], values: [], select: null, complete: true, blocked: null } as QueryShape
+  const draw = (shape: QueryShape, statement: string) =>
+    render(<ChangeCanvas shape={shape} samples={none} connected statement={statement} tables={[ORDERS, CUSTOMERS]} />)
+  const result = {
+    updateCount: 2,
+    output: ['done'],
+    tables: [{ table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], added: [[1, 'X']], removed: [[1, 'C01'], [2, 'C02']], addedCount: 1, removedCount: 2, beforeTotal: 3, afterTotal: 2, exact: true }],
+  }
+  beforeEach(() => {
+    vi.mocked(api.rehearse).mockReset()
+  })
+
+  it('버튼을 누르면 실제로 실행해 본 뒤 되돌리고, 늘어난·줄어든 행을 보여 준다', async () => {
+    vi.mocked(api.rehearse).mockResolvedValue(result)
+    draw(dml, 'DELETE FROM orders')
+    await userEvent.click(screen.getByRole('button', { name: '되돌리며 미리보기' }))
+    expect(api.rehearse).toHaveBeenCalledWith('DELETE FROM orders', ['ORDERS'])
+    await waitFor(() => expect(screen.getByRole('table', { name: 'ORDERS 늘어난 행' })).toBeInTheDocument())
+    expect(screen.getByRole('table', { name: 'ORDERS 줄어든 행' })).toBeInTheDocument()
+    expect(screen.getByText('실제로 실행해 본 결과(모두 되돌렸습니다): ORDERS 3행 → 2행, 1행이 늘고 2행이 줄었습니다. 값이 바뀐 행은 줄어든 행(이전)과 늘어난 행(이후)에 함께 보입니다')).toBeInTheDocument()
+    expect(screen.getByText('DBMS_OUTPUT: done')).toBeInTheDocument()
+  })
+
+  it('PL/SQL·프로시저 호출은 위험을 알리고 한 번 더 확인한 뒤 실행, 문장에 나온 테이블을 지켜본다', async () => {
+    vi.mocked(api.rehearse).mockResolvedValue({ ...result, tables: [] })
+    draw({ state: 'other', keyword: 'BEGIN' }, 'BEGIN UPDATE customers SET name = 1; proc_x; END;')
+    await userEvent.click(screen.getByRole('button', { name: '되돌리며 미리보기' }))
+    expect(api.rehearse).not.toHaveBeenCalled()
+    expect(screen.getByText(/부른 프로시저 안에서 COMMIT하거나 시퀀스 값\(NEXTVAL\)을 쓰면 그 부분은 되돌려지지 않습니다/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '실행하고 되돌리기' }))
+    expect(api.rehearse).toHaveBeenCalledWith('BEGIN UPDATE customers SET name = 1; proc_x; END;', ['CUSTOMERS'])
+  })
+
+  it('DDL은 되돌릴 수 없어 버튼을 끄고 이유를, 오류는 그대로', async () => {
+    const ddl = { state: 'ddl', kind: 'TRUNCATE', name: 'ORDERS', table: null, columns: [], asSelect: null, defaultValue: null, notNull: false, constraint: null, target: [], unique: false, sequence: null, complete: true, blocked: null, issue: null } as QueryShape
+    draw(ddl, 'TRUNCATE TABLE orders')
+    expect(screen.getByRole('button', { name: '되돌리며 미리보기' })).toBeDisabled()
+    expect(screen.getByText('구조를 바꾸는 문장은 실행하는 순간 자동으로 커밋되어 되돌리며 미리보기를 할 수 없습니다')).toBeInTheDocument()
+    vi.mocked(api.rehearse).mockRejectedValue(new Error('ORA-02292: integrity constraint violated'))
+    draw(dml, 'DELETE FROM orders')
+    await userEvent.click(screen.getAllByRole('button', { name: '되돌리며 미리보기' }).at(-1)!)
+    await waitFor(() => expect(screen.getByText('되돌리며 미리보기 오류: ORA-02292: integrity constraint violated')).toBeInTheDocument())
+  })
+
+  it('커서가 PL/SQL 블록 안 어디에 있든 블록 전체를 대상으로', async () => {
+    vi.mocked(api.rehearse).mockResolvedValue({ ...result, tables: [] })
+    render(<ChangeCanvas shape={{ state: 'other', keyword: 'PROC_X' }} samples={none} connected statement="BEGIN proc_x; END;" plsql tables={[ORDERS]} />)
+    await userEvent.click(screen.getByRole('button', { name: '되돌리며 미리보기' }))
+    await userEvent.click(screen.getByRole('button', { name: '실행하고 되돌리기' }))
+    expect(api.rehearse).toHaveBeenCalledWith('BEGIN proc_x; END;', [])
+  })
+
+  it('SELECT에는 버튼이 없다', () => {
+    draw(select(table(ORDERS, 'o')), 'SELECT * FROM orders')
+    expect(screen.queryByRole('button', { name: '되돌리며 미리보기' })).not.toBeInTheDocument()
   })
 })

@@ -1,3 +1,5 @@
+import { readInsertMulti, readMerge, type InsertMultiShape, type MergeShape } from './change'
+import { readDdl, type DdlShape } from './ddl'
 import { PLSQL, sql } from '@codemirror/lang-sql'
 import type { SyntaxNode } from '@lezer/common'
 import type { TableInfo } from '../api'
@@ -20,8 +22,8 @@ export type Slot =
 
 export type JoinKind = 'LEFT' | 'INNER' | 'RIGHT' | 'FULL'
 
-/** 조인을 쓴 모양. COMMA는 FROM a, b(조건 없이 모든 조합). */
-export type JoinHow = 'ON' | 'USING' | 'NATURAL' | 'CROSS' | 'COMMA'
+/** 조인을 쓴 모양. COMMA는 FROM a, b(조건 없이 모든 조합). PLUS는 쉼표로 잇고 WHERE에 오라클 (+)로 쓴 바깥 조인. */
+export type JoinHow = 'ON' | 'USING' | 'NATURAL' | 'CROSS' | 'COMMA' | 'PLUS'
 
 export type JoinShape = {
   kind: JoinKind
@@ -154,6 +156,19 @@ export type WindowShape = {
  * 문장 전체(WITH 절 뒤)를 그대로 DB에 실행해 최종 결과를 받는 것. 어떤 SELECT든 이것으로 결과가 바뀌어 보인다.
  * complete: 다 쓴 것 같은지, blocked: 입력 중 실행하지 않는 단어
  */
+/**
+ * 계층 쿼리. sql은 문장 앞에 LEVEL을 "SQLP_LEVEL"로 붙인 것(DB가 몇 단계 아래인지 알려 준다).
+ * complete: CONNECT BY(와 쓴 START WITH)를 다 쓴 것 같으면 true.
+ */
+export type HierarchyShape = {
+  start: string | null
+  connect: string | null
+  nocycle: boolean
+  complete: boolean
+  blocked: string | null
+  sql: string | null
+}
+
 export type ResultShape = { sql: string; complete: boolean; blocked: string | null }
 
 /** 집합 연산(UNION·INTERSECT·MINUS·EXCEPT)으로 이은 SELECT 하나 */
@@ -169,11 +184,21 @@ export type LimitShape = {
   syntax: 'FETCH' | 'LIMIT' | 'ROWNUM'
   complete: boolean
   issue: string | null
+  /** FETCH FIRST n PERCENT: count는 비율(%) */
+  percent?: boolean
+  /** FETCH … WITH TIES: n번째 행과 정렬 값이 같은 행까지 남긴다 */
+  ties?: boolean
 }
+
+/** FROM 뒤 PIVOT (집계 FOR 컬럼 IN (값…)) 또는 UNPIVOT (값 컬럼 FOR 이름 컬럼 IN (컬럼…)) */
+export type PivotShape = { kind: 'PIVOT' | 'UNPIVOT'; aggregate: string; column: string; values: string }
 
 export type QueryShape =
   | { state: 'empty' }
   | DmlShape
+  | DdlShape
+  | MergeShape
+  | InsertMultiShape
   | { state: 'other'; keyword: string }
   /** SELECT로 시작하지 않는 조회(PIVOT·VALUES·FROM으로 시작·괄호로 감싼 SELECT): 최종 결과만 DB에 묻는다. */
   | { state: 'query'; keyword: string; with: string | null; result: ResultShape }
@@ -209,6 +234,9 @@ export type QueryShape =
       group: GroupShape | null
       output: OutputShape | null
       distinct: boolean
+      /** START WITH·CONNECT BY로 쓴 계층 쿼리 */
+      hierarchy?: HierarchyShape | null
+      pivot?: PivotShape | null
       limit: LimitShape | null
       note: string | null
     }
@@ -516,7 +544,7 @@ function readTable(
     let alias: string | null = null
     let call: string | null = null
     const a = ts[next]
-    if (isName(a) && a.parts.length === 1 && !a.open) {
+    if (isName(a) && a.parts.length === 1 && !a.open && !TABLE_NOT_ALIAS.has(plainWord(a) ?? '')) {
       alias = a.parts[0].text
       call = written(a.parts[0])
       next++
@@ -537,7 +565,7 @@ function readTable(
   let call = written(last)
   if (word(ts[next]) === 'AS') next++
   const a = ts[next]
-  if (isName(a) && a.parts.length === 1 && !a.open) {
+  if (isName(a) && a.parts.length === 1 && !a.open && !TABLE_NOT_ALIAS.has(plainWord(a) ?? '')) {
     alias = a.parts[0].text
     call = written(a.parts[0])
     next++
@@ -601,6 +629,80 @@ function resolveColumn(t: Tok | undefined, sides: Scoped[]): Resolved | null {
   const typing = sides.some((s) => startsWithName(col, callName(s)) || s.slot.table.columns.some((c) => startsWithName(col, c.name)))
   if (typing) return null
   return { problem: `${col.text} 컬럼이 ${sides.length === 2 ? '두 테이블 어디에도' : '어느 테이블에도'} 없습니다` }
+}
+
+/** 맨 바깥 AND로 조건을 나눈다(BETWEEN … AND …의 AND는 나누지 않는다). OR가 있으면 null. */
+function splitAnd(ct: Tok[]): Tok[][] | null {
+  if (ct.some((t) => word(t) === 'OR')) return null
+  const terms: Tok[][] = [[]]
+  let inBetween = false
+  for (const t of ct) {
+    const w = word(t) ?? plainWord(t)
+    if (w === 'BETWEEN') inBetween = true
+    if (w === 'AND') {
+      if (inBetween) {
+        inBetween = false
+      } else {
+        terms.push([])
+        continue
+      }
+    }
+    terms[terms.length - 1].push(t)
+  }
+  return terms
+}
+
+const isPlusMark = (doc: string, t: Tok | undefined) => !!t && t.type === 'parens' && t.closed && doc.slice(t.from + 1, t.to - 1).trim() === '+'
+const PLUS_TEXT = /\(\s*\+\s*\)/g
+
+/**
+ * 쉼표로 이은 테이블과 WHERE의 오라클 (+) 표기를 바깥 조인으로 읽는다.
+ * (+)가 붙은 쪽이 짝이 없어도 되는(NULL로 채워지는) 테이블이다. 그 테이블에 (+)를 붙인 조건은 모두 짝 조건이 된다.
+ * 읽을 수 있으면 조인을 바꾸고 WHERE에 남는 조건을 돌려준다. 읽을 수 없는 모양이면 null.
+ */
+function readPlusJoins(doc: string, ct: Tok[], scope: Scoped[], joins: JoinShape[]): { rest: string | null } | null {
+  const terms = splitAnd(ct)
+  if (!terms || terms.some((t) => t.length === 0)) return null
+  if (scope.length !== joins.length + 1) return null
+  const byJoin = new Map<number, { kind: JoinKind; terms: Tok[][] }>()
+  const rest: Tok[][] = []
+  for (const term of terms) {
+    const marked = new Set<number>()
+    for (let k = 0; k < term.length; k++) {
+      if (!isPlusMark(doc, term[k])) continue
+      const r = resolveColumn(term[k - 1], scope)
+      if (!r || !('side' in r)) return null
+      marked.add(r.side)
+    }
+    if (marked.size === 0) {
+      rest.push(term)
+      continue
+    }
+    if (marked.size > 1) return null
+    const side = [...marked][0]
+    // 뒤 테이블에 (+): 그 테이블을 잇는 조인이 LEFT. 맨 앞 테이블에 (+): 테이블이 둘일 때만 RIGHT.
+    const at = side > 0 ? side - 1 : joins.length === 1 ? 0 : -1
+    if (at < 0 || joins[at].how !== 'COMMA') return null
+    const kind: JoinKind = side > 0 ? 'LEFT' : 'RIGHT'
+    const g = byJoin.get(at) ?? { kind, terms: [] }
+    if (g.kind !== kind) return null
+    g.terms.push(term)
+    byJoin.set(at, g)
+  }
+  if (byJoin.size === 0) return null
+  for (const [at, g] of byJoin) {
+    const j = joins[at]
+    const cond = g.terms.map((t) => sliceText(doc, t).replace(PLUS_TEXT, '').replace(/\s+/g, ' ').trim()).join(' AND ')
+    const clean = g.terms.length === 1 ? g.terms[0].filter((t) => !isPlusMark(doc, t)) : []
+    const r = clean.length ? readOn(doc, clean, scope.slice(0, at + 1), scope[at + 1]) : null
+    j.how = 'PLUS'
+    j.kind = g.kind
+    j.cross = false
+    j.cond = cond
+    j.on = r?.on ?? null
+    j.issue = r?.issue ?? null
+  }
+  return { rest: rest.length ? rest.map((t) => sliceText(doc, t)).join(' AND ') : null }
 }
 
 type OnRead = { on: JoinShape['on']; cond: string | null; note: string | null; issue: string | null }
@@ -807,8 +909,21 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
     const q = readQuery(doc, ts, null)
     if (q) return q
   }
+  const statementText = () => stripComments(doc.slice(ts[0].from, ts[ts.length - 1].to))
+  if (!withText && firstWord === 'INSERT' && ['ALL', 'FIRST'].includes(word(ts[1]) ?? plainWord(ts[1]) ?? '')) {
+    const multi = readInsertMulti(statementText(), tables, blockedWord)
+    if (multi) return multi
+  }
+  if (!withText && firstWord === 'MERGE') {
+    const merge = readMerge(statementText(), tables, blockedWord)
+    if (merge) return merge
+  }
   if (firstWord === 'INSERT' || firstWord === 'UPDATE' || firstWord === 'DELETE') {
     return readDml(doc, ts, tables, firstWord) ?? { state: 'other', keyword: firstWord }
+  }
+  if (firstWord !== 'SELECT' && !withText) {
+    const ddl = readDdl(statementText(), tables, blockedWord)
+    if (ddl) return ddl
   }
   if (firstWord !== 'SELECT') return firstWord ? { state: 'other', keyword: firstWord } : { state: 'empty' }
 
@@ -907,6 +1022,10 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
   let order: OrderShape | null = null
   let groupRead: { keys: string[]; sets: GroupShape['sets']; complete: boolean; text: string } | null = null
   let having: GroupShape['having'] = null
+  let startCt: Tok[] | null = null
+  let connectCt: Tok[] | null = null
+  let nocycle = false
+  let pivot: PivotShape | null = null
   const selectItems = readSelectItems(doc, ts.slice(1, fromIdx))
   for (; i < ts.length; i++) {
     if (readJoinStart(ts, i)) {
@@ -1008,7 +1127,58 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
       i = end - 1
       continue
     }
+    const pw = plainWord(ts[i])
+    if ((pw === 'PIVOT' || pw === 'UNPIVOT') && !pivot) {
+      let k = i + 1
+      if (plainWord(ts[k]) === 'INCLUDE' || plainWord(ts[k]) === 'EXCLUDE') k += 2
+      const p = ts[k]
+      if (p?.type === 'parens' && p.closed) {
+        const m = /^\s*([\s\S]*?)\s+FOR\s+([\s\S]+?)\s+IN\s*\(([\s\S]*)\)\s*$/i.exec(stripComments(parensInner(doc, p)))
+        if (m) pivot = { kind: pw, aggregate: m[1].trim(), column: m[2].trim(), values: m[3].trim() }
+      }
+      i = k
+      continue
+    }
+    if ((w === 'START' && word(ts[i + 1]) === 'WITH') || (w === 'CONNECT' && word(ts[i + 1]) === 'BY')) {
+      let begin = i + 2
+      if (w === 'CONNECT' && plainWord(ts[begin]) === 'NOCYCLE') {
+        nocycle = true
+        begin++
+      }
+      let end = begin
+      while (end < ts.length && !CLAUSE_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
+      const ct = ts.slice(begin, end)
+      if (w === 'START') startCt = ct
+      else connectCt = ct
+      i = end - 1
+      continue
+    }
     if (w && ROW_CLAUSES[w]) noteOnce(later(ROW_CLAUSES[w]))
+  }
+  let hierarchy: HierarchyShape | null = null
+  if (startCt || connectCt) {
+    const start = startCt ? sliceText(doc, startCt) : null
+    const connect = connectCt ? sliceText(doc, connectCt) : null
+    const k = distinctWord ? 2 : 1
+    const list = ts.slice(k, fromIdx)
+    const star = list.length === 1 && list[0].type === 'op' && list[0].text === '*'
+    const ref = baseRead.call ?? (base.kind === 'table' ? base.table.name : null)
+    const listText = star ? (ref ? `${ref}.*` : null) : sliceText(doc, list)
+    hierarchy = {
+      start,
+      connect,
+      nocycle,
+      complete: !!connectCt && looksComplete(connectCt) && (!startCt || looksComplete(startCt)),
+      blocked: blockedWord(`${start ?? ''} ${connect ?? ''}`),
+      sql: listText === null ? null : `${sliceText(doc, ts.slice(0, k))} LEVEL AS "SQLP_LEVEL", ${listText} ${sliceText(doc, ts.slice(fromIdx))}`,
+    }
+  }
+  // 오라클 (+) 표기: 쉼표 조인을 바깥 조인으로 바꿔 짝 그림을 그린다.
+  if (where && where.complete && where.unsupported && joins.some((j) => j.how === 'COMMA')) {
+    const r = readPlusJoins(doc, whereCt, scope, joins)
+    if (r) {
+      where = r.rest ? { ...where, text: r.rest, blocked: blockedWord(r.rest), unsupported: null } : null
+    }
   }
   const aggregates = selectItems.filter(isAggregate).map((it) => it.expr)
   let group: GroupShape | null = null
@@ -1070,7 +1240,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
     if (output) output = { ...output, items: output.items.map((it) => ({ ...it, expr: sub(it.expr) })) }
   }
   const result = readResult(doc, ts)
-  return { state: 'select', with: withText, result, base, baseCall: baseRead.call, prior, join, where, order, picked, group, output, distinct, limit, note }
+  return { state: 'select', with: withText, result, base, baseCall: baseRead.call, prior, join, where, order, picked, group, output, distinct, limit, note, hierarchy, pivot }
 }
 
 const isInt = (t: Tok | undefined) => t?.type === 'literal' && /^\d+$/.test(t.text)
@@ -1126,13 +1296,20 @@ function readLimit(ts: Tok[], start: number): { limit: LimitShape; unsupported: 
     limit.count = Number((ts[i] as { text: string }).text)
     i++
   }
-  if (plainWord(ts[i]) === 'PERCENT') return out('FETCH … PERCENT')
+  if (plainWord(ts[i]) === 'PERCENT') {
+    limit.percent = true
+    i++
+  }
   if (!rowsWord()) return incomplete()
   if (plainWord(ts[i]) === 'ONLY') {
     i++
     return out()
   }
-  if (word(ts[i]) === 'WITH' && plainWord(ts[i + 1]) === 'TIES') return out('FETCH … WITH TIES')
+  if (word(ts[i]) === 'WITH' && plainWord(ts[i + 1]) === 'TIES') {
+    limit.ties = true
+    i += 2
+    return out()
+  }
   return incomplete()
 }
 
@@ -1187,6 +1364,9 @@ function readRownum(doc: string, ct: Tok[]): { limit: LimitShape; rest: string |
   if (!limit) return 'unsupported'
   return { limit, rest: rest.length ? rest.map((r) => sliceText(doc, r)).join(' AND ') : null }
 }
+
+/** 테이블 뒤에 와도 별칭이 아닌 단어(뒤에 붙는 절) */
+const TABLE_NOT_ALIAS = new Set(['PIVOT', 'UNPIVOT', 'MATCH_RECOGNIZE', 'SAMPLE', 'TABLESAMPLE', 'CONNECT', 'START', 'MODEL', 'PARTITION'])
 
 /** 따옴표가 필요 없는 이름(대문자로 시작하는 보통 이름)인지 */
 const plainIdent = (name: string) => /^[A-Z][A-Z0-9_$#]*$/.test(name)

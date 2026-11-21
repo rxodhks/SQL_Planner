@@ -151,7 +151,8 @@ describe('readShape: 문장과 주석', () => {
 
   it('SELECT가 아닌 문장', () => {
     expect(read('INSERT INTO orders VALUES (1)').state).toBe('dml')
-    expect(read('  create table x (a number)')).toEqual({ state: 'other', keyword: 'CREATE' })
+    expect(read('  create table x (a number)')).toMatchObject({ state: 'ddl', kind: 'CREATE_TABLE', name: 'X' })
+    expect(read('CREATE OR REPLACE PROCEDURE p IS BEGIN NULL')).toEqual({ state: 'other', keyword: 'CREATE' })
   })
 })
 
@@ -561,9 +562,9 @@ describe('readShape: 데이터 변경(INSERT·UPDATE·DELETE)', () => {
     expect(dml("INSERT INTO orders VALUES (DBMS_RANDOM.VALUE, 'a', 1)").blocked).toBe('DBMS_RANDOM')
   })
 
-  it('MERGE와 INSERT ALL은 단계 미리보기가 없다', () => {
-    expect(read('MERGE INTO orders o USING customers c ON (1 = 1)')).toEqual({ state: 'other', keyword: 'MERGE' })
-    expect(read('INSERT ALL INTO orders VALUES (1, 2, 3) SELECT * FROM dual')).toEqual({ state: 'other', keyword: 'INSERT' })
+  it('MERGE와 INSERT ALL은 각자의 미리보기 모양으로 읽는다', () => {
+    expect(read('MERGE INTO orders o USING customers c ON (1 = 1)')).toMatchObject({ state: 'merge', complete: false })
+    expect(read('INSERT ALL INTO orders VALUES (1, 2, 3) SELECT * FROM dual')).toMatchObject({ state: 'insertMulti', complete: true })
   })
 })
 
@@ -674,11 +675,21 @@ describe('readShape: 행 개수 제한', () => {
     expect(limit('SELECT * FROM orders LIMIT')?.complete).toBe(false)
   })
 
-  it('PERCENT와 WITH TIES는 아직 안내만', () => {
+  it('PERCENT와 WITH TIES도 행 개수 제한으로 읽는다', () => {
     const p = base('SELECT * FROM orders ORDER BY amount FETCH FIRST 10 PERCENT ROWS ONLY')
-    expect(p.limit).toBeNull()
-    expect(p.note).toBe('FETCH … PERCENT: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
-    expect(base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS WITH TIES').note).toBe('FETCH … WITH TIES: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+    expect(p.limit).toEqual({ count: 10, offset: 0, syntax: 'FETCH', complete: true, issue: null, percent: true })
+    expect(p.note).toBeNull()
+    const t = base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS WITH TIES')
+    expect(t.limit).toEqual({ count: 3, offset: 0, syntax: 'FETCH', complete: true, issue: null, ties: true })
+    expect(base('SELECT * FROM orders ORDER BY amount FETCH FIRST 10 PERCENT').limit?.complete).toBe(false)
+    expect(base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS WITH').limit?.complete).toBe(false)
+  })
+
+  it('PIVOT·UNPIVOT은 무엇을 펼치는지 읽는다', () => {
+    const p = base("SELECT * FROM orders PIVOT (SUM(amount) FOR customer_id IN ('C1' AS c1, 'C2' AS c2))")
+    expect(p.pivot).toEqual({ kind: 'PIVOT', aggregate: 'SUM(amount)', column: 'customer_id', values: "'C1' AS c1, 'C2' AS c2" })
+    const u = base('SELECT * FROM orders UNPIVOT (v FOR k IN (amount, order_id))')
+    expect(u.pivot).toEqual({ kind: 'UNPIVOT', aggregate: 'v', column: 'k', values: 'amount, order_id' })
   })
 
   it('WHERE의 ROWNUM 조건은 행 개수 제한으로 읽고 WHERE에서 뺀다', () => {
@@ -832,8 +843,25 @@ describe('readShape: JOIN 종류', () => {
     expect(s.picked).toEqual({ base: [], prior: [['NAME']], join: ['id'] })
   })
 
-  it('(+) 바깥 조인 표기는 최종 결과로 보여 준다', () => {
+  it('(+) 바깥 조인 표기는 LEFT JOIN … ON과 같은 짝 조건으로 읽는다', () => {
     const s = base('SELECT * FROM orders o, customers c WHERE o.customer_id = c.customer_id(+)')
+    expect(s.join).toMatchObject({ kind: 'LEFT', how: 'PLUS', cross: false, cond: 'o.customer_id = c.customer_id', on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null })
+    expect(s.where).toBeNull()
+  })
+
+  it('(+)가 붙은 다른 조건은 짝 조건으로, 나머지는 WHERE에 남는다', () => {
+    const s = base("SELECT * FROM orders o, customers c WHERE c.customer_id(+) = o.customer_id AND c.name(+) = '김' AND o.amount > 100")
+    expect(s.join).toMatchObject({ kind: 'LEFT', how: 'PLUS', cond: "c.customer_id = o.customer_id AND c.name = '김'" })
+    expect(s.where).toMatchObject({ text: 'o.amount > 100', unsupported: null })
+  })
+
+  it('앞 테이블 쪽에 (+)를 붙이면 RIGHT 조인', () => {
+    const s = base('SELECT * FROM orders o, customers c WHERE o.customer_id(+) = c.customer_id')
+    expect(s.join).toMatchObject({ kind: 'RIGHT', how: 'PLUS', cond: 'o.customer_id = c.customer_id' })
+  })
+
+  it('양쪽에 (+)를 붙이거나 셋 이상을 엮으면 최종 결과로 보여 준다', () => {
+    const s = base('SELECT * FROM orders o, customers c WHERE o.customer_id(+) = c.customer_id(+)')
     expect(s.where?.unsupported).toContain('(+)')
   })
 })
@@ -1080,5 +1108,151 @@ describe('readShape: 최종 결과(문장 전체)', () => {
   it('집합 연산도 문장 전체가 최종 결과', () => {
     const s = read('SELECT a FROM x UNION SELECT a FROM y')
     expect(s.state === 'setop' && s.result).toEqual({ sql: 'SELECT a FROM x UNION SELECT a FROM y', complete: true, blocked: null })
+  })
+})
+
+describe('readShape: 계층 쿼리(START WITH·CONNECT BY)', () => {
+  it('START WITH·CONNECT BY를 읽고 LEVEL을 붙인 쿼리를 만든다', () => {
+    const s = base('SELECT o.order_id, o.customer_id FROM orders o START WITH o.order_id = 1 CONNECT BY PRIOR o.order_id = o.customer_id')
+    expect(s.hierarchy).toEqual({
+      start: 'o.order_id = 1',
+      connect: 'PRIOR o.order_id = o.customer_id',
+      nocycle: false,
+      complete: true,
+      blocked: null,
+      sql: 'SELECT LEVEL AS "SQLP_LEVEL", o.order_id, o.customer_id FROM orders o START WITH o.order_id = 1 CONNECT BY PRIOR o.order_id = o.customer_id',
+    })
+    expect(s.note).toBeNull()
+    expect(s.where).toBeNull()
+  })
+
+  it('CONNECT BY가 먼저 와도, NOCYCLE·WHERE·DISTINCT·*도 읽는다', () => {
+    const s = base('SELECT * FROM orders WHERE amount > 1 CONNECT BY NOCYCLE PRIOR order_id = customer_id START WITH customer_id IS NULL')
+    expect(s.hierarchy).toMatchObject({ start: 'customer_id IS NULL', connect: 'PRIOR order_id = customer_id', nocycle: true, complete: true })
+    expect(s.hierarchy?.sql).toBe('SELECT LEVEL AS "SQLP_LEVEL", orders.* FROM orders WHERE amount > 1 CONNECT BY NOCYCLE PRIOR order_id = customer_id START WITH customer_id IS NULL')
+    expect(s.where).toMatchObject({ text: 'amount > 1' })
+    const d = base('SELECT DISTINCT LEVEL FROM dual CONNECT BY LEVEL <= 3')
+    expect(d.hierarchy?.sql).toBe('SELECT DISTINCT LEVEL AS "SQLP_LEVEL", LEVEL FROM dual CONNECT BY LEVEL <= 3')
+  })
+
+  it('쓰는 중이면 기다린다', () => {
+    expect(base('SELECT * FROM orders CONNECT BY PRIOR order_id =').hierarchy?.complete).toBe(false)
+    expect(base('SELECT * FROM orders START WITH order_id = 1').hierarchy?.complete).toBe(false)
+  })
+})
+
+describe('readShape: 구조를 바꾸는 문장(DDL)·트랜잭션', () => {
+  const ddl = (sql: string) => {
+    const s = read(sql)
+    if (s.state !== 'ddl') throw new Error(`${sql} → ${s.state}`)
+    return s
+  }
+
+  it('CREATE TABLE: 컬럼 정의, AS SELECT, 쓰는 중', () => {
+    expect(ddl('CREATE TABLE t_new (id NUMBER PRIMARY KEY, name VARCHAR2(20) DEFAULT \'x\' NOT NULL, CONSTRAINT pk UNIQUE (name))')).toMatchObject({
+      kind: 'CREATE_TABLE', name: 'T_NEW', columns: [{ name: 'ID', type: 'NUMBER' }, { name: 'NAME', type: 'VARCHAR2(20)' }], asSelect: null, complete: true,
+    })
+    expect(ddl('CREATE TABLE big AS SELECT * FROM orders WHERE amount > 1')).toMatchObject({ kind: 'CREATE_TABLE', name: 'BIG', asSelect: 'SELECT * FROM orders WHERE amount > 1', complete: true })
+    expect(ddl('CREATE TABLE t_new (id NUMBER')).toMatchObject({ kind: 'CREATE_TABLE', complete: false })
+    expect(ddl('CREATE TABLE orders (id NUMBER)').issue).toBe('ORDERS라는 테이블이 이미 있어 DB가 오류를 냅니다')
+  })
+
+  it('CREATE VIEW·INDEX·SEQUENCE', () => {
+    expect(ddl('CREATE OR REPLACE VIEW v_big AS SELECT order_id FROM orders')).toMatchObject({ kind: 'CREATE_VIEW', name: 'V_BIG', asSelect: 'SELECT order_id FROM orders', complete: true })
+    expect(ddl('CREATE UNIQUE INDEX ix ON orders (customer_id, amount)')).toMatchObject({ kind: 'INDEX', name: 'IX', unique: true, target: ['CUSTOMER_ID', 'AMOUNT'], complete: true })
+    expect(ddl('CREATE INDEX ix ON orders (customer_id)').table).toMatchObject({ kind: 'table', table: { name: 'ORDERS' } })
+    expect(ddl('CREATE SEQUENCE seq_o START WITH 100 INCREMENT BY 10')).toMatchObject({ kind: 'SEQUENCE', name: 'SEQ_O', sequence: { start: 100, step: 10 }, complete: true })
+    expect(ddl('CREATE SEQUENCE seq_o').sequence).toEqual({ start: 1, step: 1 })
+  })
+
+  it('DROP·TRUNCATE·RENAME', () => {
+    expect(ddl('DROP TABLE orders PURGE')).toMatchObject({ kind: 'DROP', table: { kind: 'table' }, complete: true })
+    expect(ddl('TRUNCATE TABLE orders')).toMatchObject({ kind: 'TRUNCATE', complete: true })
+    expect(ddl('DROP TABLE nope').table).toEqual({ kind: 'unknown', text: 'nope' })
+    expect(ddl('RENAME orders TO orders_old')).toMatchObject({ kind: 'RENAME', name: 'ORDERS_OLD', complete: true })
+    expect(ddl('ALTER TABLE orders RENAME TO o2')).toMatchObject({ kind: 'RENAME', name: 'O2' })
+    expect(ddl('ALTER TABLE orders RENAME COLUMN amount TO price')).toMatchObject({ kind: 'RENAME_COLUMN', target: ['AMOUNT', 'PRICE'] })
+  })
+
+  it('ALTER TABLE: 컬럼 추가·삭제·NOT NULL·제약', () => {
+    expect(ddl("ALTER TABLE orders ADD (memo VARCHAR2(20) DEFAULT 'none' NOT NULL)")).toMatchObject({
+      kind: 'ADD_COLUMN', columns: [{ name: 'MEMO', type: 'VARCHAR2(20)' }], defaultValue: "'none'", notNull: true, complete: true,
+    })
+    expect(ddl('ALTER TABLE orders ADD memo VARCHAR2(20)')).toMatchObject({ kind: 'ADD_COLUMN', defaultValue: null, notNull: false })
+    expect(ddl('ALTER TABLE orders DROP COLUMN amount')).toMatchObject({ kind: 'DROP_COLUMN', target: ['AMOUNT'] })
+    expect(ddl('ALTER TABLE orders DROP (amount, customer_id)').target).toEqual(['AMOUNT', 'CUSTOMER_ID'])
+    expect(ddl('ALTER TABLE orders MODIFY (customer_id NOT NULL)').constraint).toEqual({ kind: 'NOT_NULL', columns: ['CUSTOMER_ID'], check: null, refTable: null, refColumns: [] })
+    expect(ddl('ALTER TABLE orders ADD CONSTRAINT pk_o PRIMARY KEY (order_id)').constraint).toEqual({ kind: 'PRIMARY', columns: ['ORDER_ID'], check: null, refTable: null, refColumns: [] })
+    expect(ddl('ALTER TABLE orders ADD CHECK (amount > (0))').constraint).toEqual({ kind: 'CHECK', columns: [], check: 'amount > (0)', refTable: null, refColumns: [] })
+    expect(ddl('ALTER TABLE orders ADD CONSTRAINT fk FOREIGN KEY (customer_id) REFERENCES customers (customer_id)').constraint).toEqual({
+      kind: 'FOREIGN', columns: ['CUSTOMER_ID'], check: null, refTable: 'CUSTOMERS', refColumns: ['CUSTOMER_ID'],
+    })
+    expect(ddl('ALTER TABLE orders ADD CHECK (amount >').complete).toBe(false)
+    expect(ddl('ALTER TABLE orders DROP COLUMN nope').issue).toBe('ORDERS에 NOPE 컬럼이 없습니다')
+  })
+
+  it('COMMIT·ROLLBACK·SAVEPOINT', () => {
+    expect(ddl('COMMIT')).toMatchObject({ kind: 'TX', name: 'COMMIT', target: [], complete: true })
+    expect(ddl('ROLLBACK TO SAVEPOINT sp1')).toMatchObject({ kind: 'TX', name: 'ROLLBACK', target: ['SP1'] })
+    expect(ddl('SAVEPOINT sp1')).toMatchObject({ kind: 'TX', name: 'SAVEPOINT', target: ['SP1'] })
+  })
+})
+
+describe('readShape: MERGE·INSERT ALL/FIRST', () => {
+  it('MERGE: 대상·원본·ON·UPDATE·DELETE·INSERT를 읽는다', () => {
+    const s = read(`MERGE INTO customers t USING (SELECT customer_id, name FROM orders) s ON (t.customer_id = s.customer_id)
+      WHEN MATCHED THEN UPDATE SET t.name = s.name, name2 = UPPER(s.name) WHERE t.name <> s.name DELETE WHERE t.name IS NULL
+      WHEN NOT MATCHED THEN INSERT (customer_id, name) VALUES (s.customer_id, NVL(s.name, 'x')) WHERE s.customer_id IS NOT NULL`)
+    expect(s).toMatchObject({
+      state: 'merge',
+      target: { kind: 'table', table: { name: 'CUSTOMERS' } },
+      targetAlias: 't',
+      source: null,
+      sourceSubquery: 'SELECT customer_id, name FROM orders',
+      sourceAlias: 's',
+      on: 't.customer_id = s.customer_id',
+      sets: [{ column: 'name', expr: 's.name' }, { column: 'name2', expr: 'UPPER(s.name)' }],
+      updateWhere: 't.name <> s.name',
+      deleteWhere: 't.name IS NULL',
+      insertColumns: ['customer_id', 'name'],
+      insertValues: ['s.customer_id', "NVL(s.name, 'x')"],
+      insertWhere: 's.customer_id IS NOT NULL',
+      complete: true,
+      blocked: null,
+    })
+  })
+
+  it('MERGE: 원본 테이블 이름, 한쪽 WHEN만, 쓰는 중', () => {
+    const s = read('MERGE INTO customers USING orders ON (customers.customer_id = orders.customer_id) WHEN NOT MATCHED THEN INSERT VALUES (orders.customer_id, NULL)')
+    expect(s).toMatchObject({ state: 'merge', source: 'orders', sourceAlias: null, sets: [], insertColumns: [], insertValues: ['orders.customer_id', 'NULL'], complete: true })
+    expect(read('MERGE INTO customers t USING orders s ON (t.customer_id = s.customer_id) WHEN MATCHED THEN UPDATE SET')).toMatchObject({ state: 'merge', complete: false })
+    expect(read('MERGE INTO customers t USING orders s ON (t.customer_id =')).toMatchObject({ state: 'merge', complete: false })
+  })
+
+  it('INSERT ALL(조건 없음)과 INSERT FIRST(WHEN·ELSE)', () => {
+    const a = read('INSERT ALL INTO orders (order_id) VALUES (n) INTO customers VALUES (n, m) SELECT 1 n, 2 m FROM dual')
+    expect(a).toMatchObject({
+      state: 'insertMulti',
+      mode: 'ALL',
+      select: 'SELECT 1 n, 2 m FROM dual',
+      branches: [
+        { when: null, table: { kind: 'table', table: { name: 'ORDERS' } }, columns: ['order_id'], values: ['n'] },
+        { when: null, table: { kind: 'table', table: { name: 'CUSTOMERS' } }, columns: [], values: ['n', 'm'] },
+      ],
+      complete: true,
+    })
+    const f = read("INSERT FIRST WHEN amount > (10) THEN INTO orders WHEN amount > 1 THEN INTO customers VALUES (a, 'x') INTO orders ELSE INTO customers SELECT * FROM orders")
+    expect(f).toMatchObject({
+      state: 'insertMulti',
+      mode: 'FIRST',
+      select: 'SELECT * FROM orders',
+      branches: [
+        { when: 'amount > (10)', columns: [], values: [] },
+        { when: 'amount > 1', values: ['a', "'x'"] },
+        { when: 'amount > 1', values: [] },
+        { when: null, else: true },
+      ],
+    })
+    expect(read('INSERT ALL INTO orders VALUES (1) SELECT * FROM')).toMatchObject({ state: 'insertMulti', complete: false })
   })
 })

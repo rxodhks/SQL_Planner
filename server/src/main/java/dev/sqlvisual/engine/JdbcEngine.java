@@ -11,6 +11,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.Iterator;
+import java.util.Map;
 import java.sql.Clob;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -407,6 +408,120 @@ public abstract class JdbcEngine implements SqlEngine {
             s = s.substring(0, s.length() - 1).strip();
         }
         return s;
+    }
+
+    // ── 되돌리며 미리보기 ─────────────────────────────────────────────
+    @Override
+    public synchronized Rehearsal rehearse(String sql, List<String> tables, int cap) {
+        Connection c = requireConnection();
+        List<TableInfo> known = listTables();
+        List<String> names = new ArrayList<>();
+        for (String t : tables == null ? List.<String>of() : tables) {
+            known.stream().filter(k -> k.name().equalsIgnoreCase(t)).findFirst().ifPresent(k -> {
+                if (!names.contains(k.name())) {
+                    names.add(k.name());
+                }
+            });
+        }
+        closePaged();
+        java.sql.Savepoint sp;
+        try {
+            sp = c.setSavepoint("SQLP_REHEARSE");
+        } catch (SQLException e) {
+            throw new SqlEngineException("이 DB는 세이브포인트를 쓸 수 없어 되돌리며 미리보기를 할 수 없습니다: " + e.getMessage(), e);
+        }
+        Map<String, Snapshot> before = new java.util.LinkedHashMap<>();
+        QueryResult r;
+        Map<String, Snapshot> after = new java.util.LinkedHashMap<>();
+        try {
+            for (String n : names) {
+                before.put(n, snapshot(c, n, cap));
+            }
+            r = execute(stripTrailingSemicolon(sql), 0, 0);
+            for (String n : names) {
+                after.put(n, snapshot(c, n, cap));
+            }
+        } catch (SQLException e) {
+            undo(c, sp);
+            throw new SqlEngineException(e.getMessage(), e);
+        } catch (RuntimeException e) {
+            undo(c, sp);
+            throw e;
+        }
+        List<String> output = quietOutput(c);
+        undo(c, sp);
+        List<Rehearsal.TableChange> changes = new ArrayList<>();
+        for (String n : names) {
+            changes.add(diff(n, before.get(n), after.get(n)));
+        }
+        return new Rehearsal(r.updateCount(), output, changes);
+    }
+
+    /** 세이브포인트까지 되돌린다. 되돌리지 못하면 반드시 알린다(데이터가 바뀐 채로 남았을 수 있다). */
+    private static void undo(Connection c, java.sql.Savepoint sp) {
+        try {
+            c.rollback(sp);
+        } catch (SQLException e) {
+            throw new SqlEngineException("실행한 뒤 되돌리지 못했습니다. 롤백 버튼으로 되돌리세요: " + e.getMessage(), e);
+        }
+    }
+
+    private record Snapshot(List<String> columns, List<List<Object>> rows, long total, boolean exact) {
+    }
+
+    private static Snapshot snapshot(Connection c, String table, int cap) throws SQLException {
+        long total;
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT COUNT(*) FROM " + quote(table))) {
+            rs.next();
+            total = rs.getLong(1);
+        }
+        if (total > cap) {
+            return new Snapshot(List.of(), List.of(), total, false);
+        }
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT * FROM " + quote(table))) {
+            QueryResult r = readResult(rs, cap, System.nanoTime());
+            return new Snapshot(r.columns(), r.rows(), total, true);
+        }
+    }
+
+    private static Rehearsal.TableChange diff(String table, Snapshot before, Snapshot after) {
+        int shown = 5;
+        if (!before.exact() || !after.exact()) {
+            return new Rehearsal.TableChange(table, List.of(), List.of(), List.of(), Math.max(0, after.total() - before.total()),
+                    Math.max(0, before.total() - after.total()), before.total(), after.total(), false);
+        }
+        Map<List<Object>, Integer> left = new java.util.HashMap<>();
+        for (List<Object> row : before.rows()) {
+            left.merge(row, 1, Integer::sum);
+        }
+        List<List<Object>> added = new ArrayList<>();
+        long addedCount = 0;
+        for (List<Object> row : after.rows()) {
+            Integer n = left.get(row);
+            if (n != null && n > 0) {
+                left.put(row, n - 1);
+            } else {
+                addedCount++;
+                if (added.size() < shown) {
+                    added.add(row);
+                }
+            }
+        }
+        List<List<Object>> removed = new ArrayList<>();
+        long removedCount = 0;
+        Map<List<Object>, Integer> rest = new java.util.HashMap<>(left);
+        for (List<Object> row : before.rows()) {
+            Integer n = rest.get(row);
+            if (n != null && n > 0) {
+                rest.put(row, n - 1);
+                removedCount++;
+                if (removed.size() < shown) {
+                    removed.add(row);
+                }
+            }
+        }
+        List<String> columns = after.columns().isEmpty() ? before.columns() : after.columns();
+        return new Rehearsal.TableChange(table, columns, added, removed, addedCount, removedCount, before.total(), after.total(), true);
     }
 
     // ── 큰 결과를 페이지로 나눠 읽기 ─────────────────────────────────────

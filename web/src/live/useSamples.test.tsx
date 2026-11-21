@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import type { TableInfo } from '../api'
 import type { DmlShape, GroupShape, LimitShape, OrderShape, OutputShape, QueryShape } from './queryShape'
+import type { DdlShape } from './ddl'
 import { derivedColumns, subqueriesToRun, useSamples, useSubqueries, SAMPLE_DELAY_MS } from './useSamples'
 
 vi.mock('../api')
@@ -802,5 +803,113 @@ describe('useSamples: 최종 결과', () => {
     act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
     await flush()
     expect(api.sampleSubquery).not.toHaveBeenCalled()
+  })
+})
+
+describe('useSamples: 계층 쿼리', () => {
+  const H = 'SELECT LEVEL AS "SQLP_LEVEL", o.order_id FROM orders o CONNECT BY PRIOR o.order_id = o.customer_id'
+  const hier = (complete: boolean) =>
+    ({ ...only(ORDERS), hierarchy: { start: null, connect: 'PRIOR o.order_id = o.customer_id', nocycle: false, complete, blocked: null, sql: H } }) as QueryShape
+
+  it('LEVEL을 붙인 쿼리의 앞쪽 30행과 행 수·깊이·시작 행 수를 묻는다', async () => {
+    vi.mocked(api.sampleSubquery).mockImplementation(async (sql) =>
+      sql.startsWith('SELECT COUNT') ? { columns: ['N', 'D', 'R'], rows: [[7, 3, 2]], total: 1 } : { columns: ['SQLP_LEVEL', 'ORDER_ID'], rows: [[1, 1]], total: 7 },
+    )
+    const { result } = renderHook(() => useSamples(hier(true), true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenCalledWith(H, null, 30)
+    expect(api.sampleSubquery).toHaveBeenCalledWith(
+      `SELECT COUNT(*) AS "N", MAX("SQLP_LEVEL") AS "D", COUNT(CASE WHEN "SQLP_LEVEL" = 1 THEN 1 END) AS "R" FROM (\n${H}\n) "SQLP_H"`,
+      null,
+    )
+    expect(result.current.hierarchy).toEqual({ status: 'ready', data: { columns: ['SQLP_LEVEL', 'ORDER_ID'], rows: [[1, 1]], total: 7 } })
+    expect(result.current.hierarchyStats).toMatchObject({ status: 'ready' })
+  })
+
+  it('쓰는 중이면 묻지 않는다', async () => {
+    renderHook(() => useSamples(hier(false), true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).not.toHaveBeenCalled()
+  })
+})
+
+describe('useSamples: 구조를 바꾸는 문장', () => {
+  const ddl = (over: Partial<DdlShape>): QueryShape =>
+    ({
+      state: 'ddl', kind: 'DROP', name: 'ORDERS', table: { kind: 'table', table: ORDERS, alias: null }, columns: [], asSelect: null, defaultValue: null, notNull: false,
+      constraint: null, target: [], unique: false, sequence: null, complete: true, blocked: null, issue: null, ...over,
+    }) as QueryShape
+  const run = async (shape: QueryShape) => {
+    const r = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    return r.result
+  }
+
+  it('테이블을 쓰는 문장은 그 테이블의 대표 행을 묻는다', async () => {
+    vi.mocked(api.sampleTable).mockResolvedValue({ table: 'ORDERS', columns: ['ORDER_ID'], rows: [[1]] })
+    const r = await run(ddl({ kind: 'TRUNCATE' }))
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS')
+    expect(r.current.base.status).toBe('ready')
+  })
+
+  it('AS SELECT는 그 SELECT의 결과를 묻는다', async () => {
+    vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: ['A'], rows: [[1]], total: 1 })
+    await run(ddl({ kind: 'CREATE_TABLE', name: 'BIG', table: null, asSelect: 'SELECT * FROM orders' }))
+    expect(api.sampleSubquery).toHaveBeenCalledWith('SELECT * FROM orders', null)
+  })
+
+  it('컬럼 추가는 기존 행에 들어갈 값, 제약은 어기는 행, UNIQUE 인덱스는 겹치는 행을 묻는다', async () => {
+    vi.mocked(api.previewAddColumn).mockResolvedValue({ table: 'ORDERS', columns: ['ORDER_ID'], rows: [[1]], value: 'x', total: 1 })
+    vi.mocked(api.previewConstraint).mockResolvedValue({ table: 'ORDERS', columns: ['ORDER_ID'], rows: [], violating: 0, total: 1 })
+    const r = await run(ddl({ kind: 'ADD_COLUMN', columns: [{ name: 'MEMO', type: 'VARCHAR2(9)' }], defaultValue: "'x'" }))
+    expect(api.previewAddColumn).toHaveBeenCalledWith({ table: 'ORDERS', defaultValue: "'x'" })
+    expect(r.current.ddl.status).toBe('ready')
+    await run(ddl({ kind: 'CONSTRAINT', constraint: { kind: 'CHECK', columns: [], check: 'AMOUNT > 0', refTable: null, refColumns: [] } }))
+    expect(api.previewConstraint).toHaveBeenCalledWith({ table: 'ORDERS', kind: 'CHECK', columns: [], check: 'AMOUNT > 0' })
+    await run(ddl({ kind: 'INDEX', name: 'IX', unique: true, target: ['CUSTOMER_ID'] }))
+    expect(api.previewConstraint).toHaveBeenCalledWith({ table: 'ORDERS', kind: 'UNIQUE', columns: ['CUSTOMER_ID'] })
+  })
+
+  it('쓰는 중·막힌 단어·없는 테이블이면 묻지 않는다', async () => {
+    await run(ddl({ kind: 'ADD_COLUMN', complete: false }))
+    await run(ddl({ kind: 'CONSTRAINT', constraint: { kind: 'CHECK', columns: [], check: 'x', refTable: null, refColumns: [] }, blocked: 'DELETE' }))
+    await run(ddl({ kind: 'DROP', table: { kind: 'unknown', text: 'nope' } }))
+    expect(api.previewAddColumn).not.toHaveBeenCalled()
+    expect(api.previewConstraint).not.toHaveBeenCalled()
+    expect(api.sampleTable).not.toHaveBeenCalled()
+  })
+})
+
+describe('useSamples: MERGE·INSERT ALL', () => {
+  const run = async (shape: QueryShape) => {
+    const r = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    return r.result
+  }
+  const T = { kind: 'table', table: ORDERS, alias: null } as const
+
+  it('MERGE는 바뀌는·지워지는·들어가는 행을 묻는다', async () => {
+    vi.mocked(api.previewMerge).mockResolvedValue({ table: 'ORDERS', columns: [], before: [], after: [], deleted: null, changed: [], updatedTotal: 0, deletedTotal: null, inserted: [], omitted: [], insertedTotal: 0, duplicateTargets: 0 })
+    const r = await run({
+      state: 'merge', target: T, targetAlias: 't', source: 'customers', sourceSubquery: null, sourceAlias: 's', on: 't.a = s.a',
+      sets: [{ column: 'b', expr: 's.b' }], updateWhere: null, deleteWhere: null, insertColumns: [], insertValues: ['s.a'], insertWhere: null, complete: true, blocked: null,
+    })
+    expect(api.previewMerge).toHaveBeenCalledWith({
+      target: 'ORDERS', targetAlias: 't', source: 'customers', sourceAlias: 's', on: 't.a = s.a', sets: [{ column: 'b', expr: 's.b' }], insertColumns: [], insertValues: ['s.a'],
+    })
+    expect(r.current.change.status).toBe('ready')
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS')
+  })
+
+  it('INSERT ALL은 INTO마다 들어갈 행을 묻는다', async () => {
+    vi.mocked(api.previewInsertMulti).mockResolvedValue({ sourceTotal: 1, branches: [] })
+    await run({ state: 'insertMulti', mode: 'FIRST', select: 'SELECT * FROM orders', branches: [{ when: 'a > 1', else: false, table: T, columns: [], values: ['a'] }, { when: null, else: true, table: T, columns: [], values: [] }], complete: true, blocked: null })
+    expect(api.previewInsertMulti).toHaveBeenCalledWith({
+      mode: 'FIRST', select: 'SELECT * FROM orders', branches: [{ when: 'a > 1', table: 'ORDERS', columns: [], values: ['a'] }, { when: null, table: 'ORDERS', columns: [], values: [] }],
+    })
   })
 })

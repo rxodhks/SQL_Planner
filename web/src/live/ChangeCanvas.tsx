@@ -1,7 +1,11 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
-import type { CellValue, GroupSample, JoinSample, LimitSample, SetOpSample, SubquerySample, TableSample, WindowSample } from '../api'
+import { useState } from 'react'
+import { rehearse, type Rehearsal } from '../api'
+import type { CellValue, GroupSample, JoinSample, LimitSample, SetOpSample, SubquerySample, TableInfo, TableSample, WindowSample } from '../api'
 import { whereExample } from '../sqlBuilders'
-import { joinReady, subqueryKey, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
+import type { InsertMultiShape, MergeShape } from './change'
+import type { DdlConstraint, DdlShape } from './ddl'
+import { joinReady, subqueryKey, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type PivotShape, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
 import type { Load, Samples } from './useSamples'
 import './ChangeCanvas.css'
 
@@ -221,8 +225,23 @@ function limitRows(data: LimitSample, width: number): Omit<RowView, 'key'>[] {
   return out
 }
 
+/** PIVOT·UNPIVOT 설명. 펼치기 전은 위의 테이블, 펼친 뒤는 최종 결과 표다. */
+function pivotText(p: PivotShape): string {
+  if (p.kind === 'PIVOT') {
+    return `PIVOT: ${p.column} 값(${p.values})마다 컬럼을 하나씩 만들고 ${p.aggregate}로 채웁니다. 위 표가 펼치기 전, 최종 결과가 펼친 뒤입니다`
+  }
+  return `UNPIVOT: 컬럼 ${p.values}를 행으로 세워, 컬럼 이름은 ${p.column}에, 값은 ${p.aggregate}에 담습니다. 위 표가 세우기 전, 최종 결과가 세운 뒤입니다`
+}
+
 function limitText(limit: LimitShape, data: LimitSample): string {
   const s = limit.syntax
+  if (limit.percent) {
+    const skip = data.offset > 0 ? `앞의 ${data.offset}행을 건너뛰고 ` : ''
+    return `FETCH ${limit.count} PERCENT: 전체 ${data.total}행의 ${limit.count}%를 올림한 ${skip}${data.resultCount}행만 남고 나머지는 잘립니다`
+  }
+  if (limit.ties) {
+    return `FETCH … WITH TIES: 앞의 ${limit.count}행에 더해 마지막 행과 ORDER BY 값이 같은 행까지 ${data.resultCount}행이 남습니다`
+  }
   if (s === 'ROWNUM') return `ROWNUM: WHERE를 통과한 행에 읽은 순서대로 번호를 붙여 ${data.resultCount}행만 남깁니다`
   if (data.offset > 0) {
     return limit.count === null
@@ -387,10 +406,15 @@ type Props = {
   tablesLoading?: boolean
   /** ON 조건을 기다릴 때 보여 줄 예(찾아 둔 관계로 만든 것) */
   onExample?: string | null
+  /** 커서가 있는 문장(되돌리며 미리보기에 쓴다) */
+  statement?: string | null
+  /** statement가 PL/SQL 블록(BEGIN … END;)이면 true */
+  plsql?: boolean
+  tables?: TableInfo[]
 }
 
 /** 입력에 따라 바로 변하는 캔버스. 구조는 즉시, 값은 대표 행이 오면 채운다. */
-export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null }: Props) {
+export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [] }: Props) {
   return (
     <MotionConfig reducedMotion="user">
       <div className="live-canvas">
@@ -399,10 +423,115 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
         ) : tablesLoading ? (
           <Hint>테이블 목록을 불러오는 중입니다</Hint>
         ) : (
-          body(shape, samples, onExample)
+          <>
+            {body(shape, samples, onExample)}
+            {statement && <Rehearse key={statement} shape={shape} statement={statement} plsql={plsql} tables={tables} />}
+          </>
         )}
       </div>
     </MotionConfig>
+  )
+}
+
+/** 되돌리며 미리보기를 쓸 수 있는 문장인지. ddl이면 쓸 수 없는 이유. */
+function rehearsable(shape: QueryShape, plsql: boolean): { ok: boolean; risky: boolean; reason: string | null } | null {
+  if (plsql) return { ok: true, risky: true, reason: null }
+  if (shape.state === 'dml' || shape.state === 'merge' || shape.state === 'insertMulti') return { ok: shape.complete, risky: false, reason: null }
+  if (shape.state === 'other' && ['BEGIN', 'DECLARE', 'CALL', 'EXEC', 'EXECUTE'].includes(shape.keyword)) return { ok: true, risky: true, reason: null }
+  if (shape.state === 'ddl' && shape.kind !== 'TX') {
+    return { ok: false, risky: false, reason: '구조를 바꾸는 문장은 실행하는 순간 자동으로 커밋되어 되돌리며 미리보기를 할 수 없습니다' }
+  }
+  return null
+}
+
+/** 지켜볼 테이블: 문장이 바꾸는 테이블, PL/SQL·호출이면 문장에 이름이 나온 테이블 */
+function watched(shape: QueryShape, statement: string, tables: TableInfo[]): string[] {
+  const name = (s: Slot) => (s.kind === 'table' ? [s.table.name] : [])
+  if (/^\s*(BEGIN|DECLARE)\b/i.test(statement)) return mentioned(statement, tables)
+  if (shape.state === 'dml') return name(shape.table)
+  if (shape.state === 'merge') return name(shape.target)
+  if (shape.state === 'insertMulti') return [...new Set(shape.branches.flatMap((b) => name(b.table)))]
+  return mentioned(statement, tables)
+}
+
+function mentioned(statement: string, tables: TableInfo[]): string[] {
+  const upper = statement.toUpperCase()
+  return tables.filter((t) => new RegExp(`(^|[^\\w$#"])${t.name.toUpperCase().replace(/[$#]/g, '\\$&')}($|[^\\w$#"])`).test(upper)).map((t) => t.name)
+}
+
+/**
+ * (나) 되돌리며 미리보기: 실제로 실행한 뒤 세이브포인트까지 되돌리고, 늘어난·줄어든 행을 보여 준다.
+ * 기본 미리보기(가)는 실행하지 않고 추정하지만, 이것은 DB가 실제로 한 일을 그대로 보여 준다.
+ */
+function Rehearse({ shape, statement, plsql, tables }: { shape: QueryShape; statement: string; plsql: boolean; tables: TableInfo[] }) {
+  const [state, setState] = useState<{ kind: 'idle' } | { kind: 'confirm' } | { kind: 'running' } | { kind: 'done'; data: Rehearsal } | { kind: 'error'; error: string }>({ kind: 'idle' })
+  const can = rehearsable(shape, plsql)
+  if (!can) return null
+  const run = () => {
+    setState({ kind: 'running' })
+    rehearse(statement, watched(shape, statement, tables)).then(
+      (data) => setState({ kind: 'done', data }),
+      (e: unknown) => setState({ kind: 'error', error: e instanceof Error ? e.message : String(e) }),
+    )
+  }
+  const summary = (d: Rehearsal) => {
+    const parts = d.tables.map((t) =>
+      t.exact
+        ? `${t.table} ${t.beforeTotal}행 → ${t.afterTotal}행, ${t.addedCount}행이 늘고 ${t.removedCount}행이 줄었습니다`
+        : `${t.table} ${t.beforeTotal}행 → ${t.afterTotal}행(행이 많아 행 수만 비교했습니다)`,
+    )
+    const changed = d.tables.some((t) => t.exact && t.addedCount > 0 && t.removedCount > 0) ? '. 값이 바뀐 행은 줄어든 행(이전)과 늘어난 행(이후)에 함께 보입니다' : ''
+    const count = parts.length ? parts.join(' / ') : d.updateCount !== null ? `${d.updateCount}행이 바뀌었습니다` : '실행했습니다'
+    return `실제로 실행해 본 결과(모두 되돌렸습니다): ${count}${changed}`
+  }
+  return (
+    <div className="rehearse">
+      <div className="rehearse-bar">
+        <button type="button" className="rehearse-button" disabled={!can.ok || state.kind === 'running'} onClick={() => (can.risky ? setState({ kind: 'confirm' }) : run())}>
+          되돌리며 미리보기
+        </button>
+        <span className="rehearse-hint">{can.reason ?? '실제로 실행해 본 뒤 바로 되돌립니다. 기본 미리보기는 실행하지 않고 추정한 것입니다'}</span>
+      </div>
+      {state.kind === 'confirm' && (
+        <div className="rehearse-confirm" role="group" aria-label="되돌리며 미리보기 확인">
+          <p className="live-error">PL/SQL 블록·프로시저를 실제로 실행합니다. 부른 프로시저 안에서 COMMIT하거나 시퀀스 값(NEXTVAL)을 쓰면 그 부분은 되돌려지지 않습니다</p>
+          <button type="button" onClick={run}>
+            실행하고 되돌리기
+          </button>
+          <button type="button" onClick={() => setState({ kind: 'idle' })}>
+            취소
+          </button>
+        </div>
+      )}
+      {state.kind === 'running' && <p className="live-wait">실행해 보고 되돌리는 중</p>}
+      {state.kind === 'error' && <p className="live-error">되돌리며 미리보기 오류: {state.error}</p>}
+      {state.kind === 'done' && (
+        <>
+          <div className="live-stage">
+            {state.data.tables.flatMap((t) =>
+              t.exact
+                ? [
+                    t.added.length > 0 && (
+                      <Table key={`${t.table}-add`} view={{ columns: t.columns, rows: keyed(t.added.map((cells) => ({ cells, tone: 'insert' as Tone })), `${t.table}a`), keyColumn: -1, busy: false, error: null }} label={`${t.table} 늘어난 행`} placeholderRows={0} title={<>{t.table} <span className="alias">늘어난 행 · {t.addedCount}행</span></>} />
+                    ),
+                    t.removed.length > 0 && (
+                      <Table key={`${t.table}-del`} view={{ columns: t.columns, rows: keyed(t.removed.map((cells) => ({ cells, tone: 'delete' as Tone })), `${t.table}r`), keyColumn: -1, busy: false, error: null }} label={`${t.table} 줄어든 행`} placeholderRows={0} title={<>{t.table} <span className="alias">줄어든 행 · {t.removedCount}행</span></>} />
+                    ),
+                  ]
+                : [],
+            )}
+          </div>
+          <div className="live-status" aria-live="polite">
+            <p className="live-info">{summary(state.data)}</p>
+            {state.data.output?.map((line, k) => (
+              <p key={k} className="live-info">
+                DBMS_OUTPUT: {line}
+              </p>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
   )
 }
 
@@ -477,6 +606,346 @@ function dmlBody(shape: DmlShape, load: Samples['preview']) {
       </div>
       <div className="live-status" aria-live="polite">
         {status && <p className={status.tone === 'error' ? 'live-error' : status.tone === 'wait' ? 'live-wait' : 'live-info'}>{status.text}</p>}
+      </div>
+    </>
+  )
+}
+
+const DDL_LABEL: Record<DdlShape['kind'], string> = {
+  CREATE_TABLE: 'CREATE TABLE',
+  CREATE_VIEW: 'CREATE VIEW',
+  DROP: 'DROP',
+  TRUNCATE: 'TRUNCATE',
+  ADD_COLUMN: 'ALTER TABLE',
+  DROP_COLUMN: 'ALTER TABLE',
+  MODIFY: 'ALTER TABLE',
+  CONSTRAINT: 'ALTER TABLE',
+  RENAME: 'RENAME',
+  RENAME_COLUMN: 'ALTER TABLE',
+  INDEX: 'CREATE INDEX',
+  SEQUENCE: 'CREATE SEQUENCE',
+  TX: '트랜잭션',
+}
+
+/** 제약 이름: PRIMARY KEY (A, B), CHECK (식), NOT NULL (A), FOREIGN KEY (A) → T (B) */
+function constraintLabel(c: DdlConstraint): string {
+  const cols = c.columns.join(', ')
+  switch (c.kind) {
+    case 'PRIMARY':
+      return `PRIMARY KEY (${cols})`
+    case 'UNIQUE':
+      return `UNIQUE (${cols})`
+    case 'CHECK':
+      return `CHECK (${c.check})`
+    case 'NOT_NULL':
+      return `NOT NULL (${cols})`
+    case 'FOREIGN':
+      return `FOREIGN KEY (${cols}) → ${c.refTable} (${c.refColumns.join(', ')})`
+  }
+}
+
+function txText(d: DdlShape): string {
+  const sp = d.target[0]
+  if (d.name === 'COMMIT') return 'COMMIT: 지금까지의 변경을 확정합니다. 확정한 뒤에는 ROLLBACK으로 되돌릴 수 없습니다'
+  if (d.name === 'SAVEPOINT') return `SAVEPOINT ${sp}: 지금 위치에 표시를 남겨, 나중에 ROLLBACK TO ${sp}로 여기까지 되돌릴 수 있습니다`
+  return sp ? `ROLLBACK TO ${sp}: 세이브포인트 ${sp} 뒤의 변경만 되돌립니다` : 'ROLLBACK: 마지막 COMMIT 뒤의 변경을 모두 되돌립니다'
+}
+
+/**
+ * 구조를 바꾸는 문장 미리보기. 실행하지 않고 지금 테이블(대표 행)과 DB에 물어 본 값으로 바뀐 뒤의 모습을 보여 준다.
+ */
+function ddlBody(d: DdlShape, samples: Samples) {
+  type Status = { text: string; tone: 'wait' | 'error' | 'info' }
+  const lines: Status[] = []
+  let view: { key: string; label: string; title: React.ReactNode; view: Omit<TableView, 'name' | 'alias'> } | null = null
+  const slot = d.table
+  const baseLoad = samples.base
+  const baseData = baseLoad.status === 'ready' ? baseLoad.data : null
+  const tableName = slot?.kind === 'table' ? slot.table.name : d.name
+  const plainRows = (tone: Tone) => (baseData ? keyed(baseData.rows.map((cells) => ({ cells, tone })), 'b') : [])
+  const make = (key: string, label: string, sub: string, v: Omit<TableView, 'name' | 'alias' | 'keyColumn' | 'busy' | 'error'> & { pick?: boolean[] | null }) => ({
+    key,
+    label: `${label} ${sub}`,
+    title: <>{label} <span className="alias">{sub}</span></>,
+    view: { keyColumn: -1, busy: false, error: null, pick: null, ...v },
+  })
+  const loadError = (l: Load<unknown>) => (l.status === 'error' ? l.error : null)
+
+  if (d.kind === 'TX') {
+    lines.push({ text: txText(d), tone: 'info' })
+  } else if (!d.complete) {
+    lines.push({ text: `${DDL_LABEL[d.kind]} 입력 중`, tone: 'wait' })
+  } else if (d.blocked) {
+    lines.push({ text: `데이터를 바꿀 수 있는 식(${d.blocked})이 있어 미리 보여 주지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' })
+  } else if (d.issue && d.kind !== 'CREATE_TABLE') {
+    lines.push({ text: d.issue, tone: 'error' })
+  } else {
+    if (d.issue) lines.push({ text: d.issue, tone: 'error' })
+    const err = loadError(baseLoad) ?? loadError(samples.ddl) ?? loadError(samples.result)
+    switch (d.kind) {
+      case 'CREATE_TABLE':
+      case 'CREATE_VIEW': {
+        const sub = d.kind === 'CREATE_TABLE' ? '새 테이블' : '새 뷰'
+        if (d.asSelect) {
+          const r = samples.result
+          if (r.status === 'ready') {
+            view = make('ddl-new', d.name, sub, { columns: r.data.columns, rows: keyed(r.data.rows.map((cells) => ({ cells, tone: (d.kind === 'CREATE_TABLE' ? 'insert' : 'plain') as Tone })), 'n') })
+            lines.push(
+              d.kind === 'CREATE_TABLE'
+                ? { text: `CREATE TABLE … AS SELECT: SELECT 결과 ${r.data.total}행을 그대로 담은 새 테이블 ${d.name}가 생깁니다`, tone: 'info' }
+                : { text: `CREATE VIEW: 데이터를 복사하지 않고, ${d.name}를 부를 때마다 이 SELECT를 실행합니다(지금 ${r.data.total}행)`, tone: 'info' },
+            )
+          } else if (r.status === 'error') {
+            lines.push({ text: `SQL 오류: ${r.error}`, tone: 'error' })
+          } else {
+            lines.push({ text: 'SELECT를 실행해 담길 행을 찾는 중', tone: 'wait' })
+          }
+        } else {
+          view = make('ddl-new', d.name, sub, { columns: d.columns.map((c) => c.name), rows: [] })
+          lines.push({ text: `CREATE TABLE: 컬럼 ${d.columns.length}개짜리 빈 테이블 ${d.name}가 생깁니다`, tone: 'info' })
+        }
+        break
+      }
+      case 'DROP':
+      case 'TRUNCATE': {
+        if (!slot) {
+          lines.push({ text: `DROP ${d.target[0] ?? ''}: ${d.name}가 사라집니다. 테이블의 데이터는 그대로입니다`, tone: 'info' })
+          break
+        }
+        if (baseData) view = make('ddl-drop', tableName, '지워질 행', { columns: baseData.columns, rows: plainRows('delete') })
+        lines.push(
+          d.kind === 'TRUNCATE'
+            ? { text: `TRUNCATE: 구조는 남기고 ${tableName}의 모든 행을 지웁니다. 자동으로 커밋되어 ROLLBACK으로 되돌릴 수 없습니다`, tone: 'error' }
+            : { text: `DROP TABLE: ${tableName} 테이블이 구조·데이터와 함께 사라집니다. 오라클은 PURGE를 쓰지 않았다면 FLASHBACK TABLE로 되살릴 수 있습니다`, tone: 'error' },
+        )
+        break
+      }
+      case 'ADD_COLUMN': {
+        const a = samples.ddl
+        const col = d.columns[0]
+        if (a.status === 'ready' && 'value' in a.data) {
+          const p = a.data
+          view = make('ddl-add', tableName, '새 컬럼', {
+            columns: [...p.columns, col.name],
+            rows: keyed(p.rows.map((cells) => ({ cells: [...cells, p.value], tone: 'plain' as Tone })), 'a'),
+            fresh: [...p.columns.map(() => false), true],
+          })
+          if (d.notNull && !d.defaultValue && p.total > 0) {
+            lines.push({ text: `기존 행이 ${p.total}개 있어 DEFAULT 없이 NOT NULL 컬럼을 추가하면 DB가 오류를 냅니다`, tone: 'error' })
+          } else {
+            lines.push({
+              text: d.defaultValue
+                ? `ADD ${col.name}: 기존 ${p.total}행의 새 컬럼은 DEFAULT ${d.defaultValue} 값(${show(p.value)})으로 채워집니다`
+                : `ADD ${col.name}: 기존 ${p.total}행의 새 컬럼은 NULL로 채워집니다`,
+              tone: 'info',
+            })
+          }
+        } else if (!err) {
+          lines.push({ text: '새 컬럼에 들어갈 값을 계산하는 중', tone: 'wait' })
+        }
+        break
+      }
+      case 'CONSTRAINT':
+      case 'INDEX': {
+        const c = samples.ddl
+        const label = d.constraint ? constraintLabel(d.constraint) : `UNIQUE INDEX (${d.target.join(', ')})`
+        if (d.kind === 'INDEX') {
+          lines.push({ text: `INDEX ${d.name}: ${d.target.join(', ')} 값으로 행을 빨리 찾는 목차를 만듭니다. 데이터는 그대로입니다`, tone: 'info' })
+          if (baseData && !d.unique) {
+            view = make('ddl-index', tableName, '대표 행', { columns: baseData.columns, rows: plainRows('plain'), pick: baseData.columns.map((x) => d.target.includes(x.toUpperCase())) })
+          }
+          if (!d.unique) break
+        }
+        if (c.status === 'ready' && 'violating' in c.data) {
+          const p = c.data
+          if (p.violating > 0) {
+            view = make('ddl-bad', tableName, '제약을 어기는 행', { columns: p.columns, rows: keyed(p.rows.map((cells) => ({ cells, tone: 'delete' as Tone })), 'v') })
+            lines.push({ text: `${label}: ${p.total}행 중 ${p.violating}행이 어겨 DB가 제약을 추가하지 않습니다(빨간 행)`, tone: 'error' })
+          } else {
+            if (baseData) view = make('ddl-ok', tableName, '대표 행', { columns: baseData.columns, rows: plainRows('match') })
+            lines.push({ text: `${label}: ${p.total}행 모두 지켜 제약이 추가됩니다`, tone: 'info' })
+          }
+        } else if (!err) {
+          lines.push({ text: '제약을 어기는 행을 찾는 중', tone: 'wait' })
+        }
+        break
+      }
+      case 'DROP_COLUMN':
+      case 'MODIFY': {
+        if (baseData) {
+          const hit = baseData.columns.map((x) => d.target.includes(x.toUpperCase()))
+          view = make('ddl-cols', tableName, d.kind === 'DROP_COLUMN' ? '지워질 컬럼' : '바뀔 컬럼', {
+            columns: baseData.columns,
+            rows: plainRows('plain'),
+            pick: d.kind === 'DROP_COLUMN' ? hit.map((h) => !h) : hit,
+          })
+        }
+        lines.push(
+          d.kind === 'DROP_COLUMN'
+            ? { text: `DROP COLUMN: ${d.target.join(', ')} 컬럼이 모든 행에서 사라집니다(흐린 컬럼)`, tone: 'error' }
+            : { text: `MODIFY: ${d.target.join(', ')} 컬럼의 정의가 바뀝니다. 지금 값이 새 정의에 맞지 않으면 DB가 오류를 냅니다`, tone: 'info' },
+        )
+        break
+      }
+      case 'RENAME':
+      case 'RENAME_COLUMN': {
+        if (baseData) {
+          const columns = d.kind === 'RENAME_COLUMN' ? baseData.columns.map((x) => (x.toUpperCase() === d.target[0] ? d.target[1] : x)) : baseData.columns
+          view = make('ddl-rename', d.kind === 'RENAME' ? d.name : tableName, '대표 행', {
+            columns,
+            rows: plainRows('plain'),
+            fresh: d.kind === 'RENAME_COLUMN' ? columns.map((x) => x === d.target[1]) : null,
+          })
+        }
+        lines.push({
+          text: d.kind === 'RENAME' ? `이름이 ${tableName}에서 ${d.name}로 바뀝니다. 데이터는 그대로입니다` : `컬럼 이름이 ${d.target[0]}에서 ${d.target[1]}로 바뀝니다. 값은 그대로입니다`,
+          tone: 'info',
+        })
+        break
+      }
+      case 'SEQUENCE': {
+        const q = d.sequence ?? { start: 1, step: 1 }
+        view = make('ddl-seq', d.name, 'NEXTVAL', { columns: ['번째', 'NEXTVAL'], rows: keyed([0, 1, 2, 3, 4].map((k) => ({ cells: [k + 1, q.start + k * q.step], tone: 'insert' as Tone })), 's') })
+        lines.push({ text: `SEQUENCE ${d.name}: NEXTVAL을 부를 때마다 ${q.start}부터 ${q.step}씩 바뀌는 번호를 줍니다`, tone: 'info' })
+        break
+      }
+    }
+    if (err) lines.push({ text: `미리보기 오류: ${err}`, tone: 'error' })
+  }
+  return (
+    <>
+      <div className="live-stage">
+        <AnimatePresence mode="popLayout">
+          {view && <Table key={view.key} view={view.view} label={view.label} title={view.title} placeholderRows={0} />}
+          {slot?.kind === 'unknown' && <SlotBox key="ddl-unknown" title="테이블 목록에 없는 이름" text={slot.text} />}
+        </AnimatePresence>
+      </div>
+      <div className="live-status" aria-live="polite">
+        {lines.map((l) => (
+          <p key={l.text} className={l.tone === 'error' ? 'live-error' : l.tone === 'wait' ? 'live-wait' : 'live-info'}>
+            {l.text}
+          </p>
+        ))}
+      </div>
+    </>
+  )
+}
+
+const RUN_NOTE = '실행 버튼을 눌러야 실제로 반영됩니다'
+
+/** MERGE: 대상 테이블에서 짝이 맞아 바뀌는 행(이전 → 이후), DELETE WHERE로 지워지는 행, 짝이 없어 새로 들어가는 행 */
+function mergeBody(m: MergeShape, samples: Samples) {
+  type Status = { text: string; tone: 'wait' | 'error' | 'info' }
+  let status: Status
+  let view: Omit<TableView, 'name' | 'alias'> | null = null
+  const load = samples.change
+  const target = m.target
+  const name = target.kind === 'table' ? target.table.name : ''
+  const baseData = samples.base.status === 'ready' ? samples.base.data : null
+  if (target.kind === 'unknown') {
+    status = { text: `${target.text}라는 테이블이 없어 DB가 오류를 냅니다`, tone: 'error' }
+  } else if (m.blocked) {
+    status = { text: `데이터를 바꿀 수 있는 식(${m.blocked})이 있어 미리 보여 주지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+  } else if (!m.complete) {
+    status = { text: 'MERGE 입력 중: USING … ON (…) WHEN MATCHED / NOT MATCHED를 마저 쓰면 바뀔 행이 보입니다', tone: 'wait' }
+  } else if (load.status === 'error') {
+    status = { text: `미리보기 오류: ${load.error}`, tone: 'error' }
+  } else if (load.status === 'ready' && 'insertedTotal' in load.data) {
+    const p = load.data
+    const changed = p.columns.map((c) => p.changed.includes(c))
+    const rows: Omit<RowView, 'key'>[] = [
+      ...p.after.map((after, r) => ({
+        cells: after.map((v, i) => (changed[i] ? `${show(p.before[r]?.[i] ?? null)} → ${show(v)}` : v)),
+        tone: (p.deleted?.[r] ? 'delete' : 'change') as Tone,
+        cellClass: changed.map((c) => (c ? 'changed' : undefined)),
+      })),
+      ...p.inserted.map((cells) => ({
+        cells: cells.map((v, i) => (p.omitted.includes(p.columns[i]) ? '기본값' : v)),
+        tone: 'insert' as Tone,
+        cellClass: p.columns.map((c) => (p.omitted.includes(c) ? 'default' : undefined)),
+      })),
+    ]
+    view = { columns: p.columns, rows: keyed(rows, 'm'), keyColumn: -1, busy: false, error: null }
+    const del = p.deletedTotal ? `(그중 ${p.deletedTotal}행은 DELETE WHERE로 지워짐)` : ''
+    if (p.duplicateTargets > 0) {
+      status = {
+        text: `원본의 여러 행과 짝이 맞는 ${name} 행이 ${p.duplicateTargets}행 있어, 어느 값으로 바꿀지 정할 수 없으므로 DB가 MERGE를 거부합니다(오라클 ORA-30926). ON 조건이 대상 한 행에 원본 한 행만 맞도록 고치세요`,
+        tone: 'error',
+      }
+    } else {
+    const parts = [
+      p.changed.length ? `짝이 맞는 ${p.updatedTotal}행은 바뀌고${del}` : '',
+      m.insertValues.length ? `짝이 없는 ${p.insertedTotal}행은 새로 들어갑니다` : '',
+    ].filter(Boolean)
+    status = { text: `MERGE: ${parts.join(', ')}. ${RUN_NOTE}`, tone: 'info' }
+    }
+  } else {
+    status = { text: '바뀔 행을 찾는 중', tone: 'wait' }
+  }
+  return (
+    <>
+      <div className="live-stage">
+        <AnimatePresence mode="popLayout">
+          {!view && baseData && (
+            <Table key="merge-base" view={{ columns: baseData.columns, rows: keyed(baseData.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), 'b'), keyColumn: -1, busy: false, error: null }} label={`${name} 대표 행`} title={title(name, m.targetAlias)} />
+          )}
+          {view && <Table key="merge-result" view={view} label={`${name} MERGE 결과`} title={<>{title(name, m.targetAlias)} <span className="alias">MERGE 결과</span></>} placeholderRows={0} />}
+        </AnimatePresence>
+      </div>
+      <div className="live-status" aria-live="polite">
+        <p className={status.tone === 'error' ? 'live-error' : status.tone === 'wait' ? 'live-wait' : 'live-info'}>{status.text}</p>
+      </div>
+    </>
+  )
+}
+
+/** INSERT ALL·FIRST: INTO마다 들어갈 행 */
+function insertMultiBody(m: InsertMultiShape, samples: Samples) {
+  type Status = { text: string; tone: 'wait' | 'error' | 'info' }
+  let status: Status
+  const load = samples.change
+  const data = load.status === 'ready' && 'sourceTotal' in load.data ? load.data : null
+  const unknown = m.branches.find((b) => b.table.kind === 'unknown')
+  if (unknown && unknown.table.kind === 'unknown') {
+    status = { text: `${unknown.table.text}라는 테이블이 없어 DB가 오류를 냅니다`, tone: 'error' }
+  } else if (m.blocked) {
+    status = { text: `데이터를 바꿀 수 있는 식(${m.blocked})이 있어 미리 보여 주지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+  } else if (!m.complete) {
+    status = { text: `INSERT ${m.mode} 입력 중: INTO …와 마지막 SELECT를 마저 쓰면 들어갈 행이 보입니다`, tone: 'wait' }
+  } else if (load.status === 'error') {
+    status = { text: `미리보기 오류: ${load.error}`, tone: 'error' }
+  } else if (data) {
+    const how = m.mode === 'FIRST' ? '처음 맞는 WHEN 하나에만' : m.branches.some((b) => b.when) ? '맞는 WHEN마다 모두' : '모든 INTO에 한 번씩'
+    status = { text: `INSERT ${m.mode}: SELECT 결과 ${data.sourceTotal}행을 ${how} 넣습니다 — ${data.branches.map((b) => `${b.table} ${b.total}행`).join(', ')}. ${RUN_NOTE}`, tone: 'info' }
+  } else {
+    status = { text: '들어갈 행을 찾는 중', tone: 'wait' }
+  }
+  return (
+    <>
+      <div className="live-stage">
+        <AnimatePresence mode="popLayout">
+          {data &&
+            data.branches.map((b, k) => {
+              const branch = m.branches[k]
+              const sub = branch?.when ? `WHEN ${branch.when}` : branch?.else ? 'ELSE' : `${k + 1}번째 INTO`
+              const rows = keyed(
+                b.rows.map((cells) => ({ cells: cells.map((v, i) => (b.omitted.includes(b.columns[i]) ? '기본값' : v)), tone: 'insert' as Tone, cellClass: b.columns.map((c) => (b.omitted.includes(c) ? 'default' : undefined)) })),
+                `i${k}`,
+              )
+              return (
+                <Table
+                  key={`into-${k}`}
+                  view={{ columns: b.columns, rows, keyColumn: -1, busy: false, error: null }}
+                  label={`${b.table} ${sub}`}
+                  placeholderRows={0}
+                  title={<>{b.table} <span className="alias">{sub} · {b.total}행</span></>}
+                />
+              )
+            })}
+        </AnimatePresence>
+      </div>
+      <div className="live-status" aria-live="polite">
+        <p className={status.tone === 'error' ? 'live-error' : status.tone === 'wait' ? 'live-wait' : 'live-info'}>{status.text}</p>
       </div>
     </>
   )
@@ -643,11 +1112,17 @@ const displayName = (slot: Slot) =>
 function joinLabel(j: JoinShape): string {
   if (j.how === 'CROSS' || j.how === 'COMMA') return 'CROSS JOIN'
   if (j.how === 'NATURAL') return `NATURAL ${j.kind} JOIN`
+  if (j.how === 'PLUS') return `${j.kind} JOIN (+)`
   return `${j.kind} JOIN`
 }
 
 /** 짝을 정한 방식 설명. 단순한 = 조건 하나면 설명하지 않는다(연결선이 말해 준다). */
-function joinExplain(j: JoinShape): string | null {
+function joinExplain(j: JoinShape, leftName = '앞 테이블'): string | null {
+  if (j.how === 'PLUS') {
+    const right = j.call ?? '뒤 테이블'
+    const [marked, kept] = j.kind === 'LEFT' ? [right, leftName] : [leftName, right]
+    return `(+) 표기: ${marked} 쪽에 (+)를 붙여, 짝이 없는 ${kept} 행도 ${marked} 칸을 NULL로 채워 남기는 ${j.kind} JOIN입니다(${j.kind} JOIN … ON ${j.cond}와 같음)`
+  }
   const names = j.using.map((u) => u.name).join(', ')
   if (j.how === 'COMMA') return '쉼표로 이은 테이블은 조건 없이 모든 조합(CROSS JOIN)을 만든 뒤 WHERE로 거릅니다'
   if (j.how === 'CROSS') return 'CROSS JOIN: 조건 없이 왼쪽의 모든 행이 오른쪽의 모든 행과 하나씩 짝을 이룹니다(왼쪽 행 수 × 오른쪽 행 수)'
@@ -711,6 +1186,9 @@ function subqueryText(q: SubqueryUse, data: SubquerySample | null): string {
 function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   if (shape.state === 'empty') return <Hint>FROM 뒤에 테이블 이름을 쓰면 여기에 나타납니다</Hint>
   if (shape.state === 'dml') return dmlBody(shape, samples.preview)
+  if (shape.state === 'ddl') return ddlBody(shape, samples)
+  if (shape.state === 'merge') return mergeBody(shape, samples)
+  if (shape.state === 'insertMulti') return insertMultiBody(shape, samples)
   if (shape.state === 'other') {
     return <Hint>{shape.keyword} 문장은 실행 버튼을 눌러야 반영됩니다. 입력 중에는 SELECT만 미리 보여 줍니다</Hint>
   }
@@ -1005,6 +1483,46 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   let projectedStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
   const computedItems = output ? output.items.filter((i) => i.computed) : []
   // 분석 함수: 값은 전체 결과로 DB가 계산하고, 같은 파티션끼리 같은 색으로 붙여 보여 준다.
+  // 계층 쿼리: DB가 LEVEL을 붙여 실행한 결과를 단계만큼 들여 쓰고, 시작 행마다 같은 색으로 묶는다.
+  let hierarchyView: { columns: string[]; rows: RowView[]; caption: string } | null = null
+  let hierarchyStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
+  const hier = shape.hierarchy
+  if (hier) {
+    const hl = samples.hierarchy
+    if (hier.blocked) {
+      hierarchyStatus = { text: `데이터를 바꿀 수 있는 조건(${hier.blocked})은 입력 중에 미리 실행하지 않습니다`, tone: 'error' }
+    } else if (!hier.complete) {
+      hierarchyStatus = { text: 'CONNECT BY 조건을 마저 쓰면 계층을 펼칩니다', tone: 'wait' }
+    } else if (hl.status === 'error') {
+      hierarchyStatus = { text: `계층 쿼리 오류: ${hl.error}`, tone: 'error' }
+    } else if (hl.status === 'ready') {
+      const levelAt = hl.data.columns.indexOf('SQLP_LEVEL')
+      let root = -1
+      const rows = hl.data.rows.map((r) => {
+        const level = Number(r[levelAt]) || 1
+        if (level === 1) root++
+        const rest = r.filter((_, k) => k !== levelAt)
+        const indent = level > 1 ? `${'\u00a0\u00a0'.repeat(level - 2)}└ ` : ''
+        const cells = rest.map((v, k) => (k === 0 ? `${indent}${v === null ? 'NULL' : String(v)}` : v))
+        return { cells: [level, ...cells], tone: (level === 1 ? 'match' : 'plain') as Tone, group: Math.max(root, 0) }
+      })
+      hierarchyView = {
+        columns: ['LEVEL', ...hl.data.columns.filter((_, k) => k !== levelAt)],
+        rows: keyed(rows, 'h'),
+        caption: `전체 ${hl.data.total}행${hl.data.rows.length < hl.data.total ? ` 중 앞의 ${hl.data.rows.length}행` : ''}`,
+      }
+      const st = samples.hierarchyStats.status === 'ready' ? samples.hierarchyStats.data.rows[0] : null
+      const [n, depth, roots] = st ? st.map((v) => Number(v)) : [hl.data.total, null, null]
+      const begin = hier.start
+        ? `START WITH ${hier.start}에 맞는 ${roots ?? '?'}행에서 시작해`
+        : `START WITH가 없어 모든 행(${roots ?? '?'}행)이 1단계에서 시작합니다. 각 행에서`
+      const tail = depth !== null ? `. 전체 ${n}행, 가장 깊은 단계 ${depth}` : ''
+      hierarchyStatus = { text: `계층 쿼리: ${begin}, CONNECT BY ${hier.connect}로 아래 단계를 차례로 붙입니다${tail}`, tone: 'info' }
+    } else {
+      hierarchyStatus = { text: 'DB가 계층을 펼치는 중', tone: 'wait' }
+    }
+  }
+
   let windowView: { columns: string[]; fresh: boolean[]; rows: RowView[]; caption: string } | null = null
   let windowStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
   if (output?.window && !limit && left) {
@@ -1126,7 +1644,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   const joinLines: string[] = []
   if (join && ready && combined) {
     if (chained) joinLines.push(`앞에서 이은 결과(${chainName})에 ${displayName(join.table)}을(를) ${joinLabel(join)}으로 잇습니다`)
-    const explain = joinExplain(join)
+    const explain = joinExplain(join, chained ? chainName : (shape.baseCall ?? displayName(base)))
     if (explain) joinLines.push(explain)
     const named = [...chainSlots, join.table].filter((sl): sl is Extract<Slot, { kind: 'table' }> => sl.kind === 'table' && !sl.subquery)
     const self = named.find((sl, k) => named.some((o, m) => m > k && o.table.name === sl.table.name))
@@ -1287,6 +1805,19 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
               }
             />
           )}
+          {hierarchyView && (
+            <Table
+              key="hierarchy"
+              view={{ columns: hierarchyView.columns, rows: hierarchyView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+              label="계층 결과"
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  계층 결과 <span className="alias">{hierarchyView.caption}</span>
+                </span>
+              }
+            />
+          )}
           {windowView && (
             <Table
               key="window"
@@ -1398,6 +1929,9 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           </p>
         )}
         {havingStatus && <p className={havingStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{havingStatus.text}</p>}
+        {hierarchyStatus && (
+          <p className={hierarchyStatus.tone === 'error' ? 'live-error' : hierarchyStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{hierarchyStatus.text}</p>
+        )}
         {windowStatus && <p className={windowStatus.tone === 'error' ? 'live-error' : windowStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{windowStatus.text}</p>}
         {projectedStatus && (
           <p className={projectedStatus.tone === 'error' ? 'live-error' : projectedStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>
@@ -1410,6 +1944,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           </p>
         ))}
         {pickStatus && <p className="live-info">{pickStatus}</p>}
+        {shape.pivot && <p className="live-info">{pivotText(shape.pivot)}</p>}
         {shape.note && <p className="live-note">{shape.note}</p>}
       </div>
     </>

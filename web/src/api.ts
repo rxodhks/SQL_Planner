@@ -271,6 +271,79 @@ export type DmlPreview = {
 
 export const previewDml = (request: DmlPreviewRequest) => call<DmlPreview>('/api/preview/dml', 'POST', request)
 
+/** ALTER TABLE … ADD 컬럼: 기존 행(앞쪽)과 새 컬럼에 들어갈 값(DEFAULT가 없으면 null) */
+export type AddColumnPreview = { table: string; columns: string[]; rows: CellValue[][]; value: CellValue; total: number }
+export const previewAddColumn = (request: { table: string; defaultValue?: string | null }) =>
+  call<AddColumnPreview>('/api/preview/add-column', 'POST', request)
+
+/** MERGE 미리보기 요청. source(테이블 이름)나 sourceSubquery(SELECT) 중 하나. */
+export type MergeRequest = {
+  target: string
+  targetAlias?: string
+  source?: string
+  sourceSubquery?: string
+  sourceAlias?: string
+  on: string
+  sets: { column: string; expr: string }[]
+  updateWhere?: string
+  deleteWhere?: string
+  insertColumns: string[]
+  insertValues: string[]
+  insertWhere?: string
+}
+/** before·after: 짝이 맞아 바뀌는 행, deleted: DELETE WHERE로 지워지는지(없으면 null), inserted: 새로 들어가는 행 */
+export type MergePreview = {
+  table: string
+  columns: string[]
+  before: CellValue[][]
+  after: CellValue[][]
+  deleted: boolean[] | null
+  changed: string[]
+  updatedTotal: number
+  deletedTotal: number | null
+  inserted: CellValue[][]
+  omitted: string[]
+  insertedTotal: number
+  /** 원본 두 행 이상과 짝이 맞는 대상 행 수. 0보다 크면 DB가 MERGE를 거부한다(ORA-30926). */
+  duplicateTargets: number
+}
+export const previewMerge = (request: MergeRequest) => call<MergePreview>('/api/preview/merge', 'POST', request)
+
+/** INSERT ALL·FIRST: INTO마다 들어갈 행. when이 null이면 조건 없음(조건부 문장에서는 ELSE). */
+export type InsertMultiRequest = { mode: 'ALL' | 'FIRST'; select: string; branches: { when: string | null; table: string; columns: string[]; values: string[] }[] }
+export type InsertMultiPreview = { sourceTotal: number; branches: { table: string; columns: string[]; rows: CellValue[][]; omitted: string[]; total: number }[] }
+export const previewInsertMulti = (request: InsertMultiRequest) => call<InsertMultiPreview>('/api/preview/insert-multi', 'POST', request)
+
+/** 되돌리며 미리보기: 실제로 실행한 뒤 되돌린 결과. exact가 false면 테이블이 커서 행 수만 비교했다. */
+export type Rehearsal = {
+  updateCount: number | null
+  output: string[] | null
+  tables: {
+    table: string
+    columns: string[]
+    added: CellValue[][]
+    removed: CellValue[][]
+    addedCount: number
+    removedCount: number
+    beforeTotal: number
+    afterTotal: number
+    exact: boolean
+  }[]
+}
+export const rehearse = (sql: string, tables: string[]) => call<Rehearsal>('/api/preview/rehearse', 'POST', { sql, tables })
+
+/** 제약을 더할 때 어기는 행(앞쪽)과 그 수 */
+export type ConstraintPreview = { table: string; columns: string[]; rows: CellValue[][]; violating: number; total: number }
+export type ConstraintRequest = {
+  table: string
+  kind: 'PRIMARY' | 'UNIQUE' | 'CHECK' | 'NOT_NULL' | 'FOREIGN'
+  columns: string[]
+  check?: string
+  refTable?: string
+  refColumns?: string[]
+}
+export const previewConstraint = (request: ConstraintRequest) => call<ConstraintPreview>('/api/preview/constraint', 'POST', request)
+
 /** 행 개수 제한으로 묻는 것. count가 null이면 OFFSET만. select는 결과 컬럼 식. */
 export type LimitSampleRequest = {
   with?: string
@@ -290,6 +363,10 @@ export type LimitSampleRequest = {
   count: number | null
   offset: number
   syntax: 'FETCH' | 'LIMIT' | 'ROWNUM'
+  /** FETCH FIRST n PERCENT */
+  percent?: boolean
+  /** FETCH … WITH TIES */
+  ties?: boolean
 }
 
 /** pos: 결과 순서의 위치(0부터). skipped: OFFSET으로 건너뜀, kept: 남음, cut: 잘림 */
@@ -310,8 +387,9 @@ export const sampleLimit = (request: LimitSampleRequest) => call<LimitSample>('/
 /** 서브쿼리를 따로 실행한 결과: 앞쪽 몇 행과 전체 행 수 */
 export type SubquerySample = { columns: string[]; rows: CellValue[][]; total: number }
 
-export const sampleSubquery = (sql: string, withText?: string | null) =>
-  call<SubquerySample>('/api/sample/subquery', 'POST', withText ? { sql, with: withText } : { sql })
+/** rows: 돌려받을 앞쪽 행 수(없으면 서버 기본 6, 최대 50) */
+export const sampleSubquery = (sql: string, withText?: string | null, rows?: number) =>
+  call<SubquerySample>('/api/sample/subquery', 'POST', { sql, ...(withText ? { with: withText } : {}), ...(rows ? { rows } : {}) })
 
 /** 집합 연산: 가지마다 앞쪽 행과 그 행이 결과에 남는지(inResult), 전체 결과의 앞쪽 행 */
 export type SetOpRequest = { with?: string; branches: string[]; whole: string }

@@ -214,6 +214,23 @@ class ApiTest {
     }
 
     @Test
+    void rehearsalRunsThroughTheEngineAndRefusesWhatCannotBeUndone() throws Exception {
+        when(engine.rehearse(eq("DELETE FROM t WHERE id = 1"), eq(List.of("T")), eq(50_000)))
+                .thenReturn(new dev.sqlvisual.engine.Rehearsal(1, null, List.of()));
+        mvc.perform(post("/api/preview/rehearse").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sql\":\"DELETE FROM t WHERE id = 1;\",\"tables\":[\"T\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updateCount").value(1));
+        for (String sql : List.of("CREATE TABLE x (a NUMBER)", "TRUNCATE TABLE t", "BEGIN DELETE FROM t; COMMIT; END;",
+                "BEGIN EXECUTE IMMEDIATE 'DROP TABLE t'; END;", "SELECT 1 FROM dual")) {
+            mvc.perform(post("/api/preview/rehearse").contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"sql\":\"" + sql.replace("'", "\\u0027") + "\",\"tables\":[]}"))
+                    .andExpect(status().isBadRequest());
+        }
+        verify(engine, org.mockito.Mockito.times(1)).rehearse(any(), any(), anyInt());
+    }
+
+    @Test
     void queryErrorKeepsDatabaseMessage() throws Exception {
         when(engine.execute(any(), anyInt())).thenThrow(new SqlEngineException("ORA-00942: table or view does not exist"));
         mvc.perform(post("/api/query").contentType(MediaType.APPLICATION_JSON).content("{\"sql\":\"SELECT * FROM x\"}"))
