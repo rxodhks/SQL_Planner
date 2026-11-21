@@ -21,7 +21,12 @@ export type QueryResult = {
   output?: string[] | null
   /** 프로그램을 만든 문장이면 컴파일 오류(없으면 빈 목록), 아니면 null */
   compileErrors?: CompileError[] | null
+  /** 1,000행이 넘는 읽기 전용 조회면 다음 페이지·전체 행 수를 물을 때 쓰는 번호 */
+  pageId?: string | null
 }
+
+/** 큰 결과의 한 페이지(0부터). hasMore: 뒤에 행이 더 있는지 */
+export type QueryPage = { columns: string[]; rows: CellValue[][]; page: number; hasMore: boolean }
 
 /** 서버가 알려 준 오류. output은 오류 전까지 DBMS_OUTPUT으로 출력한 줄. */
 export class ApiError extends Error {
@@ -77,6 +82,8 @@ export const rollback = async (): Promise<void> => {
   await call('/api/session/rollback', 'POST')
 }
 export const runQuery = (sql: string) => call<QueryResult>('/api/query', 'POST', { sql })
+export const queryPage = (id: string, page: number) => call<QueryPage>('/api/query/page', 'POST', { id, page })
+export const queryCount = (id: string) => call<{ total: number }>('/api/query/count', 'POST', { id })
 
 export type TableInfo = { name: string; columns: { name: string; type: string }[] }
 

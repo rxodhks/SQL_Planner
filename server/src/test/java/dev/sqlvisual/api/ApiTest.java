@@ -169,6 +169,51 @@ class ApiTest {
     }
 
     @Test
+    void longReadOnlyQueryGetsAPageIdAndPagesComeFromTheEngine() throws Exception {
+        when(engine.isConnected()).thenReturn(true);
+        List<List<Object>> rows = java.util.Collections.nCopies(1000, List.of((Object) 1L));
+        when(engine.execute(eq("SELECT id FROM big;"), eq(1000)))
+                .thenReturn(new QueryResult(List.of("ID"), rows, true, null, 4));
+        String body = mvc.perform(post("/api/query").contentType(MediaType.APPLICATION_JSON).content("{\"sql\":\"SELECT id FROM big;\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.truncated").value(true))
+                .andExpect(jsonPath("$.pageId").isString())
+                .andReturn().getResponse().getContentAsString();
+        String id = body.replaceAll("(?s).*\"pageId\":\"([^\"]+)\".*", "$1");
+
+        when(engine.readPage(eq("SELECT id FROM big"), eq(2), eq(1000)))
+                .thenReturn(new dev.sqlvisual.engine.PageRead(List.of("ID"), List.of(List.of(2001L)), false));
+        mvc.perform(post("/api/query/page").contentType(MediaType.APPLICATION_JSON).content("{\"id\":\"" + id + "\",\"page\":2}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.page").value(2))
+                .andExpect(jsonPath("$.rows[0][0]").value(2001))
+                .andExpect(jsonPath("$.hasMore").value(false));
+
+        when(engine.execute(eq("SELECT COUNT(*) FROM (\nSELECT id FROM big\n) \"SQLP_COUNT\""), eq(1), eq(60)))
+                .thenReturn(new QueryResult(List.of("C"), List.of(List.of(2001L)), false, null, 1));
+        mvc.perform(post("/api/query/count").contentType(MediaType.APPLICATION_JSON).content("{\"id\":\"" + id + "\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(2001));
+    }
+
+    @Test
+    void shortOrWritingResultsHaveNoPagesAndOldPageIdsExpire() throws Exception {
+        when(engine.execute(eq("SELECT 1 FROM dual"), eq(1000)))
+                .thenReturn(new QueryResult(List.of("1"), List.of(List.of(1L)), false, null, 4));
+        mvc.perform(post("/api/query").contentType(MediaType.APPLICATION_JSON).content("{\"sql\":\"SELECT 1 FROM dual\"}"))
+                .andExpect(jsonPath("$.pageId").isEmpty());
+        // 다시 실행하면 부작용이 생길 수 있는 문장은 페이지를 나누지 않는다
+        when(engine.execute(eq("INSERT INTO t SELECT * FROM s RETURNING *"), eq(1000)))
+                .thenReturn(new QueryResult(List.of("A"), java.util.Collections.nCopies(1000, List.of((Object) 1L)), true, null, 4));
+        mvc.perform(post("/api/query").contentType(MediaType.APPLICATION_JSON).content("{\"sql\":\"INSERT INTO t SELECT * FROM s RETURNING *\"}"))
+                .andExpect(jsonPath("$.truncated").value(true))
+                .andExpect(jsonPath("$.pageId").isEmpty());
+        mvc.perform(post("/api/query/page").contentType(MediaType.APPLICATION_JSON).content("{\"id\":\"old\",\"page\":1}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("결과가 바뀌었습니다. 쿼리를 다시 실행하세요"));
+    }
+
+    @Test
     void queryErrorKeepsDatabaseMessage() throws Exception {
         when(engine.execute(any(), anyInt())).thenThrow(new SqlEngineException("ORA-00942: table or view does not exist"));
         mvc.perform(post("/api/query").contentType(MediaType.APPLICATION_JSON).content("{\"sql\":\"SELECT * FROM x\"}"))

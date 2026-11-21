@@ -23,6 +23,14 @@ public interface SqlEngine {
     /** 시간 제한(초)을 둔 실행. 0이면 제한 없음. */
     QueryResult execute(String sql, int maxRows, int timeoutSeconds);
 
+    /**
+     * 읽기만 하는 조회의 page번째(0부터) 페이지. 같은 sql을 이어 읽으면 열어 둔 결과에서 계속 읽는다.
+     * 지원하지 않는 엔진은 SqlEngineException.
+     */
+    default PageRead readPage(String sql, int page, int pageSize) {
+        throw new SqlEngineException("이 엔진은 결과를 페이지로 나눠 읽을 수 없습니다");
+    }
+
     void commit();
 
     void rollback();

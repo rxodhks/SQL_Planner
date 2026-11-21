@@ -675,6 +675,31 @@ async function sqlError(canvas, sql, pattern) {
   expect(pattern.test(text), text)
 }
 
+/** 결과 칸 아래 페이지 표시: 전체 페이지 수를 확인하고 다음 페이지로 넘겨 첫 행 번호와 값을 본다. */
+async function checkPages(total, secondFirstValue) {
+  const pages = Math.ceil(total / 1000)
+  const nav = resultPanel.getByRole('navigation', { name: '결과 페이지' })
+  await nav.getByText(`/ ${pages}`).waitFor({ timeout: 30000 })
+  const summary = await resultPanel.innerText()
+  expect(summary.includes(`전체 ${total.toLocaleString('ko-KR')}행`), summary)
+  await nav.getByRole('button', { name: '다음 페이지' }).click()
+  const firstRow = resultPanel.locator('table.grid tbody tr').first()
+  for (const until = Date.now() + 15000; Date.now() < until; ) {
+    const cells = (await firstRow.innerText()).split('\t').map((c) => c.trim())
+    if (cells[0] === '1001') {
+      expect(cells[1] === secondFirstValue, cells.join('|'))
+      expect((await nav.getByRole('spinbutton', { name: '페이지 번호' }).inputValue()) === '2', 'page input')
+      expect(await nav.getByRole('button', { name: '다음 페이지' }).isDisabled(), 'next disabled on last page')
+      await nav.getByRole('button', { name: '이전 페이지' }).click()
+      await page.waitForTimeout(300)
+      expect((await firstRow.innerText()).trim().startsWith('1'), 'back to page 1')
+      return
+    }
+    await page.waitForTimeout(200)
+  }
+  throw new Error(`2페이지로 넘어가지 않음: ${await resultPanel.innerText()}`)
+}
+
 async function switchEngine(radioName, fill) {
   await header.getByRole('button', { name: '엔진 변경' }).click()
   const dialog = page.getByRole('dialog')
@@ -694,8 +719,8 @@ await check('DuckDB로 바꿔 분석 쿼리', async () => {
   expect(text.includes('3행'), text)
   const r = await cellTexts(0)
   expect(r[2] === '500', `grp 0 count ${r.join('|')}`)
-  const big = await run('SELECT * FROM sales')
-  expect(big.includes('처음 1,000행만 표시합니다'), big)
+  await run('SELECT * FROM sales ORDER BY id')
+  await checkPages(1500, '1001')
 })
 
 await check('DuckDB: UTF-8 CSV 가져와 집계', async () => {
@@ -1061,11 +1086,10 @@ await check('선택한 부분만 Ctrl+Enter로 실행', async () => {
   expect(r[1] === 'B', `결과 ${r.join('|')}`)
 })
 
-await check('1,500행 → 1,000행만 표시', async () => {
-  const text = await run('SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 1500')
-  await shot('07-truncated')
-  expect(text.includes('처음 1,000행만 표시합니다'), text)
-  expect(text.includes('1,000행'), text)
+await check('1,500행 → 한 페이지 1,000행, 가운데 아래에서 2페이지로 넘김', async () => {
+  await run('SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 1500')
+  await shot('07-pages')
+  await checkPages(1500, '1001')
 })
 
 await check('연결 해제 후 Ctrl+Enter → 연결 안내', async () => {
