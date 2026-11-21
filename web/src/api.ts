@@ -271,6 +271,23 @@ export type DmlPreview = {
 
 export const previewDml = (request: DmlPreviewRequest) => call<DmlPreview>('/api/preview/dml', 'POST', request)
 
+/** ALTER TABLE … ADD 컬럼: 기존 행(앞쪽)과 새 컬럼에 들어갈 값(DEFAULT가 없으면 null) */
+export type AddColumnPreview = { table: string; columns: string[]; rows: CellValue[][]; value: CellValue; total: number }
+export const previewAddColumn = (request: { table: string; defaultValue?: string | null }) =>
+  call<AddColumnPreview>('/api/preview/add-column', 'POST', request)
+
+/** 제약을 더할 때 어기는 행(앞쪽)과 그 수 */
+export type ConstraintPreview = { table: string; columns: string[]; rows: CellValue[][]; violating: number; total: number }
+export type ConstraintRequest = {
+  table: string
+  kind: 'PRIMARY' | 'UNIQUE' | 'CHECK' | 'NOT_NULL' | 'FOREIGN'
+  columns: string[]
+  check?: string
+  refTable?: string
+  refColumns?: string[]
+}
+export const previewConstraint = (request: ConstraintRequest) => call<ConstraintPreview>('/api/preview/constraint', 'POST', request)
+
 /** 행 개수 제한으로 묻는 것. count가 null이면 OFFSET만. select는 결과 컬럼 식. */
 export type LimitSampleRequest = {
   with?: string

@@ -151,7 +151,8 @@ describe('readShape: 문장과 주석', () => {
 
   it('SELECT가 아닌 문장', () => {
     expect(read('INSERT INTO orders VALUES (1)').state).toBe('dml')
-    expect(read('  create table x (a number)')).toEqual({ state: 'other', keyword: 'CREATE' })
+    expect(read('  create table x (a number)')).toMatchObject({ state: 'ddl', kind: 'CREATE_TABLE', name: 'X' })
+    expect(read('CREATE OR REPLACE PROCEDURE p IS BEGIN NULL')).toEqual({ state: 'other', keyword: 'CREATE' })
   })
 })
 
@@ -1137,5 +1138,62 @@ describe('readShape: 계층 쿼리(START WITH·CONNECT BY)', () => {
   it('쓰는 중이면 기다린다', () => {
     expect(base('SELECT * FROM orders CONNECT BY PRIOR order_id =').hierarchy?.complete).toBe(false)
     expect(base('SELECT * FROM orders START WITH order_id = 1').hierarchy?.complete).toBe(false)
+  })
+})
+
+describe('readShape: 구조를 바꾸는 문장(DDL)·트랜잭션', () => {
+  const ddl = (sql: string) => {
+    const s = read(sql)
+    if (s.state !== 'ddl') throw new Error(`${sql} → ${s.state}`)
+    return s
+  }
+
+  it('CREATE TABLE: 컬럼 정의, AS SELECT, 쓰는 중', () => {
+    expect(ddl('CREATE TABLE t_new (id NUMBER PRIMARY KEY, name VARCHAR2(20) DEFAULT \'x\' NOT NULL, CONSTRAINT pk UNIQUE (name))')).toMatchObject({
+      kind: 'CREATE_TABLE', name: 'T_NEW', columns: [{ name: 'ID', type: 'NUMBER' }, { name: 'NAME', type: 'VARCHAR2(20)' }], asSelect: null, complete: true,
+    })
+    expect(ddl('CREATE TABLE big AS SELECT * FROM orders WHERE amount > 1')).toMatchObject({ kind: 'CREATE_TABLE', name: 'BIG', asSelect: 'SELECT * FROM orders WHERE amount > 1', complete: true })
+    expect(ddl('CREATE TABLE t_new (id NUMBER')).toMatchObject({ kind: 'CREATE_TABLE', complete: false })
+    expect(ddl('CREATE TABLE orders (id NUMBER)').issue).toBe('ORDERS라는 테이블이 이미 있어 DB가 오류를 냅니다')
+  })
+
+  it('CREATE VIEW·INDEX·SEQUENCE', () => {
+    expect(ddl('CREATE OR REPLACE VIEW v_big AS SELECT order_id FROM orders')).toMatchObject({ kind: 'CREATE_VIEW', name: 'V_BIG', asSelect: 'SELECT order_id FROM orders', complete: true })
+    expect(ddl('CREATE UNIQUE INDEX ix ON orders (customer_id, amount)')).toMatchObject({ kind: 'INDEX', name: 'IX', unique: true, target: ['CUSTOMER_ID', 'AMOUNT'], complete: true })
+    expect(ddl('CREATE INDEX ix ON orders (customer_id)').table).toMatchObject({ kind: 'table', table: { name: 'ORDERS' } })
+    expect(ddl('CREATE SEQUENCE seq_o START WITH 100 INCREMENT BY 10')).toMatchObject({ kind: 'SEQUENCE', name: 'SEQ_O', sequence: { start: 100, step: 10 }, complete: true })
+    expect(ddl('CREATE SEQUENCE seq_o').sequence).toEqual({ start: 1, step: 1 })
+  })
+
+  it('DROP·TRUNCATE·RENAME', () => {
+    expect(ddl('DROP TABLE orders PURGE')).toMatchObject({ kind: 'DROP', table: { kind: 'table' }, complete: true })
+    expect(ddl('TRUNCATE TABLE orders')).toMatchObject({ kind: 'TRUNCATE', complete: true })
+    expect(ddl('DROP TABLE nope').table).toEqual({ kind: 'unknown', text: 'nope' })
+    expect(ddl('RENAME orders TO orders_old')).toMatchObject({ kind: 'RENAME', name: 'ORDERS_OLD', complete: true })
+    expect(ddl('ALTER TABLE orders RENAME TO o2')).toMatchObject({ kind: 'RENAME', name: 'O2' })
+    expect(ddl('ALTER TABLE orders RENAME COLUMN amount TO price')).toMatchObject({ kind: 'RENAME_COLUMN', target: ['AMOUNT', 'PRICE'] })
+  })
+
+  it('ALTER TABLE: 컬럼 추가·삭제·NOT NULL·제약', () => {
+    expect(ddl("ALTER TABLE orders ADD (memo VARCHAR2(20) DEFAULT 'none' NOT NULL)")).toMatchObject({
+      kind: 'ADD_COLUMN', columns: [{ name: 'MEMO', type: 'VARCHAR2(20)' }], defaultValue: "'none'", notNull: true, complete: true,
+    })
+    expect(ddl('ALTER TABLE orders ADD memo VARCHAR2(20)')).toMatchObject({ kind: 'ADD_COLUMN', defaultValue: null, notNull: false })
+    expect(ddl('ALTER TABLE orders DROP COLUMN amount')).toMatchObject({ kind: 'DROP_COLUMN', target: ['AMOUNT'] })
+    expect(ddl('ALTER TABLE orders DROP (amount, customer_id)').target).toEqual(['AMOUNT', 'CUSTOMER_ID'])
+    expect(ddl('ALTER TABLE orders MODIFY (customer_id NOT NULL)').constraint).toEqual({ kind: 'NOT_NULL', columns: ['CUSTOMER_ID'], check: null, refTable: null, refColumns: [] })
+    expect(ddl('ALTER TABLE orders ADD CONSTRAINT pk_o PRIMARY KEY (order_id)').constraint).toEqual({ kind: 'PRIMARY', columns: ['ORDER_ID'], check: null, refTable: null, refColumns: [] })
+    expect(ddl('ALTER TABLE orders ADD CHECK (amount > (0))').constraint).toEqual({ kind: 'CHECK', columns: [], check: 'amount > (0)', refTable: null, refColumns: [] })
+    expect(ddl('ALTER TABLE orders ADD CONSTRAINT fk FOREIGN KEY (customer_id) REFERENCES customers (customer_id)').constraint).toEqual({
+      kind: 'FOREIGN', columns: ['CUSTOMER_ID'], check: null, refTable: 'CUSTOMERS', refColumns: ['CUSTOMER_ID'],
+    })
+    expect(ddl('ALTER TABLE orders ADD CHECK (amount >').complete).toBe(false)
+    expect(ddl('ALTER TABLE orders DROP COLUMN nope').issue).toBe('ORDERS에 NOPE 컬럼이 없습니다')
+  })
+
+  it('COMMIT·ROLLBACK·SAVEPOINT', () => {
+    expect(ddl('COMMIT')).toMatchObject({ kind: 'TX', name: 'COMMIT', target: [], complete: true })
+    expect(ddl('ROLLBACK TO SAVEPOINT sp1')).toMatchObject({ kind: 'TX', name: 'ROLLBACK', target: ['SP1'] })
+    expect(ddl('SAVEPOINT sp1')).toMatchObject({ kind: 'TX', name: 'SAVEPOINT', target: ['SP1'] })
   })
 })

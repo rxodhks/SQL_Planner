@@ -73,6 +73,18 @@ public class SampleController {
         return dml.preview(request);
     }
 
+    /** ALTER TABLE … ADD 컬럼: 기존 행에 들어갈 값. 데이터는 바뀌지 않는다. */
+    @PostMapping("/api/preview/add-column")
+    public DmlPreviewService.AddColumnPreview previewAddColumn(@RequestBody DmlPreviewService.AddColumnRequest request) {
+        return dml.addColumn(request);
+    }
+
+    /** 제약을 추가할 때 어기는 행. 데이터는 바뀌지 않는다. */
+    @PostMapping("/api/preview/constraint")
+    public DmlPreviewService.ConstraintPreview previewConstraint(@RequestBody DmlPreviewService.ConstraintRequest request) {
+        return dml.constraint(request);
+    }
+
     /** GROUP BY: 그룹 결과(전체 데이터로 계산)와 그룹마다 대표 행. */
     @PostMapping("/api/sample/group")
     public GroupService.GroupSample group(@RequestBody GroupService.GroupRequest request) {

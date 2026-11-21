@@ -151,6 +151,99 @@ public class DmlPreviewService {
         return new DmlPreview("INSERT", t.name(), columns, List.of(), after, List.of(), omitted, total, false);
     }
 
+    // ── 구조를 바꾸는 문장(ALTER TABLE …) 미리보기: 실행하지 않고 DB에 묻는다 ───────────────
+
+    /** ADD 컬럼: 기존 행에 들어갈 값(DEFAULT 식이 없으면 NULL) */
+    public record AddColumnRequest(String table, String defaultValue) {
+    }
+
+    /** rows: 테이블 앞쪽 행, value: 새 컬럼에 들어갈 값, total: 전체 행 수 */
+    public record AddColumnPreview(String table, List<String> columns, List<List<Object>> rows, Object value, long total) {
+    }
+
+    /** kind: PRIMARY, UNIQUE, CHECK, NOT_NULL, FOREIGN */
+    public record ConstraintRequest(String table, String kind, List<String> columns, String check, String refTable,
+                                    List<String> refColumns) {
+    }
+
+    /** rows: 제약을 어기는 행(앞쪽 ROWS행), violating: 어기는 행 수, total: 전체 행 수 */
+    public record ConstraintPreview(String table, List<String> columns, List<List<Object>> rows, long violating, long total) {
+    }
+
+    public AddColumnPreview addColumn(AddColumnRequest req) {
+        SqlEngine engine = manager.current();
+        TableInfo t = SampleService.findTable(engine.listTables(), req.table());
+        String quoted = JdbcEngine.quote(t.name());
+        Object value = null;
+        if (req.defaultValue() != null && !req.defaultValue().isBlank()) {
+            checked(req.defaultValue(), "DEFAULT 값이 비어 있습니다");
+            value = run(engine, "SELECT (" + req.defaultValue() + "\n) AS \"SQLP_D\" FROM " + engine.oneRow(), 1).rows().get(0).get(0);
+        }
+        QueryResult r = run(engine, "SELECT * FROM " + quoted, ROWS);
+        return new AddColumnPreview(t.name(), t.columns().stream().map(TableInfo.Column::name).toList(), r.rows(), value,
+                count(engine, "SELECT COUNT(*) FROM " + quoted));
+    }
+
+    public ConstraintPreview constraint(ConstraintRequest req) {
+        SqlEngine engine = manager.current();
+        List<TableInfo> tables = engine.listTables();
+        TableInfo t = SampleService.findTable(tables, req.table());
+        String quoted = JdbcEngine.quote(t.name());
+        String kind = req.kind() == null ? "" : req.kind().trim().toUpperCase(Locale.ROOT);
+        List<String> cols = new ArrayList<>();
+        for (String c : req.columns() == null ? List.<String>of() : req.columns()) {
+            cols.add(JdbcEngine.quote(SampleService.findColumn(t, c)));
+        }
+        String bad;
+        switch (kind) {
+            case "PRIMARY", "UNIQUE" -> {
+                if (cols.isEmpty()) {
+                    throw new SqlEngineException("키 컬럼이 없습니다");
+                }
+                String list = String.join(", ", cols);
+                List<String> own = cols.stream().map(c -> "t." + c).toList();
+                String key = own.size() == 1 ? own.get(0) : "(" + String.join(", ", own) + ")";
+                bad = key + " IN (SELECT " + list + " FROM " + quoted + " GROUP BY " + list + " HAVING COUNT(*) > 1)";
+                if (kind.equals("PRIMARY")) {
+                    bad += " OR " + String.join(" OR ", own.stream().map(c -> c + " IS NULL").toList());
+                }
+            }
+            case "CHECK" -> {
+                checked(req.check(), "CHECK 조건이 비어 있습니다");
+                bad = "NOT (" + req.check() + "\n)";
+            }
+            case "NOT_NULL" -> {
+                if (cols.isEmpty()) {
+                    throw new SqlEngineException("NOT NULL로 바꿀 컬럼이 없습니다");
+                }
+                bad = String.join(" OR ", cols.stream().map(c -> "t." + c + " IS NULL").toList());
+            }
+            case "FOREIGN" -> {
+                TableInfo parent = SampleService.findTable(tables, req.refTable());
+                List<String> refs = new ArrayList<>();
+                for (String c : req.refColumns() == null ? List.<String>of() : req.refColumns()) {
+                    refs.add(JdbcEngine.quote(SampleService.findColumn(parent, c)));
+                }
+                if (cols.isEmpty() || refs.size() != cols.size()) {
+                    throw new SqlEngineException("외래 키 컬럼과 참조 컬럼의 수가 같아야 합니다");
+                }
+                List<String> pairs = new ArrayList<>();
+                List<String> present = new ArrayList<>();
+                for (int i = 0; i < cols.size(); i++) {
+                    pairs.add("p." + refs.get(i) + " = t." + cols.get(i));
+                    present.add("t." + cols.get(i) + " IS NOT NULL");
+                }
+                bad = String.join(" AND ", present) + " AND NOT EXISTS (SELECT 1 FROM " + JdbcEngine.quote(parent.name())
+                        + " p WHERE " + String.join(" AND ", pairs) + ")";
+            }
+            default -> throw new SqlEngineException("제약은 PRIMARY, UNIQUE, CHECK, NOT_NULL, FOREIGN 중 하나여야 합니다");
+        }
+        String from = " FROM " + quoted + " t WHERE " + bad;
+        QueryResult r = run(engine, "SELECT t.*" + from, ROWS);
+        return new ConstraintPreview(t.name(), t.columns().stream().map(TableInfo.Column::name).toList(), r.rows(),
+                count(engine, "SELECT COUNT(*)" + from), count(engine, "SELECT COUNT(*) FROM " + quoted));
+    }
+
     /** 넣을 값을 테이블 컬럼 순서로 놓는다. 값을 주지 않은 컬럼은 null(기본값). */
     private static List<Object> place(List<String> columns, List<String> target, List<Object> values) {
         List<Object> row = new ArrayList<>();

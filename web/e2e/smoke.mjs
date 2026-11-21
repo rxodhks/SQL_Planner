@@ -589,6 +589,25 @@ await check('H2: WHERE 없는 DELETE는 실행 전에 묻고, 취소하면 아�
   expect((await cellTexts(0))[1] === '10', '취소했는데 행이 지워짐')
 })
 
+await check('H2: 구조를 바꾸는 문장도 실행하지 않고 바뀔 모습을 보여 줌', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('ALTER TABLE h2_orders ADD CONSTRAINT fk_c FOREIGN KEY (customer_id) REFERENCES h2_customers (customer_id)')
+  await canvas.getByText(/FOREIGN KEY \(CUSTOMER_ID\) → H2_CUSTOMERS \(CUSTOMER_ID\): \d+행 중 1행이 어겨 DB가 제약을 추가하지 않습니다/).waitFor({ timeout: 15000 })
+  await canvas.getByRole('table', { name: 'H2_ORDERS 제약을 어기는 행' }).waitFor()
+  await setSql("ALTER TABLE h2_orders ADD memo VARCHAR2(10) DEFAULT 'x'")
+  await canvas.getByText(/ADD MEMO: 기존 \d+행의 새 컬럼은 DEFAULT 'x' 값\(x\)으로 채워집니다/).waitFor({ timeout: 15000 })
+  await setSql('CREATE TABLE h2_copy AS SELECT * FROM h2_orders')
+  await canvas.getByText(/SELECT 결과 \d+행을 그대로 담은 새 테이블 H2_COPY가 생깁니다/).waitFor({ timeout: 15000 })
+  await setSql('TRUNCATE TABLE h2_orders')
+  await canvas.getByRole('table', { name: 'H2_ORDERS 지워질 행' }).waitFor({ timeout: 15000 })
+  await canvas.getByText(/TRUNCATE: 구조는 남기고 H2_ORDERS의 모든 행을 지웁니다/).waitFor()
+  // 미리보기만 했으므로 데이터와 구조는 그대로
+  const text = await run('SELECT COUNT(*) AS n FROM h2_orders')
+  expect(/\b3\b/.test(text), text)
+  const cols = await run("SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_name = 'H2_ORDERS' AND column_name = 'MEMO'")
+  expect(/\b0\b/.test(cols.split('\n').slice(-1)[0]), cols)
+})
+
 await check('H2: 데이터를 바꿀 수 있는 조건은 입력 중에 실행하지 않음', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('SELECT * FROM R_ORDERS o WHERE o.ORDER_ID IN (SELECT ORDER_ID FROM FINAL TABLE (DELETE FROM R_ORDERS))')

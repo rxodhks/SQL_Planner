@@ -1,6 +1,7 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
 import type { CellValue, GroupSample, JoinSample, LimitSample, SetOpSample, SubquerySample, TableSample, WindowSample } from '../api'
 import { whereExample } from '../sqlBuilders'
+import type { DdlConstraint, DdlShape } from './ddl'
 import { joinReady, subqueryKey, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type PivotShape, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
 import type { Load, Samples } from './useSamples'
 import './ChangeCanvas.css'
@@ -497,6 +498,226 @@ function dmlBody(shape: DmlShape, load: Samples['preview']) {
   )
 }
 
+const DDL_LABEL: Record<DdlShape['kind'], string> = {
+  CREATE_TABLE: 'CREATE TABLE',
+  CREATE_VIEW: 'CREATE VIEW',
+  DROP: 'DROP',
+  TRUNCATE: 'TRUNCATE',
+  ADD_COLUMN: 'ALTER TABLE',
+  DROP_COLUMN: 'ALTER TABLE',
+  MODIFY: 'ALTER TABLE',
+  CONSTRAINT: 'ALTER TABLE',
+  RENAME: 'RENAME',
+  RENAME_COLUMN: 'ALTER TABLE',
+  INDEX: 'CREATE INDEX',
+  SEQUENCE: 'CREATE SEQUENCE',
+  TX: '트랜잭션',
+}
+
+/** 제약 이름: PRIMARY KEY (A, B), CHECK (식), NOT NULL (A), FOREIGN KEY (A) → T (B) */
+function constraintLabel(c: DdlConstraint): string {
+  const cols = c.columns.join(', ')
+  switch (c.kind) {
+    case 'PRIMARY':
+      return `PRIMARY KEY (${cols})`
+    case 'UNIQUE':
+      return `UNIQUE (${cols})`
+    case 'CHECK':
+      return `CHECK (${c.check})`
+    case 'NOT_NULL':
+      return `NOT NULL (${cols})`
+    case 'FOREIGN':
+      return `FOREIGN KEY (${cols}) → ${c.refTable} (${c.refColumns.join(', ')})`
+  }
+}
+
+function txText(d: DdlShape): string {
+  const sp = d.target[0]
+  if (d.name === 'COMMIT') return 'COMMIT: 지금까지의 변경을 확정합니다. 확정한 뒤에는 ROLLBACK으로 되돌릴 수 없습니다'
+  if (d.name === 'SAVEPOINT') return `SAVEPOINT ${sp}: 지금 위치에 표시를 남겨, 나중에 ROLLBACK TO ${sp}로 여기까지 되돌릴 수 있습니다`
+  return sp ? `ROLLBACK TO ${sp}: 세이브포인트 ${sp} 뒤의 변경만 되돌립니다` : 'ROLLBACK: 마지막 COMMIT 뒤의 변경을 모두 되돌립니다'
+}
+
+/**
+ * 구조를 바꾸는 문장 미리보기. 실행하지 않고 지금 테이블(대표 행)과 DB에 물어 본 값으로 바뀐 뒤의 모습을 보여 준다.
+ */
+function ddlBody(d: DdlShape, samples: Samples) {
+  type Status = { text: string; tone: 'wait' | 'error' | 'info' }
+  const lines: Status[] = []
+  let view: { key: string; label: string; title: React.ReactNode; view: Omit<TableView, 'name' | 'alias'> } | null = null
+  const slot = d.table
+  const baseLoad = samples.base
+  const baseData = baseLoad.status === 'ready' ? baseLoad.data : null
+  const tableName = slot?.kind === 'table' ? slot.table.name : d.name
+  const plainRows = (tone: Tone) => (baseData ? keyed(baseData.rows.map((cells) => ({ cells, tone })), 'b') : [])
+  const make = (key: string, label: string, sub: string, v: Omit<TableView, 'name' | 'alias' | 'keyColumn' | 'busy' | 'error'> & { pick?: boolean[] | null }) => ({
+    key,
+    label: `${label} ${sub}`,
+    title: <>{label} <span className="alias">{sub}</span></>,
+    view: { keyColumn: -1, busy: false, error: null, pick: null, ...v },
+  })
+  const loadError = (l: Load<unknown>) => (l.status === 'error' ? l.error : null)
+
+  if (d.kind === 'TX') {
+    lines.push({ text: txText(d), tone: 'info' })
+  } else if (!d.complete) {
+    lines.push({ text: `${DDL_LABEL[d.kind]} 입력 중`, tone: 'wait' })
+  } else if (d.blocked) {
+    lines.push({ text: `데이터를 바꿀 수 있는 식(${d.blocked})이 있어 미리 보여 주지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' })
+  } else if (d.issue && d.kind !== 'CREATE_TABLE') {
+    lines.push({ text: d.issue, tone: 'error' })
+  } else {
+    if (d.issue) lines.push({ text: d.issue, tone: 'error' })
+    const err = loadError(baseLoad) ?? loadError(samples.ddl) ?? loadError(samples.result)
+    switch (d.kind) {
+      case 'CREATE_TABLE':
+      case 'CREATE_VIEW': {
+        const sub = d.kind === 'CREATE_TABLE' ? '새 테이블' : '새 뷰'
+        if (d.asSelect) {
+          const r = samples.result
+          if (r.status === 'ready') {
+            view = make('ddl-new', d.name, sub, { columns: r.data.columns, rows: keyed(r.data.rows.map((cells) => ({ cells, tone: (d.kind === 'CREATE_TABLE' ? 'insert' : 'plain') as Tone })), 'n') })
+            lines.push(
+              d.kind === 'CREATE_TABLE'
+                ? { text: `CREATE TABLE … AS SELECT: SELECT 결과 ${r.data.total}행을 그대로 담은 새 테이블 ${d.name}가 생깁니다`, tone: 'info' }
+                : { text: `CREATE VIEW: 데이터를 복사하지 않고, ${d.name}를 부를 때마다 이 SELECT를 실행합니다(지금 ${r.data.total}행)`, tone: 'info' },
+            )
+          } else if (r.status === 'error') {
+            lines.push({ text: `SQL 오류: ${r.error}`, tone: 'error' })
+          } else {
+            lines.push({ text: 'SELECT를 실행해 담길 행을 찾는 중', tone: 'wait' })
+          }
+        } else {
+          view = make('ddl-new', d.name, sub, { columns: d.columns.map((c) => c.name), rows: [] })
+          lines.push({ text: `CREATE TABLE: 컬럼 ${d.columns.length}개짜리 빈 테이블 ${d.name}가 생깁니다`, tone: 'info' })
+        }
+        break
+      }
+      case 'DROP':
+      case 'TRUNCATE': {
+        if (!slot) {
+          lines.push({ text: `DROP ${d.target[0] ?? ''}: ${d.name}가 사라집니다. 테이블의 데이터는 그대로입니다`, tone: 'info' })
+          break
+        }
+        if (baseData) view = make('ddl-drop', tableName, '지워질 행', { columns: baseData.columns, rows: plainRows('delete') })
+        lines.push(
+          d.kind === 'TRUNCATE'
+            ? { text: `TRUNCATE: 구조는 남기고 ${tableName}의 모든 행을 지웁니다. 자동으로 커밋되어 ROLLBACK으로 되돌릴 수 없습니다`, tone: 'error' }
+            : { text: `DROP TABLE: ${tableName} 테이블이 구조·데이터와 함께 사라집니다. 오라클은 PURGE를 쓰지 않았다면 FLASHBACK TABLE로 되살릴 수 있습니다`, tone: 'error' },
+        )
+        break
+      }
+      case 'ADD_COLUMN': {
+        const a = samples.ddl
+        const col = d.columns[0]
+        if (a.status === 'ready' && 'value' in a.data) {
+          const p = a.data
+          view = make('ddl-add', tableName, '새 컬럼', {
+            columns: [...p.columns, col.name],
+            rows: keyed(p.rows.map((cells) => ({ cells: [...cells, p.value], tone: 'plain' as Tone })), 'a'),
+            fresh: [...p.columns.map(() => false), true],
+          })
+          if (d.notNull && !d.defaultValue && p.total > 0) {
+            lines.push({ text: `기존 행이 ${p.total}개 있어 DEFAULT 없이 NOT NULL 컬럼을 추가하면 DB가 오류를 냅니다`, tone: 'error' })
+          } else {
+            lines.push({
+              text: d.defaultValue
+                ? `ADD ${col.name}: 기존 ${p.total}행의 새 컬럼은 DEFAULT ${d.defaultValue} 값(${show(p.value)})으로 채워집니다`
+                : `ADD ${col.name}: 기존 ${p.total}행의 새 컬럼은 NULL로 채워집니다`,
+              tone: 'info',
+            })
+          }
+        } else if (!err) {
+          lines.push({ text: '새 컬럼에 들어갈 값을 계산하는 중', tone: 'wait' })
+        }
+        break
+      }
+      case 'CONSTRAINT':
+      case 'INDEX': {
+        const c = samples.ddl
+        const label = d.constraint ? constraintLabel(d.constraint) : `UNIQUE INDEX (${d.target.join(', ')})`
+        if (d.kind === 'INDEX') {
+          lines.push({ text: `INDEX ${d.name}: ${d.target.join(', ')} 값으로 행을 빨리 찾는 목차를 만듭니다. 데이터는 그대로입니다`, tone: 'info' })
+          if (baseData && !d.unique) {
+            view = make('ddl-index', tableName, '대표 행', { columns: baseData.columns, rows: plainRows('plain'), pick: baseData.columns.map((x) => d.target.includes(x.toUpperCase())) })
+          }
+          if (!d.unique) break
+        }
+        if (c.status === 'ready' && 'violating' in c.data) {
+          const p = c.data
+          if (p.violating > 0) {
+            view = make('ddl-bad', tableName, '제약을 어기는 행', { columns: p.columns, rows: keyed(p.rows.map((cells) => ({ cells, tone: 'delete' as Tone })), 'v') })
+            lines.push({ text: `${label}: ${p.total}행 중 ${p.violating}행이 어겨 DB가 제약을 추가하지 않습니다(빨간 행)`, tone: 'error' })
+          } else {
+            if (baseData) view = make('ddl-ok', tableName, '대표 행', { columns: baseData.columns, rows: plainRows('match') })
+            lines.push({ text: `${label}: ${p.total}행 모두 지켜 제약이 추가됩니다`, tone: 'info' })
+          }
+        } else if (!err) {
+          lines.push({ text: '제약을 어기는 행을 찾는 중', tone: 'wait' })
+        }
+        break
+      }
+      case 'DROP_COLUMN':
+      case 'MODIFY': {
+        if (baseData) {
+          const hit = baseData.columns.map((x) => d.target.includes(x.toUpperCase()))
+          view = make('ddl-cols', tableName, d.kind === 'DROP_COLUMN' ? '지워질 컬럼' : '바뀔 컬럼', {
+            columns: baseData.columns,
+            rows: plainRows('plain'),
+            pick: d.kind === 'DROP_COLUMN' ? hit.map((h) => !h) : hit,
+          })
+        }
+        lines.push(
+          d.kind === 'DROP_COLUMN'
+            ? { text: `DROP COLUMN: ${d.target.join(', ')} 컬럼이 모든 행에서 사라집니다(흐린 컬럼)`, tone: 'error' }
+            : { text: `MODIFY: ${d.target.join(', ')} 컬럼의 정의가 바뀝니다. 지금 값이 새 정의에 맞지 않으면 DB가 오류를 냅니다`, tone: 'info' },
+        )
+        break
+      }
+      case 'RENAME':
+      case 'RENAME_COLUMN': {
+        if (baseData) {
+          const columns = d.kind === 'RENAME_COLUMN' ? baseData.columns.map((x) => (x.toUpperCase() === d.target[0] ? d.target[1] : x)) : baseData.columns
+          view = make('ddl-rename', d.kind === 'RENAME' ? d.name : tableName, '대표 행', {
+            columns,
+            rows: plainRows('plain'),
+            fresh: d.kind === 'RENAME_COLUMN' ? columns.map((x) => x === d.target[1]) : null,
+          })
+        }
+        lines.push({
+          text: d.kind === 'RENAME' ? `이름이 ${tableName}에서 ${d.name}로 바뀝니다. 데이터는 그대로입니다` : `컬럼 이름이 ${d.target[0]}에서 ${d.target[1]}로 바뀝니다. 값은 그대로입니다`,
+          tone: 'info',
+        })
+        break
+      }
+      case 'SEQUENCE': {
+        const q = d.sequence ?? { start: 1, step: 1 }
+        view = make('ddl-seq', d.name, 'NEXTVAL', { columns: ['번째', 'NEXTVAL'], rows: keyed([0, 1, 2, 3, 4].map((k) => ({ cells: [k + 1, q.start + k * q.step], tone: 'insert' as Tone })), 's') })
+        lines.push({ text: `SEQUENCE ${d.name}: NEXTVAL을 부를 때마다 ${q.start}부터 ${q.step}씩 바뀌는 번호를 줍니다`, tone: 'info' })
+        break
+      }
+    }
+    if (err) lines.push({ text: `미리보기 오류: ${err}`, tone: 'error' })
+  }
+  return (
+    <>
+      <div className="live-stage">
+        <AnimatePresence mode="popLayout">
+          {view && <Table key={view.key} view={view.view} label={view.label} title={view.title} placeholderRows={0} />}
+          {slot?.kind === 'unknown' && <SlotBox key="ddl-unknown" title="테이블 목록에 없는 이름" text={slot.text} />}
+        </AnimatePresence>
+      </div>
+      <div className="live-status" aria-live="polite">
+        {lines.map((l) => (
+          <p key={l.text} className={l.tone === 'error' ? 'live-error' : l.tone === 'wait' ? 'live-wait' : 'live-info'}>
+            {l.text}
+          </p>
+        ))}
+      </div>
+    </>
+  )
+}
+
 type SetOpShape = Extract<QueryShape, { state: 'setop' }>
 
 /** 집합 연산이 하는 일 */
@@ -732,6 +953,7 @@ function subqueryText(q: SubqueryUse, data: SubquerySample | null): string {
 function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   if (shape.state === 'empty') return <Hint>FROM 뒤에 테이블 이름을 쓰면 여기에 나타납니다</Hint>
   if (shape.state === 'dml') return dmlBody(shape, samples.preview)
+  if (shape.state === 'ddl') return ddlBody(shape, samples)
   if (shape.state === 'other') {
     return <Hint>{shape.keyword} 문장은 실행 버튼을 눌러야 반영됩니다. 입력 중에는 SELECT만 미리 보여 줍니다</Hint>
   }

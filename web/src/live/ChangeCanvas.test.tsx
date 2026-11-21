@@ -2,6 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { DmlPreview, GroupSample, JoinSample, LimitSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
+import type { DdlShape } from './ddl'
 import type { DmlShape, GroupShape, HierarchyShape, JoinKind, JoinShape, LimitShape, OrderShape, OutputShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
 import { subqueryKey } from './queryShape'
 import type { Load, Samples } from './useSamples'
@@ -94,6 +95,7 @@ const none: Samples = {
   result: idle,
   hierarchy: idle,
   hierarchyStats: idle,
+  ddl: idle,
 }
 const all: Samples = {
   base: ready(ordersSample),
@@ -111,6 +113,7 @@ const all: Samples = {
   result: idle,
   hierarchy: idle,
   hierarchyStats: idle,
+  ddl: idle,
 }
 
 const show = (shape: QueryShape, samples: Samples = none, connected = true) =>
@@ -1294,5 +1297,75 @@ describe('ChangeCanvas: PIVOT', () => {
     expect(screen.getByText("PIVOT: customer_id 값('C1' AS c1, 'C2' AS c2)마다 컬럼을 하나씩 만들고 SUM(amount)로 채웁니다. 위 표가 펼치기 전, 최종 결과가 펼친 뒤입니다")).toBeInTheDocument()
     show({ ...select(table(ORDERS, 'o')), pivot: { kind: 'UNPIVOT', aggregate: 'v', column: 'k', values: 'amount, order_id' } } as QueryShape, { ...none, base: ready(ordersSample) })
     expect(screen.getByText('UNPIVOT: 컬럼 amount, order_id를 행으로 세워, 컬럼 이름은 k에, 값은 v에 담습니다. 위 표가 세우기 전, 최종 결과가 세운 뒤입니다')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: 구조를 바꾸는 문장', () => {
+  const T = { kind: 'table', table: ORDERS, alias: null } as const
+  const ddl = (over: Partial<DdlShape>): QueryShape =>
+    ({
+      state: 'ddl', kind: 'DROP', name: 'ORDERS', table: T, columns: [], asSelect: null, defaultValue: null, notNull: false,
+      constraint: null, target: [], unique: false, sequence: null, complete: true, blocked: null, issue: null, ...over,
+    }) as QueryShape
+  const base = { ...none, base: ready(ordersSample) }
+  const tones = (name: string) => rowsOf(name).map((r) => r.className.match(/tone-\w+/)?.[0])
+
+  it('CREATE TABLE: 컬럼만 있는 빈 새 테이블, AS SELECT는 담길 행', () => {
+    show(ddl({ kind: 'CREATE_TABLE', name: 'T_NEW', table: null, columns: [{ name: 'ID', type: 'NUMBER' }, { name: 'NAME', type: 'VARCHAR2(20)' }] }))
+    const t = screen.getByRole('table', { name: 'T_NEW 새 테이블' })
+    expect(within(t).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['ID', 'NAME'])
+    expect(screen.getByText('CREATE TABLE: 컬럼 2개짜리 빈 테이블 T_NEW가 생깁니다')).toBeInTheDocument()
+    show(ddl({ kind: 'CREATE_TABLE', name: 'BIG', table: null, asSelect: 'SELECT …' }), { ...none, result: ready({ columns: ['A'], rows: [[1], [2]], total: 9 }) })
+    expect(tones('BIG 새 테이블')).toEqual(['tone-insert', 'tone-insert'])
+    expect(screen.getByText('CREATE TABLE … AS SELECT: SELECT 결과 9행을 그대로 담은 새 테이블 BIG가 생깁니다')).toBeInTheDocument()
+    show(ddl({ kind: 'CREATE_VIEW', name: 'V', table: null, asSelect: 'SELECT …' }), { ...none, result: ready({ columns: ['A'], rows: [[1]], total: 1 }) })
+    expect(screen.getByText('CREATE VIEW: 데이터를 복사하지 않고, V를 부를 때마다 이 SELECT를 실행합니다(지금 1행)')).toBeInTheDocument()
+  })
+
+  it('DROP·TRUNCATE: 모든 행이 지워질 행으로', () => {
+    show(ddl({ kind: 'TRUNCATE' }), base)
+    expect(tones('ORDERS 지워질 행').every((t) => t === 'tone-delete')).toBe(true)
+    expect(screen.getByText('TRUNCATE: 구조는 남기고 ORDERS의 모든 행을 지웁니다. 자동으로 커밋되어 ROLLBACK으로 되돌릴 수 없습니다')).toBeInTheDocument()
+    show(ddl({ kind: 'DROP' }), base)
+    expect(screen.getByText('DROP TABLE: ORDERS 테이블이 구조·데이터와 함께 사라집니다. 오라클은 PURGE를 쓰지 않았다면 FLASHBACK TABLE로 되살릴 수 있습니다')).toBeInTheDocument()
+  })
+
+  it('ADD 컬럼: 기존 행에 들어갈 값, DEFAULT 없는 NOT NULL은 오류', () => {
+    const add = { table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], rows: [[1, 'C1'], [2, 'C2']], value: 'none', total: 7 }
+    show(ddl({ kind: 'ADD_COLUMN', columns: [{ name: 'MEMO', type: 'VARCHAR2(9)' }], defaultValue: "'none'" }), { ...base, ddl: ready(add) })
+    const t = screen.getByRole('table', { name: 'ORDERS 새 컬럼' })
+    expect(within(t).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['ORDER_ID', 'CUSTOMER_ID', 'MEMO'])
+    expect(screen.getByText("ADD MEMO: 기존 7행의 새 컬럼은 DEFAULT 'none' 값(none)으로 채워집니다")).toBeInTheDocument()
+    show(ddl({ kind: 'ADD_COLUMN', columns: [{ name: 'MEMO', type: 'NUMBER' }], notNull: true }), { ...base, ddl: ready({ ...add, value: null }) })
+    expect(screen.getByText('기존 행이 7개 있어 DEFAULT 없이 NOT NULL 컬럼을 추가하면 DB가 오류를 냅니다')).toBeInTheDocument()
+  })
+
+  it('제약: 어기는 행은 빨갛게, 모두 지키면 추가된다고', () => {
+    const c = (violating: number) => ({ table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], rows: violating ? [[2, 'C2'], [2, 'C9']] : [], violating, total: 7 })
+    const pk = ddl({ kind: 'CONSTRAINT', constraint: { kind: 'PRIMARY', columns: ['ORDER_ID'], check: null, refTable: null, refColumns: [] } })
+    show(pk, { ...base, ddl: ready(c(2)) })
+    expect(tones('ORDERS 제약을 어기는 행')).toEqual(['tone-delete', 'tone-delete'])
+    expect(screen.getByText('PRIMARY KEY (ORDER_ID): 7행 중 2행이 어겨 DB가 제약을 추가하지 않습니다(빨간 행)')).toBeInTheDocument()
+    show(pk, { ...base, ddl: ready(c(0)) })
+    expect(screen.getByText('PRIMARY KEY (ORDER_ID): 7행 모두 지켜 제약이 추가됩니다')).toBeInTheDocument()
+  })
+
+  it('이름 바꾸기·인덱스·시퀀스·트랜잭션', () => {
+    show(ddl({ kind: 'RENAME', name: 'O2' }), base)
+    expect(screen.getByRole('table', { name: 'O2 대표 행' })).toBeInTheDocument()
+    expect(screen.getByText('이름이 ORDERS에서 O2로 바뀝니다. 데이터는 그대로입니다')).toBeInTheDocument()
+    show(ddl({ kind: 'INDEX', name: 'IX', target: ['CUSTOMER_ID'] }), base)
+    expect(screen.getByText('INDEX IX: CUSTOMER_ID 값으로 행을 빨리 찾는 목차를 만듭니다. 데이터는 그대로입니다')).toBeInTheDocument()
+    show(ddl({ kind: 'SEQUENCE', name: 'SEQ', table: null, sequence: { start: 100, step: 10 } }))
+    expect(rowsOf('SEQ NEXTVAL').map(cells)).toEqual([['1', '100'], ['2', '110'], ['3', '120'], ['4', '130'], ['5', '140']])
+    show(ddl({ kind: 'TX', name: 'ROLLBACK', table: null, target: ['SP1'] }))
+    expect(screen.getByText('ROLLBACK TO SP1: 세이브포인트 SP1 뒤의 변경만 되돌립니다')).toBeInTheDocument()
+  })
+
+  it('쓰는 중·이름 문제', () => {
+    show(ddl({ kind: 'ADD_COLUMN', complete: false }))
+    expect(screen.getByText('ALTER TABLE 입력 중')).toBeInTheDocument()
+    show(ddl({ kind: 'DROP_COLUMN', target: ['NOPE'], issue: 'ORDERS에 NOPE 컬럼이 없습니다' }), base)
+    expect(screen.getByText('ORDERS에 NOPE 컬럼이 없습니다')).toBeInTheDocument()
   })
 })

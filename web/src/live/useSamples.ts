@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  previewAddColumn,
+  previewConstraint,
   previewDml,
   sampleGroup,
   sampleJoin,
@@ -8,6 +10,9 @@ import {
   sampleSubquery,
   sampleTable,
   sampleWindow,
+  type AddColumnPreview,
+  type ConstraintPreview,
+  type ConstraintRequest,
   type DmlPreview,
   type FromItem,
   type DmlPreviewRequest,
@@ -25,6 +30,7 @@ import {
   type WindowSample,
   type WindowSampleRequest,
 } from '../api'
+import type { DdlShape } from './ddl'
 import { joinReady, subqueryKey, type GroupShape, type JoinShape, type QueryShape, type ResultShape, type Slot } from './queryShape'
 
 /** 입력이 이만큼 멈추면 값을 물어본다. 테이블이 나타나는 것은 기다리지 않는다. */
@@ -66,6 +72,8 @@ export type Samples = {
   hierarchy: Load<SubquerySample>
   /** 계층 쿼리: 전체 행 수(N), 가장 깊은 단계(D), 시작 행 수(R) */
   hierarchyStats: Load<SubquerySample>
+  /** 구조를 바꾸는 문장: 새 컬럼 값 또는 제약을 어기는 행 */
+  ddl: Load<AddColumnPreview | ConstraintPreview>
 }
 
 type Request =
@@ -77,6 +85,8 @@ type Request =
   | { key: string; kind: 'setop'; setop: SetOpRequest }
   | { key: string; kind: 'window'; window: WindowSampleRequest }
   | { key: string; kind: 'result'; sql: string; with: string | null; rows?: number }
+  | { key: string; kind: 'addColumn'; addColumn: { table: string; defaultValue?: string } }
+  | { key: string; kind: 'constraint'; constraint: ConstraintRequest }
 
 /** 지금 화면에 필요한 요청들. 키에 version을 넣어 데이터가 바뀌면 새로 묻는다. */
 type Wanted = {
@@ -94,12 +104,40 @@ type Wanted = {
   result?: Request
   hierarchy?: Request
   hierarchyStats?: Request
+  ddl?: Request
 }
 
 type TableSlot = Extract<Slot, { kind: 'table' }>
 type Select = Extract<QueryShape, { state: 'select' }>
 
 /** 테이블 대표 행 요청. 인라인 뷰면 서브쿼리를 함께 보낸다. */
+/** 구조를 바꾸는 문장: 바뀔 테이블의 대표 행, AS SELECT의 결과, 새 컬럼 값이나 제약을 어기는 행 */
+function ddlWanted(version: number, d: DdlShape): Wanted {
+  if (!d.complete || d.blocked) return {}
+  const out: Wanted = {}
+  if (d.asSelect) out.result = { key: `${version}␟result␟␟${d.asSelect}`, kind: 'result', sql: d.asSelect, with: null }
+  const slot = d.table
+  if (slot?.kind !== 'table' || d.issue) return out
+  out.base = tableRequest(version, slot, null, null)
+  const table = slot.table.name
+  if (d.kind === 'ADD_COLUMN') {
+    const addColumn = { table, ...(d.defaultValue ? { defaultValue: d.defaultValue } : {}) }
+    out.ddl = { key: `${version}␟addColumn␟${JSON.stringify(addColumn)}`, kind: 'addColumn', addColumn }
+  }
+  const c = d.constraint ?? (d.kind === 'INDEX' && d.unique ? { kind: 'UNIQUE' as const, columns: d.target, check: null, refTable: null, refColumns: [] } : null)
+  if (c) {
+    const constraint: ConstraintRequest = {
+      table,
+      kind: c.kind,
+      columns: c.columns,
+      ...(c.check ? { check: c.check } : {}),
+      ...(c.refTable ? { refTable: c.refTable, refColumns: c.refColumns } : {}),
+    }
+    out.ddl = { key: `${version}␟constraint␟${JSON.stringify(constraint)}`, kind: 'constraint', constraint }
+  }
+  return out
+}
+
 function tableRequest(version: number, slot: TableSlot, call: string | null, withText: string | null): Request {
   if (!slot.subquery) return { key: `${version}␟table␟${slot.table.name}`, kind: 'table', table: slot.table.name }
   const filter: SampleFilter = { alias: call, subquery: slot.subquery, ...(withText ? { with: withText } : {}) }
@@ -156,6 +194,7 @@ function fromPart(shape: Select, join: JoinSampleRequest | null, alias: string |
 }
 
 function requestsFor(shape: QueryShape, version: number): Wanted {
+  if (shape.state === 'ddl') return ddlWanted(version, shape)
   if (shape.state === 'dml') {
     // 끝까지 썼고 위험한 단어가 없을 때만. 실행하지 않고 같은 조건의 조회로 묻는다.
     if (!shape.complete || shape.blocked || shape.table.kind !== 'table') return {}
@@ -334,7 +373,7 @@ export function useSamples(
   const [cache, setCache] = useState<ReadonlyMap<string, Load<Any>>>(() => new Map())
   const inflight = useRef(new Set<string>())
   const wanted = requestsFor(shape, version)
-  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result, wanted.hierarchy, wanted.hierarchyStats].filter(
+  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result, wanted.hierarchy, wanted.hierarchyStats, wanted.ddl].filter(
     (r): r is Request => !!r,
   )
   const missing = keys.filter((r) => !cache.has(r.key))
@@ -361,6 +400,10 @@ export function useSamples(
               ? sampleLimit(r.limit)
               : r.kind === 'dml'
               ? previewDml(r.dml)
+              : r.kind === 'addColumn'
+              ? previewAddColumn(r.addColumn)
+              : r.kind === 'constraint'
+              ? previewConstraint(r.constraint)
               : r.kind === 'group'
               ? sampleGroup(r.group)
               : r.filter
@@ -406,6 +449,7 @@ export function useSamples(
     result: read<SubquerySample>(wanted.result),
     hierarchy: read<SubquerySample>(wanted.hierarchy),
     hierarchyStats: read<SubquerySample>(wanted.hierarchyStats),
+    ddl: read<AddColumnPreview | ConstraintPreview>(wanted.ddl),
   }
 }
 
