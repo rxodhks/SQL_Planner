@@ -2,7 +2,7 @@ import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import type { DmlPreview, GroupSample, JoinSample, LimitSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
-import type { DmlShape, GroupShape, JoinKind, JoinShape, LimitShape, OrderShape, OutputShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
+import type { DmlShape, GroupShape, HierarchyShape, JoinKind, JoinShape, LimitShape, OrderShape, OutputShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
 import { subqueryKey } from './queryShape'
 import type { Load, Samples } from './useSamples'
 
@@ -92,6 +92,8 @@ const none: Samples = {
   setop: idle,
   windowed: idle,
   result: idle,
+  hierarchy: idle,
+  hierarchyStats: idle,
 }
 const all: Samples = {
   base: ready(ordersSample),
@@ -107,6 +109,8 @@ const all: Samples = {
   setop: idle,
   windowed: idle,
   result: idle,
+  hierarchy: idle,
+  hierarchyStats: idle,
 }
 
 const show = (shape: QueryShape, samples: Samples = none, connected = true) =>
@@ -1250,5 +1254,29 @@ describe('ChangeCanvas: SELECT로 시작하지 않는 조회', () => {
     expect(screen.getByText('SQL 오류: Parser Error')).toBeInTheDocument()
     show(q(false), none)
     expect(screen.getByText('PIVOT 문장을 마저 쓰면 DB가 실행한 결과가 여기에 나타납니다')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: 계층 쿼리', () => {
+  const H: HierarchyShape = { start: "o.STATUS = 'root'", connect: 'PRIOR o.ORDER_ID = o.CUSTOMER_ID', nocycle: false, complete: true, blocked: null, sql: 'SELECT LEVEL …' }
+  const shape = (h = H) => ({ ...select(table(ORDERS, 'o')), hierarchy: h }) as QueryShape
+  const rows = { columns: ['SQLP_LEVEL', 'ORDER_ID'], rows: [[1, 1001], [2, 1002], [3, 1004], [1, 1003]], total: 9 }
+
+  it('단계만큼 들여 쓴 계층 결과와 시작·깊이 설명', () => {
+    show(shape(), { ...none, base: ready(ordersSample), hierarchy: ready(rows), hierarchyStats: ready({ columns: ['N', 'D', 'R'], rows: [[9, 3, 2]], total: 1 }) })
+    const t = screen.getByRole('table', { name: '계층 결과' })
+    const cells = within(t).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').map((c) => c.textContent))
+    expect(cells).toEqual([['1', '1001'], ['2', '└ 1002'], ['3', '\u00a0\u00a0└ 1004'], ['1', '1003']])
+    expect(screen.getByText("계층 쿼리: START WITH o.STATUS = 'root'에 맞는 2행에서 시작해, CONNECT BY PRIOR o.ORDER_ID = o.CUSTOMER_ID로 아래 단계를 차례로 붙입니다. 전체 9행, 가장 깊은 단계 3")).toBeInTheDocument()
+    expect(screen.getByText('전체 9행 중 앞의 4행')).toBeInTheDocument()
+  })
+
+  it('START WITH가 없으면 모든 행이 시작 행, 쓰는 중이면 대기, 오류면 오류', () => {
+    show(shape({ ...H, start: null }), { ...none, base: ready(ordersSample), hierarchy: ready(rows), hierarchyStats: ready({ columns: ['N', 'D', 'R'], rows: [[9, 3, 5]], total: 1 }) })
+    expect(screen.getByText(/START WITH가 없어 모든 행\(5행\)이 1단계에서 시작합니다/)).toBeInTheDocument()
+    show(shape({ ...H, complete: false }), { ...none, base: ready(ordersSample) })
+    expect(screen.getByText('CONNECT BY 조건을 마저 쓰면 계층을 펼칩니다')).toBeInTheDocument()
+    show(shape(), { ...none, base: ready(ordersSample), hierarchy: { status: 'error', error: 'ORA-01436: CONNECT BY loop in user data' } })
+    expect(screen.getByText('계층 쿼리 오류: ORA-01436: CONNECT BY loop in user data')).toBeInTheDocument()
   })
 })

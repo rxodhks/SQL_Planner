@@ -1099,3 +1099,33 @@ describe('readShape: 최종 결과(문장 전체)', () => {
     expect(s.state === 'setop' && s.result).toEqual({ sql: 'SELECT a FROM x UNION SELECT a FROM y', complete: true, blocked: null })
   })
 })
+
+describe('readShape: 계층 쿼리(START WITH·CONNECT BY)', () => {
+  it('START WITH·CONNECT BY를 읽고 LEVEL을 붙인 쿼리를 만든다', () => {
+    const s = base('SELECT o.order_id, o.customer_id FROM orders o START WITH o.order_id = 1 CONNECT BY PRIOR o.order_id = o.customer_id')
+    expect(s.hierarchy).toEqual({
+      start: 'o.order_id = 1',
+      connect: 'PRIOR o.order_id = o.customer_id',
+      nocycle: false,
+      complete: true,
+      blocked: null,
+      sql: 'SELECT LEVEL AS "SQLP_LEVEL", o.order_id, o.customer_id FROM orders o START WITH o.order_id = 1 CONNECT BY PRIOR o.order_id = o.customer_id',
+    })
+    expect(s.note).toBeNull()
+    expect(s.where).toBeNull()
+  })
+
+  it('CONNECT BY가 먼저 와도, NOCYCLE·WHERE·DISTINCT·*도 읽는다', () => {
+    const s = base('SELECT * FROM orders WHERE amount > 1 CONNECT BY NOCYCLE PRIOR order_id = customer_id START WITH customer_id IS NULL')
+    expect(s.hierarchy).toMatchObject({ start: 'customer_id IS NULL', connect: 'PRIOR order_id = customer_id', nocycle: true, complete: true })
+    expect(s.hierarchy?.sql).toBe('SELECT LEVEL AS "SQLP_LEVEL", orders.* FROM orders WHERE amount > 1 CONNECT BY NOCYCLE PRIOR order_id = customer_id START WITH customer_id IS NULL')
+    expect(s.where).toMatchObject({ text: 'amount > 1' })
+    const d = base('SELECT DISTINCT LEVEL FROM dual CONNECT BY LEVEL <= 3')
+    expect(d.hierarchy?.sql).toBe('SELECT DISTINCT LEVEL AS "SQLP_LEVEL", LEVEL FROM dual CONNECT BY LEVEL <= 3')
+  })
+
+  it('쓰는 중이면 기다린다', () => {
+    expect(base('SELECT * FROM orders CONNECT BY PRIOR order_id =').hierarchy?.complete).toBe(false)
+    expect(base('SELECT * FROM orders START WITH order_id = 1').hierarchy?.complete).toBe(false)
+  })
+})

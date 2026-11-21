@@ -804,3 +804,32 @@ describe('useSamples: 최종 결과', () => {
     expect(api.sampleSubquery).not.toHaveBeenCalled()
   })
 })
+
+describe('useSamples: 계층 쿼리', () => {
+  const H = 'SELECT LEVEL AS "SQLP_LEVEL", o.order_id FROM orders o CONNECT BY PRIOR o.order_id = o.customer_id'
+  const hier = (complete: boolean) =>
+    ({ ...only(ORDERS), hierarchy: { start: null, connect: 'PRIOR o.order_id = o.customer_id', nocycle: false, complete, blocked: null, sql: H } }) as QueryShape
+
+  it('LEVEL을 붙인 쿼리의 앞쪽 30행과 행 수·깊이·시작 행 수를 묻는다', async () => {
+    vi.mocked(api.sampleSubquery).mockImplementation(async (sql) =>
+      sql.startsWith('SELECT COUNT') ? { columns: ['N', 'D', 'R'], rows: [[7, 3, 2]], total: 1 } : { columns: ['SQLP_LEVEL', 'ORDER_ID'], rows: [[1, 1]], total: 7 },
+    )
+    const { result } = renderHook(() => useSamples(hier(true), true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenCalledWith(H, null, 30)
+    expect(api.sampleSubquery).toHaveBeenCalledWith(
+      `SELECT COUNT(*) AS "N", MAX("SQLP_LEVEL") AS "D", COUNT(CASE WHEN "SQLP_LEVEL" = 1 THEN 1 END) AS "R" FROM (\n${H}\n) "SQLP_H"`,
+      null,
+    )
+    expect(result.current.hierarchy).toEqual({ status: 'ready', data: { columns: ['SQLP_LEVEL', 'ORDER_ID'], rows: [[1, 1]], total: 7 } })
+    expect(result.current.hierarchyStats).toMatchObject({ status: 'ready' })
+  })
+
+  it('쓰는 중이면 묻지 않는다', async () => {
+    renderHook(() => useSamples(hier(false), true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).not.toHaveBeenCalled()
+  })
+})

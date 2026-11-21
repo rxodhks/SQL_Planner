@@ -1011,6 +1011,46 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   let projectedStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
   const computedItems = output ? output.items.filter((i) => i.computed) : []
   // 분석 함수: 값은 전체 결과로 DB가 계산하고, 같은 파티션끼리 같은 색으로 붙여 보여 준다.
+  // 계층 쿼리: DB가 LEVEL을 붙여 실행한 결과를 단계만큼 들여 쓰고, 시작 행마다 같은 색으로 묶는다.
+  let hierarchyView: { columns: string[]; rows: RowView[]; caption: string } | null = null
+  let hierarchyStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
+  const hier = shape.hierarchy
+  if (hier) {
+    const hl = samples.hierarchy
+    if (hier.blocked) {
+      hierarchyStatus = { text: `데이터를 바꿀 수 있는 조건(${hier.blocked})은 입력 중에 미리 실행하지 않습니다`, tone: 'error' }
+    } else if (!hier.complete) {
+      hierarchyStatus = { text: 'CONNECT BY 조건을 마저 쓰면 계층을 펼칩니다', tone: 'wait' }
+    } else if (hl.status === 'error') {
+      hierarchyStatus = { text: `계층 쿼리 오류: ${hl.error}`, tone: 'error' }
+    } else if (hl.status === 'ready') {
+      const levelAt = hl.data.columns.indexOf('SQLP_LEVEL')
+      let root = -1
+      const rows = hl.data.rows.map((r) => {
+        const level = Number(r[levelAt]) || 1
+        if (level === 1) root++
+        const rest = r.filter((_, k) => k !== levelAt)
+        const indent = level > 1 ? `${'\u00a0\u00a0'.repeat(level - 2)}└ ` : ''
+        const cells = rest.map((v, k) => (k === 0 ? `${indent}${v === null ? 'NULL' : String(v)}` : v))
+        return { cells: [level, ...cells], tone: (level === 1 ? 'match' : 'plain') as Tone, group: Math.max(root, 0) }
+      })
+      hierarchyView = {
+        columns: ['LEVEL', ...hl.data.columns.filter((_, k) => k !== levelAt)],
+        rows: keyed(rows, 'h'),
+        caption: `전체 ${hl.data.total}행${hl.data.rows.length < hl.data.total ? ` 중 앞의 ${hl.data.rows.length}행` : ''}`,
+      }
+      const st = samples.hierarchyStats.status === 'ready' ? samples.hierarchyStats.data.rows[0] : null
+      const [n, depth, roots] = st ? st.map((v) => Number(v)) : [hl.data.total, null, null]
+      const begin = hier.start
+        ? `START WITH ${hier.start}에 맞는 ${roots ?? '?'}행에서 시작해`
+        : `START WITH가 없어 모든 행(${roots ?? '?'}행)이 1단계에서 시작합니다. 각 행에서`
+      const tail = depth !== null ? `. 전체 ${n}행, 가장 깊은 단계 ${depth}` : ''
+      hierarchyStatus = { text: `계층 쿼리: ${begin}, CONNECT BY ${hier.connect}로 아래 단계를 차례로 붙입니다${tail}`, tone: 'info' }
+    } else {
+      hierarchyStatus = { text: 'DB가 계층을 펼치는 중', tone: 'wait' }
+    }
+  }
+
   let windowView: { columns: string[]; fresh: boolean[]; rows: RowView[]; caption: string } | null = null
   let windowStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
   if (output?.window && !limit && left) {
@@ -1293,6 +1333,19 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
               }
             />
           )}
+          {hierarchyView && (
+            <Table
+              key="hierarchy"
+              view={{ columns: hierarchyView.columns, rows: hierarchyView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+              label="계층 결과"
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  계층 결과 <span className="alias">{hierarchyView.caption}</span>
+                </span>
+              }
+            />
+          )}
           {windowView && (
             <Table
               key="window"
@@ -1404,6 +1457,9 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           </p>
         )}
         {havingStatus && <p className={havingStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{havingStatus.text}</p>}
+        {hierarchyStatus && (
+          <p className={hierarchyStatus.tone === 'error' ? 'live-error' : hierarchyStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{hierarchyStatus.text}</p>
+        )}
         {windowStatus && <p className={windowStatus.tone === 'error' ? 'live-error' : windowStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{windowStatus.text}</p>}
         {projectedStatus && (
           <p className={projectedStatus.tone === 'error' ? 'live-error' : projectedStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>

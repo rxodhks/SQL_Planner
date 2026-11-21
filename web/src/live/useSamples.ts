@@ -62,6 +62,10 @@ export type Samples = {
   windowed: Load<WindowSample>
   /** 문장 전체를 DB가 그대로 실행한 최종 결과(앞쪽 행과 전체 행 수). 틀린 쿼리면 DB 오류. */
   result: Load<SubquerySample>
+  /** 계층 쿼리: LEVEL을 붙여 DB가 실행한 앞쪽 행 */
+  hierarchy: Load<SubquerySample>
+  /** 계층 쿼리: 전체 행 수(N), 가장 깊은 단계(D), 시작 행 수(R) */
+  hierarchyStats: Load<SubquerySample>
 }
 
 type Request =
@@ -72,7 +76,7 @@ type Request =
   | { key: string; kind: 'limit'; limit: LimitSampleRequest }
   | { key: string; kind: 'setop'; setop: SetOpRequest }
   | { key: string; kind: 'window'; window: WindowSampleRequest }
-  | { key: string; kind: 'result'; sql: string; with: string | null }
+  | { key: string; kind: 'result'; sql: string; with: string | null; rows?: number }
 
 /** 지금 화면에 필요한 요청들. 키에 version을 넣어 데이터가 바뀌면 새로 묻는다. */
 type Wanted = {
@@ -88,6 +92,8 @@ type Wanted = {
   setop?: Request
   windowed?: Request
   result?: Request
+  hierarchy?: Request
+  hierarchyStats?: Request
 }
 
 type TableSlot = Extract<Slot, { kind: 'table' }>
@@ -176,6 +182,13 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
   if (shape.state === 'query') return { result: resultOf(shape.result, shape.with) }
   if (shape.state !== 'select') return {}
   const out: Wanted = { result: resultOf(shape.result, shape.with) }
+  const h = shape.hierarchy
+  if (h && h.complete && !h.blocked && h.sql) {
+    const w = shape.with
+    const stats = `SELECT COUNT(*) AS "N", MAX("SQLP_LEVEL") AS "D", COUNT(CASE WHEN "SQLP_LEVEL" = 1 THEN 1 END) AS "R" FROM (\n${h.sql}\n) "SQLP_H"`
+    out.hierarchy = { key: `${version}␟hier␟${w ?? ''}␟${h.sql}`, kind: 'result', sql: h.sql, with: w, rows: HIERARCHY_ROWS }
+    out.hierarchyStats = { key: `${version}␟result␟${w ?? ''}␟${stats}`, kind: 'result', sql: stats, with: w }
+  }
   const withPart = shape.with ? { with: shape.with } : {}
   const base = shape.base
   if (base.kind === 'table') out.base = tableRequest(version, base, shape.baseCall, shape.with)
@@ -319,7 +332,7 @@ export function useSamples(
   const [cache, setCache] = useState<ReadonlyMap<string, Load<Any>>>(() => new Map())
   const inflight = useRef(new Set<string>())
   const wanted = requestsFor(shape, version)
-  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result].filter(
+  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result, wanted.hierarchy, wanted.hierarchyStats].filter(
     (r): r is Request => !!r,
   )
   const missing = keys.filter((r) => !cache.has(r.key))
@@ -333,7 +346,9 @@ export function useSamples(
         inflight.current.add(r.key)
         const promise: Promise<Any> =
           r.kind === 'result'
-            ? sampleSubquery(r.sql, r.with)
+            ? r.rows
+              ? sampleSubquery(r.sql, r.with, r.rows)
+              : sampleSubquery(r.sql, r.with)
             : r.kind === 'setop'
             ? sampleSetOp(r.setop)
             : r.kind === 'window'
@@ -387,6 +402,8 @@ export function useSamples(
     setop: read<SetOpSample>(wanted.setop),
     windowed: read<WindowSample>(wanted.windowed),
     result: read<SubquerySample>(wanted.result),
+    hierarchy: read<SubquerySample>(wanted.hierarchy),
+    hierarchyStats: read<SubquerySample>(wanted.hierarchyStats),
   }
 }
 
@@ -458,6 +475,9 @@ export function subqueriesToRun(shape: QueryShape): SubqueryToRun[] {
 }
 
 /** 실행해 본 인라인 뷰의 컬럼(readShape에 넘긴다) */
+/** 계층 쿼리에서 보여 줄 앞쪽 행 수 */
+export const HIERARCHY_ROWS = 30
+
 export function derivedColumns(results: ReadonlyMap<string, Load<SubquerySample>>): ReadonlyMap<string, { name: string; type: string }[]> {
   const out = new Map<string, { name: string; type: string }[]>()
   for (const [sql, load] of results) {

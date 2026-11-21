@@ -310,8 +310,9 @@ export const sampleLimit = (request: LimitSampleRequest) => call<LimitSample>('/
 /** 서브쿼리를 따로 실행한 결과: 앞쪽 몇 행과 전체 행 수 */
 export type SubquerySample = { columns: string[]; rows: CellValue[][]; total: number }
 
-export const sampleSubquery = (sql: string, withText?: string | null) =>
-  call<SubquerySample>('/api/sample/subquery', 'POST', withText ? { sql, with: withText } : { sql })
+/** rows: 돌려받을 앞쪽 행 수(없으면 서버 기본 6, 최대 50) */
+export const sampleSubquery = (sql: string, withText?: string | null, rows?: number) =>
+  call<SubquerySample>('/api/sample/subquery', 'POST', { sql, ...(withText ? { with: withText } : {}), ...(rows ? { rows } : {}) })
 
 /** 집합 연산: 가지마다 앞쪽 행과 그 행이 결과에 남는지(inResult), 전체 결과의 앞쪽 행 */
 export type SetOpRequest = { with?: string; branches: string[]; whole: string }

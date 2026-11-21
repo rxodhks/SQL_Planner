@@ -977,7 +977,11 @@ await check('오라클: WITH·RANK OVER·UNION ALL·CUBE를 오라클이 계산'
 await check('오라클: CONNECT BY·(+) 조인·PERCENT도 최종 결과 표로, 틀린 쿼리는 ORA 오류', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await finalResult(canvas, 'SELECT LEVEL AS lv FROM dual CONNECT BY LEVEL <= 3', '3')
+  const hier = canvas.getByRole('table', { name: '계층 결과' })
+  await expectPoll(async () => (await hier.locator('tbody tr').count().catch(() => 0)) === 3, '계층 결과 3행')
+  await canvas.getByText(/계층 쿼리: START WITH가 없어 모든 행\(1행\)이 1단계에서 시작합니다.*가장 깊은 단계 3/).waitFor({ timeout: 15000 })
   await finalResult(canvas, 'SELECT o.order_id, c.name FROM orders o, customers c WHERE o.customer_id = c.customer_id(+) ORDER BY o.order_id', '')
+  await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN (+) 결과' }).waitFor({ timeout: 15000 })
   await finalResult(canvas, 'SELECT order_id FROM orders ORDER BY order_id FETCH FIRST 50 PERCENT ROWS ONLY', '')
   await sqlError(canvas, 'SELECT nope_column FROM orders', /ORA-00904/)
 })

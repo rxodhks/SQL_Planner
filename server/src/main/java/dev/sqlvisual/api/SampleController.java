@@ -28,7 +28,8 @@ public class SampleController {
                               List<SampleService.OrderItem> orderBy, List<String> select, String with) {
     }
 
-    public record SubqueryRequest(String sql, String with) {
+    /** rows: 돌려줄 앞쪽 행 수(없으면 6, 최대 50) */
+    public record SubqueryRequest(String sql, String with, Integer rows) {
     }
 
     private final SampleService service;
@@ -87,7 +88,7 @@ public class SampleController {
     /** 서브쿼리를 따로 실행한 결과(앞쪽 몇 행과 전체 행 수). IN·EXISTS 서브쿼리와 인라인 뷰를 보여 줄 때 쓴다. */
     @PostMapping("/api/sample/subquery")
     public SampleService.SubquerySample subquery(@RequestBody SubqueryRequest request) {
-        return service.subquery(request.sql(), request.with());
+        return service.subquery(request.sql(), request.with(), request.rows());
     }
 
     @PostMapping("/api/sample/join")

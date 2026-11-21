@@ -154,6 +154,19 @@ export type WindowShape = {
  * 문장 전체(WITH 절 뒤)를 그대로 DB에 실행해 최종 결과를 받는 것. 어떤 SELECT든 이것으로 결과가 바뀌어 보인다.
  * complete: 다 쓴 것 같은지, blocked: 입력 중 실행하지 않는 단어
  */
+/**
+ * 계층 쿼리. sql은 문장 앞에 LEVEL을 "SQLP_LEVEL"로 붙인 것(DB가 몇 단계 아래인지 알려 준다).
+ * complete: CONNECT BY(와 쓴 START WITH)를 다 쓴 것 같으면 true.
+ */
+export type HierarchyShape = {
+  start: string | null
+  connect: string | null
+  nocycle: boolean
+  complete: boolean
+  blocked: string | null
+  sql: string | null
+}
+
 export type ResultShape = { sql: string; complete: boolean; blocked: string | null }
 
 /** 집합 연산(UNION·INTERSECT·MINUS·EXCEPT)으로 이은 SELECT 하나 */
@@ -209,6 +222,8 @@ export type QueryShape =
       group: GroupShape | null
       output: OutputShape | null
       distinct: boolean
+      /** START WITH·CONNECT BY로 쓴 계층 쿼리 */
+      hierarchy?: HierarchyShape | null
       limit: LimitShape | null
       note: string | null
     }
@@ -981,6 +996,9 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
   let order: OrderShape | null = null
   let groupRead: { keys: string[]; sets: GroupShape['sets']; complete: boolean; text: string } | null = null
   let having: GroupShape['having'] = null
+  let startCt: Tok[] | null = null
+  let connectCt: Tok[] | null = null
+  let nocycle = false
   const selectItems = readSelectItems(doc, ts.slice(1, fromIdx))
   for (; i < ts.length; i++) {
     if (readJoinStart(ts, i)) {
@@ -1082,7 +1100,39 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
       i = end - 1
       continue
     }
+    if ((w === 'START' && word(ts[i + 1]) === 'WITH') || (w === 'CONNECT' && word(ts[i + 1]) === 'BY')) {
+      let begin = i + 2
+      if (w === 'CONNECT' && plainWord(ts[begin]) === 'NOCYCLE') {
+        nocycle = true
+        begin++
+      }
+      let end = begin
+      while (end < ts.length && !CLAUSE_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
+      const ct = ts.slice(begin, end)
+      if (w === 'START') startCt = ct
+      else connectCt = ct
+      i = end - 1
+      continue
+    }
     if (w && ROW_CLAUSES[w]) noteOnce(later(ROW_CLAUSES[w]))
+  }
+  let hierarchy: HierarchyShape | null = null
+  if (startCt || connectCt) {
+    const start = startCt ? sliceText(doc, startCt) : null
+    const connect = connectCt ? sliceText(doc, connectCt) : null
+    const k = distinctWord ? 2 : 1
+    const list = ts.slice(k, fromIdx)
+    const star = list.length === 1 && list[0].type === 'op' && list[0].text === '*'
+    const ref = baseRead.call ?? (base.kind === 'table' ? base.table.name : null)
+    const listText = star ? (ref ? `${ref}.*` : null) : sliceText(doc, list)
+    hierarchy = {
+      start,
+      connect,
+      nocycle,
+      complete: !!connectCt && looksComplete(connectCt) && (!startCt || looksComplete(startCt)),
+      blocked: blockedWord(`${start ?? ''} ${connect ?? ''}`),
+      sql: listText === null ? null : `${sliceText(doc, ts.slice(0, k))} LEVEL AS "SQLP_LEVEL", ${listText} ${sliceText(doc, ts.slice(fromIdx))}`,
+    }
   }
   // 오라클 (+) 표기: 쉼표 조인을 바깥 조인으로 바꿔 짝 그림을 그린다.
   if (where && where.complete && where.unsupported && joins.some((j) => j.how === 'COMMA')) {
@@ -1151,7 +1201,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
     if (output) output = { ...output, items: output.items.map((it) => ({ ...it, expr: sub(it.expr) })) }
   }
   const result = readResult(doc, ts)
-  return { state: 'select', with: withText, result, base, baseCall: baseRead.call, prior, join, where, order, picked, group, output, distinct, limit, note }
+  return { state: 'select', with: withText, result, base, baseCall: baseRead.call, prior, join, where, order, picked, group, output, distinct, limit, note, hierarchy }
 }
 
 const isInt = (t: Tok | undefined) => t?.type === 'literal' && /^\d+$/.test(t.text)

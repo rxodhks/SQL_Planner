@@ -616,6 +616,18 @@ class SampleApiTest {
     }
 
     @Test
+    void subqueryCanAskForMoreRowsUpToFifty() throws Exception {
+        call("/api/sample/subquery", "{\"sql\":\"SELECT X FROM SYSTEM_RANGE(1, 100)\",\"rows\":30}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows.length()").value(30))
+                .andExpect(jsonPath("$.total").value(100));
+        call("/api/sample/subquery", "{\"sql\":\"SELECT X FROM SYSTEM_RANGE(1, 100)\",\"rows\":500}")
+                .andExpect(jsonPath("$.rows.length()").value(50));
+        call("/api/sample/subquery", "{\"sql\":\"SELECT X FROM SYSTEM_RANGE(1, 100)\"}")
+                .andExpect(jsonPath("$.rows.length()").value(6));
+    }
+
+    @Test
     void readOnlyStatementsNotStartingWithSelectRunAsTheFinalResult() throws Exception {
         call("/api/sample/subquery", "{\"sql\":\"VALUES (1, 'a'), (2, 'b'), (3, 'c')\"}")
                 .andExpect(status().isOk())
