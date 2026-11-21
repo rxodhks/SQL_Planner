@@ -238,7 +238,8 @@ export function dangerOf(sql: string): string | null {
   const up = words.map((w) => w.toUpperCase())
   const first = up[0]
   if (first === 'DROP' && words[1]) {
-    return `DROP ${up[1]} ${words[2] ?? ''}`.trim() + ': 지운 것은 롤백으로 되돌릴 수 없습니다'
+    const name = up[2] === 'IF' && up[3] === 'EXISTS' ? words[4] : words[2]
+    return `DROP ${up[1]} ${name ?? ''}`.trim() + ': 지운 것은 롤백으로 되돌릴 수 없습니다'
   }
   if (first === 'TRUNCATE' && words[1]) {
     return `TRUNCATE ${up[1]} ${words[2] ?? ''}`.trim() + ': 모든 행이 지워지며 롤백으로 되돌릴 수 없습니다'

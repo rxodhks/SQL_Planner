@@ -154,6 +154,7 @@ describe('dangerOf: 실행 전에 확인할 문장', () => {
   it('DROP·TRUNCATE는 되돌릴 수 없다고 알린다', () => {
     expect(dangerOf('DROP TABLE orders')).toBe('DROP TABLE orders: 지운 것은 롤백으로 되돌릴 수 없습니다')
     expect(dangerOf('  truncate table orders')).toBe('TRUNCATE TABLE orders: 모든 행이 지워지며 롤백으로 되돌릴 수 없습니다')
+    expect(dangerOf('DROP TABLE IF EXISTS h2_orders')).toBe('DROP TABLE h2_orders: 지운 것은 롤백으로 되돌릴 수 없습니다')
   })
 
   it('WHERE 없는 DELETE·UPDATE는 모든 행에 적용된다고 알린다', () => {

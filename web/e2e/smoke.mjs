@@ -71,16 +71,28 @@ async function setSql(sql) {
   await page.keyboard.insertText(sql)
 }
 
+/** 응답을 기다린다. 기다리기 전에 실패해도 처리되지 않은 거부로 실행 전체가 멈추지 않게 한다. */
+function waitQuery() {
+  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
+  response.catch(() => {})
+  return response
+}
+
+/** 실행한다. DROP 등으로 실행 확인 창이 뜨면 '그래도 실행'을 누른다(이 호출 안에서만 본다). */
 async function run(sql, how = 'button') {
   await setSql(sql)
-  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
-  try {
-    if (how === 'button') await tools.getByRole('button', { name: '실행', exact: true }).click()
-    else await page.keyboard.press('Control+Enter')
-  } catch (e) {
-    // 기다리던 응답이 나중에 시간 초과로 실패하며 전체 실행을 멈추지 않게 한다.
-    response.catch(() => {})
-    throw e
+  const response = waitQuery()
+  let answered = false
+  response.then(() => (answered = true), () => (answered = true))
+  if (how === 'button') await tools.getByRole('button', { name: '실행', exact: true }).click()
+  else await page.keyboard.press('Control+Enter')
+  const confirm = page.getByRole('alertdialog', { name: '실행 확인' })
+  for (const until = Date.now() + 30000; !answered && Date.now() < until; ) {
+    if (await confirm.isVisible()) {
+      await confirm.getByRole('button', { name: '그래도 실행' }).click()
+      break
+    }
+    await page.waitForTimeout(50)
   }
   await response
   await page.waitForTimeout(150)
@@ -255,7 +267,7 @@ await check('H2: 관계로 JOIN 쓰기 → 실행하면 짝 없는 행이 NULL',
   await panel.getByRole('button', { name: '이 관계로 JOIN 쓰기' }).click()
   const sql = await editor.innerText()
   expect(sql.includes('FROM R_ORDERS r') && sql.includes('LEFT JOIN R_CUSTOMERS r2 ON r.CUSTOMER_ID = r2.CUSTOMER_ID'), sql)
-  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
+  const response = waitQuery()
   await tools.getByRole('button', { name: '실행', exact: true }).click()
   await response
   await page.waitForTimeout(150)
@@ -683,6 +695,12 @@ await check('PL/SQL: 스크립트 실행(F5)으로 SET·프로시저·/·EXEC·S
     ].join('\n'),
   )
   await page.keyboard.press('F5')
+  // 스크립트 끝의 DROP PROCEDURE 때문에 실행 전에 한 번 묻는다.
+  const confirm = page.getByRole('alertdialog', { name: '실행 확인' })
+  await confirm.waitFor({ timeout: 5000 })
+  const asked = await confirm.innerText()
+  expect(asked.includes('DROP PROCEDURE add_order'), asked)
+  await confirm.getByRole('button', { name: '그래도 실행' }).click()
   const summary = resultPanel.getByText(/6개 문장을 모두 실행했습니다|오류로 멈췄습니다/)
   await summary.waitFor({ timeout: 20000 })
   const text = (await resultPanel.innerText()).trim()
@@ -696,7 +714,7 @@ await check('PL/SQL: 스크립트 실행(F5)으로 SET·프로시저·/·EXEC·S
 
 await check('Ctrl+Enter는 커서가 있는 문장만 실행', async () => {
   await setSql('SELECT 1 AS one_a FROM dual;\nSELECT 2 AS two_b FROM dual;')
-  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
+  const response = waitQuery()
   await page.keyboard.press('Control+Enter')
   await response
   await page.waitForTimeout(150)
@@ -731,7 +749,7 @@ await check('선택한 부분만 Ctrl+Enter로 실행', async () => {
   await setSql("SELECT 'A' AS x FROM dual\nSELECT 'B' AS x FROM dual")
   await page.keyboard.press('Control+End')
   await page.keyboard.press('Shift+Home')
-  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
+  const response = waitQuery()
   await page.keyboard.press('Control+Enter')
   await response
   await page.waitForTimeout(150)
