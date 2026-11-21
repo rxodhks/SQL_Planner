@@ -247,7 +247,7 @@ describe('readShape: WHERE', () => {
   })
 
   it('WHERE만 쓰면 조건 대기', () => {
-    expect(where('SELECT * FROM orders o WHERE')).toEqual({ text: '', complete: false, blocked: null, baseCall: 'o', joinCall: null })
+    expect(where('SELECT * FROM orders o WHERE')).toEqual({ text: '', complete: false, blocked: null, unsupported: null, baseCall: 'o', joinCall: null })
   })
 
   it('조건 원문과 테이블을 부르는 이름', () => {
@@ -255,6 +255,7 @@ describe('readShape: WHERE', () => {
       text: 'o.amount > 30000',
       complete: true,
       blocked: null,
+      unsupported: null,
       baseCall: 'o',
       joinCall: null,
     })
@@ -427,10 +428,11 @@ describe('readShape: ORDER BY', () => {
     expect(order('SELECT * FROM orders ORDER BY seq.NEXTVAL')?.blocked).toBe('NEXTVAL')
   })
 
-  it('ORDER BY 뒤 FETCH는 끝으로 보고 안내한다', () => {
+  it('ORDER BY 뒤 FETCH는 ORDER BY의 끝이다', () => {
     const s = base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS ONLY')
     expect(s.order?.items).toEqual([{ expr: 'amount', dir: null, nulls: null }])
-    expect(s.note).toBe('FETCH 부분은 아직 시각화하지 않습니다')
+    expect(s.order?.complete).toBe(true)
+    expect(s.note).toBeNull()
   })
 
   it('WHERE 뒤 ORDER BY도 읽고 WHERE는 그대로', () => {
@@ -596,5 +598,156 @@ describe('readShape: 데이터 변경(INSERT·UPDATE·DELETE)', () => {
   it('MERGE와 INSERT ALL은 아직 미리 보여 주지 않는다', () => {
     expect(read('MERGE INTO orders o USING customers c ON (1 = 1)')).toEqual({ state: 'other', keyword: 'MERGE' })
     expect(read('INSERT ALL INTO orders VALUES (1, 2, 3) SELECT * FROM dual')).toEqual({ state: 'other', keyword: 'INSERT' })
+  })
+})
+
+describe('readShape: SELECT 결과 컬럼(계산 컬럼·CASE·함수)', () => {
+  const output = (sql: string) => base(sql).output
+
+  it('항목마다 식, 이름, 계산한 컬럼인지', () => {
+    expect(output('SELECT ORDER_ID, AMOUNT * 12 AS YEARLY, NVL(AMOUNT, 0) FROM orders')).toEqual({
+      items: [
+        { expr: 'ORDER_ID', label: 'ORDER_ID', computed: false },
+        { expr: 'AMOUNT * 12', label: 'YEARLY', computed: true },
+        { expr: 'NVL(AMOUNT, 0)', label: 'NVL(AMOUNT, 0)', computed: true },
+      ],
+      complete: true,
+      blocked: null,
+      unsupported: null,
+      call: 'orders',
+      joinCall: null,
+    })
+  })
+
+  it('CASE … END는 END를 별칭으로 보지 않는다', () => {
+    const o = output("SELECT CASE WHEN AMOUNT > 10 THEN 'big' ELSE 'small' END FROM orders")
+    expect(o?.items).toEqual([{ expr: "CASE WHEN AMOUNT > 10 THEN 'big' ELSE 'small' END", label: "CASE WHEN AMOUNT > 10 THEN 'big' ELSE 'small' END", computed: true }])
+    expect(output("SELECT CASE WHEN AMOUNT > 10 THEN 'big' END grade FROM orders")?.items[0]).toMatchObject({ label: 'grade', computed: true })
+  })
+
+  it('별칭을 붙인 컬럼과 테이블.컬럼은 계산 컬럼이 아니다', () => {
+    expect(output('SELECT o.ORDER_ID id, o.AMOUNT FROM orders o')?.items).toEqual([
+      { expr: 'o.ORDER_ID', label: 'id', computed: false },
+      { expr: 'o.AMOUNT', label: 'AMOUNT', computed: false },
+    ])
+  })
+
+  it('*와 별칭.*는 컬럼으로 펼친다', () => {
+    expect(output('SELECT * FROM orders')?.items.map((i) => i.expr)).toEqual(['ORDER_ID', 'CUSTOMER_ID', 'AMOUNT'])
+    expect(output('SELECT o.*, AMOUNT + 1 FROM orders o')?.items).toEqual([
+      { expr: 'o.ORDER_ID', label: 'ORDER_ID', computed: false },
+      { expr: 'o.CUSTOMER_ID', label: 'CUSTOMER_ID', computed: false },
+      { expr: 'o.AMOUNT', label: 'AMOUNT', computed: false },
+      { expr: 'AMOUNT + 1', label: 'AMOUNT + 1', computed: true },
+    ])
+    const j = output('SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id')
+    expect(j?.items.map((i) => i.expr)).toEqual(['o.ORDER_ID', 'o.CUSTOMER_ID', 'o.AMOUNT', 'c.CUSTOMER_ID', 'c.NAME'])
+  })
+
+  it('쓰는 중이면 완성되지 않음', () => {
+    expect(output('SELECT AMOUNT * FROM orders')?.complete).toBe(false)
+    expect(output('SELECT AMOUNT, FROM orders')?.complete).toBe(false)
+    expect(output('SELECT AMOUNT - FROM orders')?.complete).toBe(false)
+  })
+
+  it('분석 함수와 ROWNUM 컬럼은 아직 계산해 보여 주지 않는다', () => {
+    expect(output('SELECT ROW_NUMBER() OVER (ORDER BY AMOUNT) FROM orders')?.unsupported).toBe('분석 함수(OVER) 컬럼은 아직 계산해 보여 주지 않습니다')
+    expect(output('SELECT ROWNUM, ORDER_ID FROM orders')?.unsupported).toBe('ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다')
+  })
+
+  it('데이터를 바꿀 수 있는 식은 막는다', () => {
+    expect(output('SELECT seq.NEXTVAL FROM orders')?.blocked).toBe('NEXTVAL')
+  })
+})
+
+describe('readShape: DISTINCT', () => {
+  it('DISTINCT를 읽고 안내하지 않는다', () => {
+    const s = base('SELECT DISTINCT CUSTOMER_ID FROM orders')
+    expect(s.distinct).toBe(true)
+    expect(s.output?.items).toEqual([{ expr: 'CUSTOMER_ID', label: 'CUSTOMER_ID', computed: false }])
+    expect(s.note).toBeNull()
+    expect(base('SELECT UNIQUE CUSTOMER_ID FROM orders').distinct).toBe(true)
+    expect(base('SELECT CUSTOMER_ID FROM orders').distinct).toBe(false)
+  })
+
+  it('집계 함수 속 DISTINCT는 문장의 DISTINCT가 아니다', () => {
+    expect(base('SELECT COUNT(DISTINCT CUSTOMER_ID) FROM orders').distinct).toBe(false)
+  })
+
+  it('GROUP BY와 함께 쓰면 아직 안내만', () => {
+    const s = base('SELECT DISTINCT CUSTOMER_ID FROM orders GROUP BY CUSTOMER_ID')
+    expect(s.distinct).toBe(false)
+    expect(s.note).toBe('GROUP BY와 함께 쓴 DISTINCT 부분은 아직 시각화하지 않습니다')
+  })
+})
+
+describe('readShape: 행 개수 제한', () => {
+  const limit = (sql: string) => base(sql).limit
+
+  it('FETCH FIRST n ROWS ONLY', () => {
+    expect(limit('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS ONLY')).toEqual({ count: 3, offset: 0, syntax: 'FETCH', complete: true, issue: null })
+    expect(limit('SELECT * FROM orders FETCH FIRST ROW ONLY')).toMatchObject({ count: 1, complete: true })
+    expect(limit('SELECT * FROM orders FETCH NEXT 2 ROWS ONLY')).toMatchObject({ count: 2, complete: true })
+  })
+
+  it('OFFSET m ROWS (FETCH …)', () => {
+    expect(limit('SELECT * FROM orders ORDER BY amount OFFSET 2 ROWS FETCH NEXT 3 ROWS ONLY')).toEqual({ count: 3, offset: 2, syntax: 'FETCH', complete: true, issue: null })
+    expect(limit('SELECT * FROM orders OFFSET 2 ROWS')).toEqual({ count: null, offset: 2, syntax: 'FETCH', complete: true, issue: null })
+  })
+
+  it('LIMIT n (OFFSET m)', () => {
+    expect(limit('SELECT * FROM orders LIMIT 5')).toEqual({ count: 5, offset: 0, syntax: 'LIMIT', complete: true, issue: null })
+    expect(limit('SELECT * FROM orders ORDER BY amount LIMIT 5 OFFSET 2')).toMatchObject({ count: 5, offset: 2, syntax: 'LIMIT', complete: true })
+  })
+
+  it('쓰는 중이면 완성되지 않음', () => {
+    expect(limit('SELECT * FROM orders FETCH FIRST 3')?.complete).toBe(false)
+    expect(limit('SELECT * FROM orders FETCH')?.complete).toBe(false)
+    expect(limit('SELECT * FROM orders LIMIT')?.complete).toBe(false)
+  })
+
+  it('PERCENT와 WITH TIES는 아직 안내만', () => {
+    const p = base('SELECT * FROM orders ORDER BY amount FETCH FIRST 10 PERCENT ROWS ONLY')
+    expect(p.limit).toBeNull()
+    expect(p.note).toBe('FETCH … PERCENT 부분은 아직 시각화하지 않습니다')
+    expect(base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS WITH TIES').note).toBe('FETCH … WITH TIES 부분은 아직 시각화하지 않습니다')
+  })
+
+  it('WHERE의 ROWNUM 조건은 행 개수 제한으로 읽고 WHERE에서 뺀다', () => {
+    const a = base('SELECT * FROM orders WHERE ROWNUM <= 3')
+    expect(a.limit).toEqual({ count: 3, offset: 0, syntax: 'ROWNUM', complete: true, issue: null })
+    expect(a.where).toBeNull()
+    const b = base('SELECT * FROM orders o WHERE o.amount > 5 AND ROWNUM < 4 ORDER BY o.amount')
+    expect(b.limit).toMatchObject({ count: 3, syntax: 'ROWNUM' })
+    expect(b.where?.text).toBe('o.amount > 5')
+    expect(b.order?.items).toEqual([{ expr: 'o.amount', dir: null, nulls: null }])
+    expect(limit('SELECT * FROM orders WHERE 3 >= ROWNUM')).toMatchObject({ count: 3 })
+    expect(base('SELECT * FROM orders WHERE amount BETWEEN 1 AND 5 AND ROWNUM <= 2').where?.text).toBe('amount BETWEEN 1 AND 5')
+  })
+
+  it('ROWNUM = 1은 한 행, 1이 아닌 값과 같으면 행이 나오지 않는다', () => {
+    expect(limit('SELECT * FROM orders WHERE ROWNUM = 1')).toMatchObject({ count: 1, issue: null })
+    expect(limit('SELECT * FROM orders WHERE ROWNUM = 2')).toMatchObject({
+      count: 0,
+      issue: 'ROWNUM은 1부터 차례로 붙으므로 ROWNUM = 2는 행이 하나도 나오지 않습니다',
+    })
+  })
+
+  it('다른 모양의 ROWNUM 조건은 미리 보여 주지 않는다', () => {
+    const s = base('SELECT * FROM orders WHERE ROWNUM > 2')
+    expect(s.limit).toBeNull()
+    expect(s.where?.unsupported).toBe('ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다')
+    expect(base('SELECT * FROM orders WHERE amount > 1 OR ROWNUM <= 2').where?.unsupported).toBe(
+      'ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다',
+    )
+  })
+
+  it('GROUP BY·DISTINCT와 함께 쓰면 아직 안내만', () => {
+    const g = base('SELECT CUSTOMER_ID, COUNT(*) FROM orders GROUP BY CUSTOMER_ID FETCH FIRST 2 ROWS ONLY')
+    expect(g.limit).toBeNull()
+    expect(g.note).toBe('GROUP BY와 함께 쓴 행 개수 제한 부분은 아직 시각화하지 않습니다')
+    const d = base('SELECT DISTINCT CUSTOMER_ID FROM orders FETCH FIRST 2 ROWS ONLY')
+    expect(d.limit).toBeNull()
+    expect(d.note).toBe('DISTINCT와 함께 쓴 행 개수 제한 부분은 아직 시각화하지 않습니다')
   })
 })

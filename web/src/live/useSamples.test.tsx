@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import type { TableInfo } from '../api'
-import type { DmlShape, GroupShape, OrderShape, QueryShape } from './queryShape'
+import type { DmlShape, GroupShape, LimitShape, OrderShape, OutputShape, QueryShape } from './queryShape'
 import { useSamples, SAMPLE_DELAY_MS } from './useSamples'
 
 vi.mock('../api')
@@ -19,6 +19,9 @@ const only = (table: TableInfo): QueryShape => ({
   order: null,
   picked: null,
   group: null,
+  output: null,
+  distinct: false,
+  limit: null,
   note: null,
 })
 const joined: QueryShape = {
@@ -29,6 +32,9 @@ const joined: QueryShape = {
   order: null,
   picked: null,
   group: null,
+  output: null,
+  distinct: false,
+  limit: null,
   note: null,
 }
 const sample = (table: string) => ({ table, columns: ['A'], rows: [[1]] })
@@ -133,7 +139,7 @@ describe('useSamples', () => {
     vi.mocked(api.sampleTable).mockImplementation(async (name, filter) => ({ ...sample(name), keep: filter ? [true] : null }))
     const whereShape = (text: string, complete: boolean): QueryShape => ({
       ...only(ORDERS),
-      where: { text, complete, blocked: null, baseCall: 'o', joinCall: null },
+      where: { text, complete, blocked: null, unsupported: null, baseCall: 'o', joinCall: null },
     } as QueryShape)
     const { result, rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), {
       initialProps: { shape: whereShape('o.ORDER_ID >', false) },
@@ -152,7 +158,7 @@ describe('useSamples', () => {
   it('judges the joined rows when the join is complete, and waits for ON otherwise', async () => {
     vi.mocked(api.sampleJoin).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: { table: 'CUSTOMERS', columns: [] }, matched: [], leftOnly: [], rightOnly: [] })
     const withWhere = (shape: QueryShape): QueryShape =>
-      ({ ...shape, where: { text: "c.NAME = 'a'", complete: true, blocked: null, baseCall: 'o', joinCall: 'c' } }) as QueryShape
+      ({ ...shape, where: { text: "c.NAME = 'a'", complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: 'c' } }) as QueryShape
     const pending = withWhere({ ...joined, join: { ...(joined as { join: object }).join, on: null } } as QueryShape)
     const { result, rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), { initialProps: { shape: pending } })
     act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
@@ -174,7 +180,7 @@ describe('useSamples', () => {
   })
 
   it('never sends a condition that could change data', async () => {
-    const blocked = { ...only(ORDERS), where: { text: 'seq.NEXTVAL > 0', complete: true, blocked: 'NEXTVAL', baseCall: null, joinCall: null } } as QueryShape
+    const blocked = { ...only(ORDERS), where: { text: 'seq.NEXTVAL > 0', complete: true, blocked: 'NEXTVAL', unsupported: null, baseCall: null, joinCall: null } } as QueryShape
     const { result } = renderHook(() => useSamples(blocked, true, 0))
     act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
     await flush()
@@ -213,7 +219,7 @@ describe('useSamples', () => {
     const both = (whereDone: boolean): QueryShape =>
       ({
         ...only(ORDERS),
-        where: { text: whereDone ? 'o.ORDER_ID > 1' : 'o.ORDER_ID >', complete: whereDone, blocked: null, baseCall: 'o', joinCall: null },
+        where: { text: whereDone ? 'o.ORDER_ID > 1' : 'o.ORDER_ID >', complete: whereDone, blocked: null, unsupported: null, baseCall: 'o', joinCall: null },
         order: orderShape([{ expr: 'o.ORDER_ID', dir: null, nulls: null }]),
       }) as QueryShape
     const { rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), { initialProps: { shape: both(false) } })
@@ -297,7 +303,7 @@ describe('useSamples', () => {
     const shape = (whereDone: boolean): QueryShape =>
       ({
         ...only(ORDERS),
-        where: { text: 'o.ORDER_ID > 1', complete: whereDone, blocked: null, baseCall: 'o', joinCall: null },
+        where: { text: 'o.ORDER_ID > 1', complete: whereDone, blocked: null, unsupported: null, baseCall: 'o', joinCall: null },
         order: { text: 'COUNT(*) DESC', items: [{ expr: 'COUNT(*)', dir: 'DESC', nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null },
         group: groupShape({ having: { text: 'COUNT(*) > 1', complete: true, blocked: null } }),
       }) as QueryShape
@@ -416,5 +422,132 @@ describe('useSamples', () => {
     await flush()
     expect(api.previewDml).not.toHaveBeenCalled()
     expect(result.current.preview.status).toBe('idle')
+  })
+
+  const out = (items: [string, boolean][], more: Partial<OutputShape> = {}): OutputShape => ({
+    items: items.map(([expr, computed]) => ({ expr, label: expr, computed })),
+    complete: true,
+    blocked: null,
+    unsupported: null,
+    call: 'o',
+    joinCall: null,
+    ...more,
+  })
+  const withOutput = (output: OutputShape, more: Partial<Extract<QueryShape, { state: 'select' }>> = {}): QueryShape =>
+    ({ ...only(ORDERS), base: { kind: 'table', table: ORDERS, alias: 'o' }, output, ...more }) as QueryShape
+
+  it('asks the database to compute SELECT expressions on the sample rows, separately from WHERE', async () => {
+    vi.mocked(api.sampleTable).mockImplementation(async (name, filter) => ({ ...sample(name), ...(filter?.select ? { values: [[2]] } : {}) }))
+    const shape = withOutput(out([['o.ORDER_ID', false], ['o.ORDER_ID * 2', true]]), {
+      where: { text: 'o.ORDER_ID > 1', complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: null },
+    })
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS', { where: 'o.ORDER_ID > 1', alias: 'o', select: ['o.ORDER_ID', 'o.ORDER_ID * 2'] })
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS', { where: 'o.ORDER_ID > 1', alias: 'o' })
+    expect(result.current.projected).toEqual({ status: 'ready', data: { ...sample('ORDERS'), values: [[2]] } })
+  })
+
+  it('does not compute plain columns only, unfinished or blocked lists, or while WHERE is being typed', async () => {
+    const shapes = [
+      withOutput(out([['o.ORDER_ID', false]])),
+      withOutput(out([['o.ORDER_ID *', true]], { complete: false })),
+      withOutput(out([['seq.NEXTVAL', true]], { blocked: 'NEXTVAL' })),
+      withOutput(out([['ROWNUM', true]], { unsupported: 'ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다' })),
+      withOutput(out([['o.ORDER_ID * 2', true]]), {
+        where: { text: 'o.ORDER_ID >', complete: false, blocked: null, unsupported: null, baseCall: 'o', joinCall: null },
+      }),
+    ]
+    for (const shape of shapes) {
+      const { result, unmount } = renderHook(() => useSamples(shape, true, 0))
+      act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+      await flush()
+      expect(result.current.projected.status).toBe('idle')
+      unmount()
+    }
+    for (const c of vi.mocked(api.sampleTable).mock.calls) expect(c[1]?.select).toBeUndefined()
+  })
+
+  it('computes SELECT expressions over a finished join', async () => {
+    vi.mocked(api.sampleJoin).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: { table: 'CUSTOMERS', columns: [] }, matched: [], leftOnly: [], rightOnly: [] })
+    const shape = { ...joined, output: out([['o.ORDER_ID', false], ["NVL(c.NAME, '-')", true]], { joinCall: 'c' }) } as QueryShape
+    renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleJoin).toHaveBeenCalledWith({
+      left: 'ORDERS',
+      right: 'CUSTOMERS',
+      leftColumn: 'CUSTOMER_ID',
+      rightColumn: 'CUSTOMER_ID',
+      leftAlias: 'o',
+      rightAlias: 'c',
+      select: ['o.ORDER_ID', "NVL(c.NAME, '-')"],
+    })
+  })
+
+  it('DISTINCT asks for groups keyed by the SELECT columns, with no aggregates', async () => {
+    vi.mocked(api.sampleGroup).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: null, keys: [], aggregates: [], totalGroups: 0, groups: [] })
+    const order: OrderShape = { text: 'o.CUSTOMER_ID', items: [{ expr: 'o.CUSTOMER_ID', dir: null, nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null }
+    const shape = withOutput(out([['o.CUSTOMER_ID', false]]), { distinct: true, order })
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).toHaveBeenCalledWith({ left: 'ORDERS', leftAlias: 'o', groupBy: ['o.CUSTOMER_ID'], aggregates: [], orderBy: order.items })
+    expect(result.current.grouped.status).toBe('ready')
+    // ORDER BY는 그룹(중복을 뺀 행)의 순서이므로 대표 행의 순위로는 묻지 않는다.
+    for (const c of vi.mocked(api.sampleTable).mock.calls) expect(c[1]?.orderBy).toBeUndefined()
+  })
+
+  it('asks for the rows around the cut once the limit looks finished', async () => {
+    vi.mocked(api.sampleLimit).mockResolvedValue({ total: 7, resultCount: 2, offset: 0, count: 2, rows: [], sorted: null })
+    const limit: LimitShape = { count: 2, offset: 1, syntax: 'FETCH', complete: true, issue: null }
+    const order: OrderShape = { text: 'o.ORDER_ID', items: [{ expr: 'o.ORDER_ID', dir: 'DESC', nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null }
+    const shape = withOutput(out([['o.ORDER_ID', false]]), { limit, order })
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleLimit).toHaveBeenCalledWith({
+      left: 'ORDERS',
+      leftAlias: 'o',
+      orderBy: order.items,
+      select: ['o.ORDER_ID'],
+      count: 2,
+      offset: 1,
+      syntax: 'FETCH',
+    })
+    expect(result.current.limited.status).toBe('ready')
+    // 제한이 있으면 SELECT 결과는 제한 결과에 함께 나오므로 따로 묻지 않는다.
+    expect(result.current.projected.status).toBe('idle')
+  })
+
+  it('limits a finished join with its kind and waits for an unfinished limit', async () => {
+    vi.mocked(api.sampleJoin).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: { table: 'CUSTOMERS', columns: [] }, matched: [], leftOnly: [], rightOnly: [] })
+    vi.mocked(api.sampleLimit).mockResolvedValue({ total: 1, resultCount: 1, offset: 0, count: 1, rows: [], sorted: null })
+    const limit: LimitShape = { count: 3, offset: 0, syntax: 'ROWNUM', complete: true, issue: null }
+    const shape = { ...joined, output: out([['o.ORDER_ID', false]], { joinCall: 'c' }), limit } as QueryShape
+    renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleLimit).toHaveBeenCalledWith({
+      left: 'ORDERS',
+      leftAlias: 'o',
+      right: 'CUSTOMERS',
+      leftColumn: 'CUSTOMER_ID',
+      rightColumn: 'CUSTOMER_ID',
+      joinKind: 'LEFT',
+      rightAlias: 'c',
+      select: ['o.ORDER_ID'],
+      count: 3,
+      offset: 0,
+      syntax: 'ROWNUM',
+    })
+    vi.mocked(api.sampleLimit).mockClear()
+    const typing = { ...shape, limit: { ...limit, complete: false } } as QueryShape
+    const { result } = renderHook(() => useSamples(typing, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleLimit).not.toHaveBeenCalled()
+    expect(result.current.limited.status).toBe('idle')
   })
 })

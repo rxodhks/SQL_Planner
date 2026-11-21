@@ -32,6 +32,8 @@ export type WhereShape = {
   complete: boolean
   /** 입력 중에 미리 실행하지 않는 조건이면 걸린 단어 */
   blocked: string | null
+  /** 아직 미리 보여 주지 않는 모양이면 그 이유(이때는 DB에 묻지 않는다) */
+  unsupported: string | null
   baseCall: string | null
   joinCall: string | null
 }
@@ -84,6 +86,32 @@ export type DmlShape = {
   blocked: string | null
 }
 
+/** SELECT 결과 컬럼 하나. expr는 DB에 보낼 식(*는 컬럼으로 펼친 것), label은 결과에서의 이름. */
+export type OutputItem = { expr: string; label: string; computed: boolean }
+
+/** SELECT 목록. unsupported: 대표 행으로는 바르게 계산할 수 없는 컬럼이 있으면 그 이유. */
+export type OutputShape = {
+  items: OutputItem[]
+  complete: boolean
+  blocked: string | null
+  unsupported: string | null
+  /** 식에서 테이블을 부르는 이름(별칭 또는 쓴 테이블 이름) */
+  call: string | null
+  joinCall: string | null
+}
+
+/**
+ * 행 개수 제한. count가 null이면 OFFSET만 쓴 것(뒤는 모두 남는다).
+ * ROWNUM은 ORDER BY보다 먼저 적용된다. issue는 쓴 대로 실행하면 놀랄 만한 점.
+ */
+export type LimitShape = {
+  count: number | null
+  offset: number
+  syntax: 'FETCH' | 'LIMIT' | 'ROWNUM'
+  complete: boolean
+  issue: string | null
+}
+
 export type QueryShape =
   | { state: 'empty' }
   | DmlShape
@@ -96,6 +124,9 @@ export type QueryShape =
       order: OrderShape | null
       picked: Picked | null
       group: GroupShape | null
+      output: OutputShape | null
+      distinct: boolean
+      limit: LimitShape | null
       note: string | null
     }
 
@@ -480,7 +511,9 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
   if (ts.length === 0) return { state: 'empty' }
   const first = ts[0]
   const firstWord = first.type === 'name' && first.parts.length === 1 ? first.parts[0].text.toUpperCase() : null
-  if (firstWord === 'WITH') return { state: 'select', base: { kind: 'none' }, join: null, where: null, order: null, picked: null, group: null, note: later('WITH') }
+  if (firstWord === 'WITH') {
+    return { state: 'select', base: { kind: 'none' }, join: null, where: null, order: null, picked: null, group: null, output: null, distinct: false, limit: null, note: later('WITH') }
+  }
   if (firstWord === 'INSERT' || firstWord === 'UPDATE' || firstWord === 'DELETE') {
     return readDml(doc, ts, tables, firstWord) ?? { state: 'other', keyword: firstWord }
   }
@@ -491,7 +524,9 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
     if (n && !note) note = n
   }
   const fromIdx = ts.findIndex((t) => word(t) === 'FROM')
-  for (let k = 1; k < (fromIdx < 0 ? ts.length : fromIdx); k++) {
+  const firstItem = word(ts[1]) ?? plainWord(ts[1])
+  const distinctWord = firstItem === 'DISTINCT' || firstItem === 'UNIQUE'
+  for (let k = distinctWord ? 2 : 1; k < (fromIdx < 0 ? ts.length : fromIdx); k++) {
     const w = word(ts[k])
     if (w && ROW_CLAUSES[w]) noteOnce(later(ROW_CLAUSES[w]))
   }
@@ -538,6 +573,8 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
   }
 
   let where: WhereShape | null = null
+  let whereCt: Tok[] = []
+  let limit: LimitShape | null = null
   let order: OrderShape | null = null
   let groupRead: { keys: string[]; complete: boolean; text: string } | null = null
   let groupUnsupported = false
@@ -558,10 +595,19 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
         text,
         complete: looksComplete(ct),
         blocked: blockedWord(text),
+        unsupported: null,
         baseCall: baseRead.call,
         joinCall,
       }
+      whereCt = ct
       i = end - 1
+      continue
+    }
+    if ((w === 'OFFSET' || w === 'FETCH' || w === 'LIMIT') && !limit) {
+      const read = readLimit(ts, i)
+      if (read.unsupported) noteOnce(later(read.unsupported))
+      else limit = read.limit
+      i = read.next - 1
       continue
     }
     if (w === 'GROUP' && word(ts[i + 1]) === 'BY' && !groupRead && !groupUnsupported) {
@@ -619,7 +665,205 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
   } else if (having) {
     noteOnce(later('HAVING'))
   }
-  return { state: 'select', base, join, where, order, picked: pick(selectItems, base, join?.table ?? null), group, note }
+  let distinct = distinctWord
+  if (distinct && group) {
+    noteOnce(later('GROUP BY와 함께 쓴 DISTINCT'))
+    distinct = false
+  }
+  // ROWNUM 조건: GROUP BY·DISTINCT는 WHERE를 그대로 DB에 보내므로 그때는 떼어 내지 않는다.
+  if (where && where.complete && !group && !distinct && !limit) {
+    const r = readRownum(doc, whereCt)
+    if (r === 'unsupported') {
+      where = { ...where, unsupported: ROWNUM_SHAPES }
+    } else if (r) {
+      limit = r.limit
+      where = r.rest ? { ...where, text: r.rest, blocked: blockedWord(r.rest) } : null
+    }
+  }
+  if (limit && group) {
+    noteOnce(later('GROUP BY와 함께 쓴 행 개수 제한'))
+    limit = null
+  } else if (limit && distinct) {
+    noteOnce(later('DISTINCT와 함께 쓴 행 개수 제한'))
+    limit = null
+  }
+  const output = readOutput(doc, ts.slice(distinctWord ? 2 : 1, fromIdx), selectItems, base, baseRead.call, join?.table ?? null, joinCall)
+  return { state: 'select', base, join, where, order, picked: pick(selectItems, base, join?.table ?? null), group, output, distinct, limit, note }
+}
+
+const isInt = (t: Tok | undefined) => t?.type === 'literal' && /^\d+$/.test(t.text)
+
+/**
+ * OFFSET m ROWS / FETCH FIRST|NEXT n ROWS ONLY / LIMIT n OFFSET m 를 읽는다.
+ * 아직 보여 주지 않는 모양(PERCENT, WITH TIES)이면 unsupported에 그 이름.
+ */
+function readLimit(ts: Tok[], start: number): { limit: LimitShape; unsupported: string | null; next: number } {
+  let i = start
+  const limit: LimitShape = { count: null, offset: 0, syntax: 'FETCH', complete: true, issue: null }
+  const out = (unsupported: string | null = null) => ({ limit, unsupported, next: i })
+  const incomplete = () => {
+    limit.complete = false
+    return out()
+  }
+  const rowsWord = () => {
+    const w = plainWord(ts[i])
+    if (w === 'ROW' || w === 'ROWS') {
+      i++
+      return true
+    }
+    return false
+  }
+  if (word(ts[i]) === 'LIMIT') {
+    limit.syntax = 'LIMIT'
+    i++
+    if (!isInt(ts[i])) return incomplete()
+    limit.count = Number((ts[i] as { text: string }).text)
+    i++
+    if (word(ts[i]) === 'OFFSET') {
+      i++
+      if (!isInt(ts[i])) return incomplete()
+      limit.offset = Number((ts[i] as { text: string }).text)
+      i++
+    }
+    return out()
+  }
+  if (word(ts[i]) === 'OFFSET') {
+    i++
+    if (!isInt(ts[i])) return incomplete()
+    limit.offset = Number((ts[i] as { text: string }).text)
+    i++
+    rowsWord()
+  }
+  if (word(ts[i]) !== 'FETCH') return out()
+  i++
+  const firstNext = plainWord(ts[i])
+  if (firstNext !== 'FIRST' && firstNext !== 'NEXT') return incomplete()
+  i++
+  limit.count = 1
+  if (isInt(ts[i])) {
+    limit.count = Number((ts[i] as { text: string }).text)
+    i++
+  }
+  if (plainWord(ts[i]) === 'PERCENT') return out('FETCH … PERCENT')
+  if (!rowsWord()) return incomplete()
+  if (plainWord(ts[i]) === 'ONLY') {
+    i++
+    return out()
+  }
+  if (word(ts[i]) === 'WITH' && plainWord(ts[i + 1]) === 'TIES') return out('FETCH … WITH TIES')
+  return incomplete()
+}
+
+const ROWNUM_SHAPES = 'ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다'
+const mentions = (doc: string, ts: Tok[], name: string) =>
+  ts.length > 0 && new RegExp(String.raw`\b${name}\b`, 'i').test(sliceText(doc, ts).replace(/'(?:[^']|'')*'?|"(?:[^"]|"")*"?/g, ' '))
+
+/**
+ * WHERE 맨 바깥 AND로 이은 ROWNUM <= n 같은 조건을 행 개수 제한으로 떼어 낸다.
+ * rest는 남은 조건(없으면 null). ROWNUM이 다른 모양으로 쓰였으면 'unsupported'.
+ */
+function readRownum(doc: string, ct: Tok[]): { limit: LimitShape; rest: string | null } | 'unsupported' | null {
+  if (!mentions(doc, ct, 'ROWNUM')) return null
+  if (ct.some((t) => word(t) === 'OR')) return 'unsupported'
+  const terms: Tok[][] = [[]]
+  let inBetween = false
+  for (const t of ct) {
+    const w = word(t) ?? plainWord(t)
+    if (w === 'BETWEEN') inBetween = true
+    if (w === 'AND') {
+      if (inBetween) {
+        inBetween = false
+      } else {
+        terms.push([])
+        continue
+      }
+    }
+    terms[terms.length - 1].push(t)
+  }
+  let limit: LimitShape | null = null
+  const rest: Tok[][] = []
+  for (const term of terms) {
+    if (!mentions(doc, term, 'ROWNUM')) {
+      rest.push(term)
+      continue
+    }
+    if (limit || term.length !== 3 || term[1].type !== 'op') return 'unsupported'
+    const flipped = plainWord(term[2]) === 'ROWNUM'
+    const num = flipped ? term[0] : term[2]
+    if (plainWord(flipped ? term[2] : term[0]) !== 'ROWNUM' || !isInt(num)) return 'unsupported'
+    const n = Number((num as { text: string }).text)
+    const op = flipped ? ({ '>=': '<=', '>': '<', '=': '=' } as Record<string, string>)[term[1].text] : term[1].text
+    const base = { offset: 0, syntax: 'ROWNUM' as const, complete: true }
+    if (op === '<=') limit = { ...base, count: n, issue: null }
+    else if (op === '<') limit = { ...base, count: Math.max(n - 1, 0), issue: null }
+    else if (op === '=')
+      limit = n === 1
+        ? { ...base, count: 1, issue: null }
+        : { ...base, count: 0, issue: `ROWNUM은 1부터 차례로 붙으므로 ROWNUM = ${n}는 행이 하나도 나오지 않습니다` }
+    else return 'unsupported'
+  }
+  if (!limit) return 'unsupported'
+  return { limit, rest: rest.length ? rest.map((r) => sliceText(doc, r)).join(' AND ') : null }
+}
+
+/** 따옴표가 필요 없는 이름(대문자로 시작하는 보통 이름)인지 */
+const plainIdent = (name: string) => /^[A-Z][A-Z0-9_$#]*$/.test(name)
+const ident = (name: string) => (plainIdent(name) ? name : `"${name.replace(/"/g, '""')}"`)
+
+/** SELECT 목록을 결과 컬럼으로 읽는다. *와 별칭.*는 컬럼으로 펼친다. */
+function readOutput(
+  doc: string,
+  listTs: Tok[],
+  items: SelectItem[],
+  base: Slot,
+  baseCall: string | null,
+  join: Slot | null,
+  joinCall: string | null,
+): OutputShape | null {
+  if (items.length === 0) return null
+  const sides: { slot: Extract<Slot, { kind: 'table' }>; call: string | null }[] = []
+  if (base.kind === 'table') sides.push({ slot: base, call: baseCall })
+  if (join?.kind === 'table') sides.push({ slot: join, call: joinCall })
+  const qualify = sides.length > 1
+  const expand = (side: (typeof sides)[number], qualified: boolean) =>
+    side.slot.table.columns.map((c) => ({
+      expr: qualified && side.call ? `${side.call}.${ident(c.name)}` : ident(c.name),
+      label: c.name,
+      computed: false,
+    }))
+  const out: OutputItem[] = []
+  for (const it of items) {
+    const only = it.ts
+    if (only.length === 1 && only[0].type === 'op' && only[0].text === '*') {
+      for (const s of sides) out.push(...expand(s, qualify))
+      continue
+    }
+    if (only.length === 2 && only[0].type === 'name' && only[0].open && only[1].type === 'op' && only[1].text === '*') {
+      const q = only[0].parts[only[0].parts.length - 1]
+      const side = sides.find((s) => sameName(q, s.slot.alias ?? s.slot.table.name))
+      if (side) out.push(...expand(side, true))
+      continue
+    }
+    const plain = only.length === 1 && only[0].type === 'name' && !only[0].open && word(only[0]) === null
+    const name = plain ? (only[0] as Extract<Tok, { type: 'name' }>).parts.at(-1)!.text : null
+    out.push({ expr: it.expr, label: it.alias ?? name ?? it.expr, computed: !plain })
+  }
+  const text = sliceText(doc, listTs)
+  const pieces = splitTop(listTs)
+  const code = text.replace(/'(?:[^']|'')*'?/g, "''")
+  const unsupported = /\bOVER\s*\(/i.test(code)
+    ? '분석 함수(OVER) 컬럼은 아직 계산해 보여 주지 않습니다'
+    : /\bROWNUM\b/i.test(code)
+      ? 'ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다'
+      : null
+  return {
+    items: out,
+    complete: looksComplete(listTs) && pieces.every((p) => p.length > 0),
+    blocked: blockedWord(text),
+    unsupported,
+    call: baseCall,
+    joinCall,
+  }
 }
 
 const AGGREGATE = /\b(?:COUNT|SUM|AVG|MIN|MAX|LISTAGG|STDDEV|VARIANCE|MEDIAN|COLLECT|STATS_MODE)\s*\(/i
@@ -632,6 +876,9 @@ function isAggregate(item: SelectItem): boolean {
 
 /** ORDER BY가 끝나는 단어 */
 const ORDER_END = new Set(['FETCH', 'LIMIT', 'OFFSET', 'FOR'])
+
+/** 식 끝에 와도 별칭이 아닌 단어 */
+const NOT_ALIAS = new Set(['END', 'NULL', 'TRUE', 'FALSE'])
 
 /** SELECT 목록의 항목 하나: 식의 토큰, 쓴 그대로의 식, 결과 별칭 */
 type SelectItem = { ts: Tok[]; expr: string; alias: string | null }
@@ -668,7 +915,7 @@ function readSelectItems(doc: string, ts: Tok[]): SelectItem[] {
         const last = it[it.length - 1]
         const prev = it[it.length - 2]
         const prevEndsExpr = prev.type === 'name' ? !prev.open : prev.type === 'literal' || prev.type === 'parens'
-        if (last.type === 'name' && last.parts.length === 1 && !last.open && prevEndsExpr) {
+        if (last.type === 'name' && last.parts.length === 1 && !last.open && prevEndsExpr && !NOT_ALIAS.has(plainWord(last) ?? '')) {
           alias = last.parts[0].text
           body = it.slice(0, -1)
         }

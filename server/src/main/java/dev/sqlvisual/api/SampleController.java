@@ -11,22 +11,32 @@ import java.util.List;
 public class SampleController {
 
     /** where·alias·orderBy는 선택. where가 있으면 통과 여부(keep), orderBy가 있으면 순위(rank)를 함께 준다. */
-    public record TableRequest(String table, String where, String alias, List<SampleService.OrderItem> orderBy) {
+    /** select는 선택. 있으면 행마다 SELECT 식의 값(values)을 함께 준다. */
+    public record TableRequest(String table, String where, String alias, List<SampleService.OrderItem> orderBy,
+                               List<String> select) {
     }
 
     public record JoinRequest(String left, String right, String leftColumn, String rightColumn,
                               String where, String leftAlias, String rightAlias,
-                              List<SampleService.OrderItem> orderBy) {
+                              List<SampleService.OrderItem> orderBy, List<String> select) {
     }
 
     private final SampleService service;
     private final GroupService groups;
     private final DmlPreviewService dml;
+    private final LimitService limits;
 
-    public SampleController(SampleService service, GroupService groups, DmlPreviewService dml) {
+    public SampleController(SampleService service, GroupService groups, DmlPreviewService dml, LimitService limits) {
         this.service = service;
         this.groups = groups;
         this.dml = dml;
+        this.limits = limits;
+    }
+
+    /** 행 개수 제한(FETCH·LIMIT·ROWNUM): 실제 결과 순서에서 잘리는 곳 근처의 행. */
+    @PostMapping("/api/sample/limit")
+    public LimitService.LimitSample limit(@RequestBody LimitService.LimitRequest request) {
+        return limits.limit(request);
     }
 
     /** INSERT·UPDATE·DELETE로 바뀔 행 미리보기. 데이터는 바뀌지 않는다. */
@@ -43,12 +53,12 @@ public class SampleController {
 
     @PostMapping("/api/sample/table")
     public SampleService.TableSample table(@RequestBody TableRequest request) {
-        return service.table(request.table(), request.where(), request.alias(), request.orderBy());
+        return service.table(request.table(), request.where(), request.alias(), request.orderBy(), request.select());
     }
 
     @PostMapping("/api/sample/join")
     public SampleService.JoinSample join(@RequestBody JoinRequest request) {
         return service.join(request.left(), request.right(), request.leftColumn(), request.rightColumn(),
-                request.where(), request.leftAlias(), request.rightAlias(), request.orderBy());
+                request.where(), request.leftAlias(), request.rightAlias(), request.orderBy(), request.select());
     }
 }

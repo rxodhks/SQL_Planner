@@ -394,4 +394,86 @@ class SampleApiTest {
                 .andExpect(status().isBadRequest());
         org.assertj.core.api.Assertions.assertThat(manager.current().execute("SELECT COUNT(*) FROM S_ORDERS", 1).rows().get(0).get(0).toString()).isEqualTo("6");
     }
+
+    // ---- SELECT 결과 컬럼: DB가 대표 행마다 계산한 값 ----
+
+    @Test
+    void tableSampleWithoutSelectHasNoValues() throws Exception {
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.values").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test
+    void tableSampleComputesSelectExpressionsForTheSameRows() throws Exception {
+        String body = call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\","
+                + "\"select\":[\"o.ORDER_NO * 10\",\"CASE WHEN o.CUSTOMER_ID IS NULL THEN 'none' ELSE o.CUSTOMER_ID END\"]}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns", contains("ORDER_NO", "CUSTOMER_ID")))
+                .andExpect(jsonPath("$.values", hasSize(5)))
+                .andReturn().getResponse().getContentAsString();
+        java.util.List<java.util.List<Object>> rows = com.jayway.jsonpath.JsonPath.read(body, "$.rows");
+        java.util.List<java.util.List<Object>> values = com.jayway.jsonpath.JsonPath.read(body, "$.values");
+        for (int i = 0; i < rows.size(); i++) {
+            org.assertj.core.api.Assertions.assertThat(((Number) values.get(i).get(0)).intValue())
+                    .isEqualTo(((Number) rows.get(i).get(0)).intValue() * 10);
+            Object customer = rows.get(i).get(1);
+            org.assertj.core.api.Assertions.assertThat(values.get(i).get(1)).isEqualTo(customer == null ? "none" : customer);
+        }
+    }
+
+    @Test
+    void selectValuesComeWithWhereAndOrderBy() throws Exception {
+        String body = call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":null,\"where\":\"ORDER_NO > 2\","
+                + "\"orderBy\":[{\"expr\":\"ORDER_NO\",\"dir\":\"DESC\"}],\"select\":[\"ORDER_NO + 100\"]}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.keep", hasSize(5)))
+                .andExpect(jsonPath("$.rank", hasSize(5)))
+                .andExpect(jsonPath("$.values", hasSize(5)))
+                .andReturn().getResponse().getContentAsString();
+        java.util.List<java.util.List<Object>> rows = com.jayway.jsonpath.JsonPath.read(body, "$.rows");
+        java.util.List<java.util.List<Object>> values = com.jayway.jsonpath.JsonPath.read(body, "$.values");
+        for (int i = 0; i < rows.size(); i++) {
+            org.assertj.core.api.Assertions.assertThat(((Number) values.get(i).get(0)).intValue())
+                    .isEqualTo(((Number) rows.get(i).get(0)).intValue() + 100);
+        }
+    }
+
+    @Test
+    void joinSampleComputesSelectExpressionsForPairsAndRowsWithoutPartners() throws Exception {
+        String body = call("/api/sample/join", "{\"left\":\"S_ORDERS\",\"right\":\"S_CUSTOMERS\","
+                + "\"leftColumn\":\"CUSTOMER_ID\",\"rightColumn\":\"CUSTOMER_ID\",\"leftAlias\":\"o\",\"rightAlias\":\"c\","
+                + "\"select\":[\"o.ORDER_NO\",\"NVL(c.NAME, '-')\"]}")
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        java.util.List<java.util.Map<String, Object>> matched = com.jayway.jsonpath.JsonPath.read(body, "$.matched");
+        org.assertj.core.api.Assertions.assertThat(matched).isNotEmpty();
+        for (var pair : matched) {
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> left = (java.util.List<Object>) pair.get("left");
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> right = (java.util.List<Object>) pair.get("right");
+            @SuppressWarnings("unchecked")
+            java.util.List<Object> values = (java.util.List<Object>) pair.get("values");
+            org.assertj.core.api.Assertions.assertThat(values).containsExactly(left.get(0), right.get(1));
+        }
+        java.util.List<java.util.List<Object>> leftOnly = com.jayway.jsonpath.JsonPath.read(body, "$.leftOnly");
+        java.util.List<java.util.List<Object>> leftOnlyValues = com.jayway.jsonpath.JsonPath.read(body, "$.leftOnlyValues");
+        org.assertj.core.api.Assertions.assertThat(leftOnlyValues).hasSize(leftOnly.size());
+        for (int i = 0; i < leftOnly.size(); i++) {
+            org.assertj.core.api.Assertions.assertThat(leftOnlyValues.get(i).get(1)).isEqualTo("-");
+        }
+        java.util.List<java.util.List<Object>> rightOnlyValues = com.jayway.jsonpath.JsonPath.read(body, "$.rightOnlyValues");
+        org.assertj.core.api.Assertions.assertThat(rightOnlyValues).hasSize(1);
+        org.assertj.core.api.Assertions.assertThat(rightOnlyValues.get(0).get(0)).isNull();
+        org.assertj.core.api.Assertions.assertThat(rightOnlyValues.get(0).get(1)).isEqualTo("d");
+    }
+
+    @Test
+    void selectExpressionsAreCheckedLikeConditions() throws Exception {
+        call("/api/sample/table", "{\"table\":\"S_ORDERS\",\"select\":[\"(SELECT 1 FROM FINAL TABLE (DELETE FROM S_ORDERS))\"]}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value(WhereGuard.PREFIX + "DELETE"));
+        org.assertj.core.api.Assertions.assertThat(manager.current().execute("SELECT COUNT(*) FROM S_ORDERS", 1).rows().get(0).get(0).toString()).isEqualTo("6");
+    }
 }

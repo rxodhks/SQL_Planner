@@ -126,13 +126,15 @@ export type TableSample = {
   rows: CellValue[][]
   keep?: boolean[] | null
   rank?: (number | null)[] | null
+  /** SELECT 식을 함께 보냈을 때 행마다 DB가 계산한 값(식 순서대로) */
+  values?: CellValue[][] | null
 }
 
 /** ORDER BY 항목 하나. dir·nulls를 비우면 DB 기본값 */
 export type OrderItem = { expr: string; dir: 'ASC' | 'DESC' | null; nulls: 'FIRST' | 'LAST' | null }
 
 /** WHERE 판정이나 ORDER BY 순위를 함께 물을 때. alias는 조건에서 테이블을 부르는 이름(쓴 그대로). */
-export type SampleFilter = { where?: string; alias: string | null; orderBy?: OrderItem[] }
+export type SampleFilter = { where?: string; alias: string | null; orderBy?: OrderItem[]; select?: string[] }
 
 export type JoinSampleRequest = {
   left: string
@@ -143,19 +145,22 @@ export type JoinSampleRequest = {
   leftAlias?: string | null
   rightAlias?: string | null
   orderBy?: OrderItem[]
+  select?: string[]
 }
 
 /** 짝 있는 행(실제 INNER JOIN 결과)과 양쪽의 짝 없는 행. keep 값은 WHERE를 보냈을 때만 있다. */
 export type JoinSample = {
   left: { table: string; columns: string[] }
   right: { table: string; columns: string[] }
-  matched: { left: CellValue[]; right: CellValue[]; keep?: boolean | null; rank?: number | null }[]
+  matched: { left: CellValue[]; right: CellValue[]; keep?: boolean | null; rank?: number | null; values?: CellValue[] | null }[]
   leftOnly: CellValue[][]
   rightOnly: CellValue[][]
   leftOnlyKeep?: boolean[] | null
   rightOnlyKeep?: boolean[] | null
   leftOnlyRank?: (number | null)[] | null
   rightOnlyRank?: (number | null)[] | null
+  leftOnlyValues?: CellValue[][] | null
+  rightOnlyValues?: CellValue[][] | null
 }
 
 export const sampleTable = (table: string, filter?: SampleFilter) =>
@@ -225,3 +230,35 @@ export type DmlPreview = {
 }
 
 export const previewDml = (request: DmlPreviewRequest) => call<DmlPreview>('/api/preview/dml', 'POST', request)
+
+/** 행 개수 제한으로 묻는 것. count가 null이면 OFFSET만. select는 결과 컬럼 식. */
+export type LimitSampleRequest = {
+  left: string
+  leftAlias?: string | null
+  right?: string
+  leftColumn?: string
+  rightColumn?: string
+  joinKind?: 'INNER' | 'LEFT' | 'RIGHT' | 'FULL'
+  rightAlias?: string | null
+  where?: string
+  orderBy?: OrderItem[]
+  select: string[]
+  count: number | null
+  offset: number
+  syntax: 'FETCH' | 'LIMIT' | 'ROWNUM'
+}
+
+/** pos: 결과 순서의 위치(0부터). skipped: OFFSET으로 건너뜀, kept: 남음, cut: 잘림 */
+export type LimitRow = { pos: number; state: 'skipped' | 'kept' | 'cut'; values: CellValue[] }
+
+/** total: 제한 전 행 수, resultCount: 남는 행 수(DB가 센 것), sorted: ROWNUM 뒤 ORDER BY로 정렬한 결과 */
+export type LimitSample = {
+  total: number
+  resultCount: number
+  offset: number
+  count: number | null
+  rows: LimitRow[]
+  sorted: CellValue[][] | null
+}
+
+export const sampleLimit = (request: LimitSampleRequest) => call<LimitSample>('/api/sample/limit', 'POST', request)

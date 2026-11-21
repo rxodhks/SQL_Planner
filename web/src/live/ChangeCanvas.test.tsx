@@ -1,8 +1,8 @@
 import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import type { DmlPreview, GroupSample, JoinSample, TableInfo, TableSample } from '../api'
+import type { DmlPreview, GroupSample, JoinSample, LimitSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
-import type { DmlShape, GroupShape, JoinKind, JoinShape, OrderShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
+import type { DmlShape, GroupShape, JoinKind, JoinShape, LimitShape, OrderShape, OutputShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
 import type { Load, Samples } from './useSamples'
 
 const t = (name: string, ...cols: string[]): TableInfo => ({ name, columns: cols.map((c) => ({ name: c, type: 'VARCHAR' })) })
@@ -38,7 +38,14 @@ const select = (
   join: JoinShape | null = null,
   note: string | null = null,
   where: WhereShape | null = null,
-  more: { order?: OrderShape | null; picked?: Picked | null; group?: GroupShape | null } = {},
+  more: {
+    order?: OrderShape | null
+    picked?: Picked | null
+    group?: GroupShape | null
+    output?: OutputShape | null
+    distinct?: boolean
+    limit?: LimitShape | null
+  } = {},
 ): QueryShape => ({
   state: 'select',
   base,
@@ -47,13 +54,25 @@ const select = (
   order: more.order ?? null,
   picked: more.picked ?? null,
   group: more.group ?? null,
+  output: more.output ?? null,
+  distinct: more.distinct ?? false,
+  limit: more.limit ?? null,
   note,
 })
 const joined = (kind: JoinKind): QueryShape =>
   select(table(ORDERS, 'o'), { kind, table: table(CUSTOMERS, 'c'), on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null })
 
-const none: Samples = { base: idle, right: idle, join: idle, filtered: idle, grouped: idle, preview: idle }
-const all: Samples = { base: ready(ordersSample), right: ready(customersSample), join: ready(joinSample), filtered: idle, grouped: idle, preview: idle }
+const none: Samples = { base: idle, right: idle, join: idle, filtered: idle, grouped: idle, preview: idle, projected: idle, limited: idle }
+const all: Samples = {
+  base: ready(ordersSample),
+  right: ready(customersSample),
+  join: ready(joinSample),
+  filtered: idle,
+  grouped: idle,
+  preview: idle,
+  projected: idle,
+  limited: idle,
+}
 
 const show = (shape: QueryShape, samples: Samples = none, connected = true) =>
   render(<ChangeCanvas shape={shape} samples={samples} connected={connected} />)
@@ -222,6 +241,7 @@ describe('ChangeCanvas WHERE', () => {
     text,
     complete,
     blocked: null,
+    unsupported: null,
     baseCall: 'o',
     joinCall: null,
     ...extra,
@@ -383,7 +403,7 @@ describe('ChangeCanvas ORDER BY', () => {
   })
 
   it('WHERE와 함께면 남은 행만 순서대로', () => {
-    const where: WhereShape = { text: 'o.ORDER_ID > 1001', complete: true, blocked: null, baseCall: 'o', joinCall: null }
+    const where: WhereShape = { text: 'o.ORDER_ID > 1001', complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: null }
     show(select(table(ORDERS, 'o'), null, null, where, { order: o() }), withOrder(ready({ ...ordersSample, keep: [false, true, true], rank: [2, 1, 0] })))
     expect(rowsOf('ORDERS 대표 행').map((r) => cells(r)[0])).toEqual(['1003', '1002'])
     expect(screen.getByText('대표 행 3개 중 1개가 조건에 맞지 않아 빠졌습니다')).toBeInTheDocument()
@@ -504,7 +524,7 @@ describe('ChangeCanvas GROUP BY', () => {
   })
 
   it('WHERE와 함께면 조건에 맞는 행만 모았다고 알린다', () => {
-    const where: WhereShape = { text: 'o.ORDER_ID > 1', complete: true, blocked: null, baseCall: 'o', joinCall: null }
+    const where: WhereShape = { text: 'o.ORDER_ID > 1', complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: null }
     show(select(table(ORDERS, 'o'), null, null, where, { group: g() }), { ...withGroup(ready(grouped)), filtered: ready({ ...ordersSample, keep: [false, true, true] }) })
     expect(screen.getByText('WHERE 조건에 맞는 행만 그룹으로 모았습니다')).toBeInTheDocument()
     expect(screen.queryByText(/조건에 맞지 않아 빠졌습니다/)).not.toBeInTheDocument()
@@ -603,5 +623,253 @@ describe('ChangeCanvas 데이터 변경 미리보기', () => {
       />,
     )
     expect(rowsOf('ORDERS 추가될 행').map(cells)).toEqual([['9', 'C9']])
+  })
+})
+
+describe('ChangeCanvas SELECT 결과(계산 컬럼)', () => {
+  const out = (items: [string, string, boolean][], more: Partial<OutputShape> = {}): OutputShape => ({
+    items: items.map(([expr, label, computed]) => ({ expr, label, computed })),
+    complete: true,
+    blocked: null,
+    unsupported: null,
+    call: 'o',
+    joinCall: null,
+    ...more,
+  })
+  const calc = out([
+    ['o.ORDER_ID', 'ORDER_ID', false],
+    ['o.ORDER_ID * 2', 'DOUBLE', true],
+  ])
+
+  it('DB가 계산한 값으로 결과 표를 만들고 새로 생긴 컬럼을 표시한다', () => {
+    const projected = ready({ ...ordersSample, values: [[1001, 2002], [1002, 2004], [1003, 2006]] })
+    show(select(table(ORDERS, 'o'), null, null, null, { output: calc }), { ...none, base: ready(ordersSample), projected })
+    const result = screen.getByRole('table', { name: 'SELECT 결과' })
+    const heads = within(result).getAllByRole('columnheader')
+    expect(heads.map((h) => h.textContent)).toEqual(['ORDER_ID', 'DOUBLE'])
+    expect(heads.map((h) => h.classList.contains('col-new'))).toEqual([false, true])
+    expect(rowsOf('SELECT 결과').map(cells)).toEqual([
+      ['1001', '2002'],
+      ['1002', '2004'],
+      ['1003', '2006'],
+    ])
+    expect(screen.getByText('SELECT: 새로 계산한 컬럼 1개(DOUBLE)는 DB가 대표 행마다 계산한 값입니다')).toBeInTheDocument()
+  })
+
+  it('WHERE에서 빠진 행은 결과에 없고 ORDER BY 순위대로 놓는다', () => {
+    const projected = ready({ ...ordersSample, keep: [true, false, true], rank: [1, 2, 0], values: [[1001, 2002], [1002, 2004], [1003, 2006]] })
+    show(select(table(ORDERS, 'o'), null, null, null, { output: calc }), { ...none, base: ready(ordersSample), projected })
+    expect(rowsOf('SELECT 결과').map(cells)).toEqual([
+      ['1003', '2006'],
+      ['1001', '2002'],
+    ])
+  })
+
+  it('조인 결과의 행마다 계산하고, 조인 종류에 따라 짝 없는 행을 남긴다', () => {
+    const projected = ready({
+      ...joinSample,
+      matched: joinSample.matched.map((m) => ({ ...m, values: [m.left[0], `${m.right[1]}!`] as (string | number)[] })),
+      leftOnlyValues: [[1003, '-']],
+      rightOnlyValues: [[null, '박서연!']],
+    })
+    const output = out([
+      ['o.ORDER_ID', 'ORDER_ID', false],
+      ["NVL(c.NAME, '-') || '!'", 'NAME2', true],
+    ])
+    const { unmount } = show({ ...joined('LEFT'), output } as QueryShape, { ...all, projected })
+    expect(rowsOf('SELECT 결과').map(cells)).toEqual([
+      ['1001', '김하늘!'],
+      ['1002', '이도윤!'],
+      ['1003', '-'],
+    ])
+    unmount()
+    show({ ...joined('INNER'), output } as QueryShape, { ...all, projected })
+    expect(rowsOf('SELECT 결과').map(cells)).toEqual([
+      ['1001', '김하늘!'],
+      ['1002', '이도윤!'],
+    ])
+  })
+
+  it('계산 중·오류·아직 못 하는 컬럼', () => {
+    const cases: [OutputShape, Samples, string][] = [
+      [calc, { ...none, base: ready(ordersSample), projected: { status: 'loading' } }, 'SELECT 결과를 계산하는 중'],
+      [calc, { ...none, base: ready(ordersSample), projected: { status: 'error', error: 'Column "X" not found' } }, 'SELECT 식을 아직 계산할 수 없습니다: Column "X" not found'],
+      [out([['ROWNUM', 'ROWNUM', true]], { unsupported: 'ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다' }), { ...none, base: ready(ordersSample) }, 'ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다'],
+    ]
+    for (const [output, samples, text] of cases) {
+      const { unmount } = show(select(table(ORDERS, 'o'), null, null, null, { output }), samples)
+      expect(screen.getByText(text)).toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it('계산 컬럼이 없으면 결과 표를 따로 만들지 않는다', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { output: out([['o.ORDER_ID', 'ORDER_ID', false]]) }), { ...none, base: ready(ordersSample) })
+    expect(screen.queryByRole('table', { name: 'SELECT 결과' })).toBeNull()
+  })
+})
+
+describe('ChangeCanvas DISTINCT', () => {
+  const output: OutputShape = {
+    items: [{ expr: 'o.CUSTOMER_ID', label: 'CUSTOMER_ID', computed: false }],
+    complete: true,
+    blocked: null,
+    unsupported: null,
+    call: 'o',
+    joinCall: null,
+  }
+  const groups: GroupSample = {
+    left: { table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'] },
+    right: null,
+    keys: ['o.CUSTOMER_ID'],
+    aggregates: [],
+    totalGroups: 3,
+    groups: [
+      { keys: ['C01'], values: [], size: 2, keep: null, members: [['1001', 'C01'], ['1004', 'C01']] },
+      { keys: ['C02'], values: [], size: 1, keep: null, members: [['1002', 'C02']] },
+    ],
+  }
+
+  it('같은 값의 행을 같은 색으로 묶고 한 행으로 합친다', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { output, distinct: true }), { ...none, base: ready(ordersSample), grouped: ready(groups) })
+    expect(rowsOf('ORDERS 대표 행').map((r) => r.className.match(/grp-\d/)?.[0])).toEqual(['grp-0', 'grp-0', 'grp-1'])
+    const result = screen.getByRole('table', { name: '중복 제거 결과' })
+    expect(within(result).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['CUSTOMER_ID', '합쳐진 행'])
+    expect(rowsOf('중복 제거 결과').map(cells)).toEqual([
+      ['C01', '2행 → 1행'],
+      ['C02', '1행 → 1행'],
+    ])
+    expect(screen.getByText('DISTINCT: 같은 값의 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 3행입니다')).toBeInTheDocument()
+  })
+
+  it('합치는 중·오류', () => {
+    const shape = select(table(ORDERS, 'o'), null, null, null, { output, distinct: true })
+    const { unmount } = show(shape, { ...none, base: ready(ordersSample), grouped: { status: 'loading' } })
+    expect(screen.getByText('같은 값의 행을 합치는 중')).toBeInTheDocument()
+    unmount()
+    show(shape, { ...none, base: ready(ordersSample), grouped: { status: 'error', error: 'bad' } })
+    expect(screen.getByText('DISTINCT를 아직 확인할 수 없습니다: bad')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas 행 개수 제한', () => {
+  const output: OutputShape = {
+    items: [
+      { expr: 'o.ORDER_ID', label: 'ORDER_ID', computed: false },
+      { expr: 'o.CUSTOMER_ID', label: 'CUSTOMER_ID', computed: false },
+    ],
+    complete: true,
+    blocked: null,
+    unsupported: null,
+    call: 'o',
+    joinCall: null,
+  }
+  const lim = (extra: Partial<LimitShape> = {}): LimitShape => ({ count: 2, offset: 0, syntax: 'FETCH', complete: true, issue: null, ...extra })
+  const order: OrderShape = { text: 'o.ORDER_ID DESC', items: [{ expr: 'o.ORDER_ID', dir: 'DESC', nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null }
+  const sample = (extra: Partial<LimitSample> = {}): LimitSample => ({
+    total: 7,
+    resultCount: 2,
+    offset: 0,
+    count: 2,
+    rows: [
+      { pos: 0, state: 'kept', values: [1007, 'C02'] },
+      { pos: 1, state: 'kept', values: [1006, null] },
+      { pos: 2, state: 'cut', values: [1005, 'C09'] },
+      { pos: 3, state: 'cut', values: [1004, 'C01'] },
+    ],
+    sorted: null,
+    ...extra,
+  })
+
+  it('결과 순서의 번호와 함께 남는 행과 잘리는 행을 보여 준다', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { output, order, limit: lim() }), { ...none, base: ready(ordersSample), limited: ready(sample()) })
+    const result = screen.getByRole('table', { name: '행 개수 제한 결과' })
+    expect(within(result).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['#', 'ORDER_ID', 'CUSTOMER_ID'])
+    const rows = rowsOf('행 개수 제한 결과')
+    expect(rows.map(cells)).toEqual([
+      ['1', '1007', 'C02'],
+      ['2', '1006', 'NULL'],
+      ['3', '1005', 'C09'],
+      ['4', '1004', 'C01'],
+    ])
+    expect(rows.map((r) => r.className.match(/tone-\w+/)?.[0])).toEqual(['tone-plain', 'tone-plain', 'tone-cut', 'tone-cut'])
+    expect(screen.getByText('FETCH: 전체 7행 중 앞의 2행만 남고 나머지는 잘립니다')).toBeInTheDocument()
+  })
+
+  it('OFFSET으로 건너뛴 행과 사이에서 생략한 행을 표시한다', () => {
+    const data = sample({
+      offset: 1,
+      count: 5,
+      resultCount: 5,
+      total: 20,
+      rows: [
+        { pos: 0, state: 'skipped', values: [1, 'a'] },
+        { pos: 1, state: 'kept', values: [2, 'b'] },
+        { pos: 5, state: 'kept', values: [6, 'f'] },
+        { pos: 6, state: 'cut', values: [7, 'g'] },
+      ],
+    })
+    show(select(table(ORDERS, 'o'), null, null, null, { output, order, limit: lim({ offset: 1, count: 5 }) }), { ...none, base: ready(ordersSample), limited: ready(data) })
+    const rows = rowsOf('행 개수 제한 결과')
+    expect(rows.map(cells)).toEqual([
+      ['1', '1', 'a'],
+      ['2', '2', 'b'],
+      ['⋯', '⋯', '⋯'],
+      ['6', '6', 'f'],
+      ['7', '7', 'g'],
+    ])
+    expect(rows.map((r) => r.className.match(/tone-\w+/)?.[0])).toEqual(['tone-skip', 'tone-plain', 'tone-gap', 'tone-plain', 'tone-cut'])
+    expect(screen.getByText('FETCH: 전체 20행 중 앞의 1행을 건너뛰고 다음 5행만 남습니다')).toBeInTheDocument()
+  })
+
+  it('ORDER BY 없이 자르면 어떤 행이 남을지 정해지지 않았다고 알린다', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { output, limit: lim({ syntax: 'LIMIT' }) }), { ...none, base: ready(ordersSample), limited: ready(sample()) })
+    expect(screen.getByText('LIMIT: 전체 7행 중 앞의 2행만 남고 나머지는 잘립니다')).toBeInTheDocument()
+    expect(screen.getByText('ORDER BY가 없으면 어떤 행이 남을지는 DB가 행을 읽는 순서에 따라 달라집니다')).toBeInTheDocument()
+  })
+
+  it('ROWNUM은 정렬 전에 자르고, 남은 행을 그 뒤에 정렬한 결과를 따로 보여 준다', () => {
+    const data = sample({ count: 2, sorted: [[1006, null], [1007, 'C02']] })
+    show(select(table(ORDERS, 'o'), null, null, null, { output, order, limit: lim({ syntax: 'ROWNUM' }) }), { ...none, base: ready(ordersSample), limited: ready(data) })
+    expect(screen.getByRole('table', { name: '행 개수 제한 결과' })).toBeInTheDocument()
+    expect(rowsOf('ROWNUM 뒤 ORDER BY 결과').map(cells)).toEqual([
+      ['1006', 'NULL'],
+      ['1007', 'C02'],
+    ])
+    expect(screen.getByText('ROWNUM: WHERE를 통과한 행에 읽은 순서대로 번호를 붙여 2행만 남깁니다')).toBeInTheDocument()
+    expect(
+      screen.getByText('ORDER BY는 ROWNUM으로 자른 뒤에 남은 행만 정렬합니다. 정렬한 다음 앞의 행을 고르려면 FETCH FIRST n ROWS ONLY를 쓰세요'),
+    ).toBeInTheDocument()
+  })
+
+  it('쓰는 중·찾는 중·오류·주의', () => {
+    const base = { ...none, base: ready(ordersSample) }
+    const cases: [LimitShape, Samples, string][] = [
+      [lim({ complete: false }), base, '행 개수 제한 입력 대기'],
+      [lim(), { ...base, limited: { status: 'loading' } }, '남는 행을 찾는 중'],
+      [lim(), { ...base, limited: { status: 'error', error: 'Syntax error' } }, '행 개수 제한을 아직 확인할 수 없습니다: Syntax error'],
+      [lim({ syntax: 'ROWNUM', count: 0, issue: 'ROWNUM은 1부터 차례로 붙으므로 ROWNUM = 2는 행이 하나도 나오지 않습니다' }), base, 'ROWNUM은 1부터 차례로 붙으므로 ROWNUM = 2는 행이 하나도 나오지 않습니다'],
+    ]
+    for (const [limit, samples, text] of cases) {
+      const { unmount } = show(select(table(ORDERS, 'o'), null, null, null, { output, order, limit }), samples)
+      expect(screen.getByText(text)).toBeInTheDocument()
+      unmount()
+    }
+  })
+})
+
+describe('ChangeCanvas WHERE의 ROWNUM', () => {
+  it('미리 보여 주지 않는 모양이면 그 이유를 알린다', () => {
+    const where: WhereShape = {
+      text: 'ROWNUM > 2',
+      complete: true,
+      blocked: null,
+      unsupported: 'ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다',
+      baseCall: 'o',
+      joinCall: null,
+    }
+    show(select(table(ORDERS, 'o'), null, null, where), { ...none, base: ready(ordersSample) })
+    expect(screen.getByText('ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다')).toBeInTheDocument()
+    expect(screen.queryByText('조건에 맞는 행을 고르는 중')).toBeNull()
   })
 })
