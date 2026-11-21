@@ -427,7 +427,7 @@ function dmlBody(shape: DmlShape, load: Samples['preview']) {
     } else if (!shape.complete) {
       status = { text: '바뀔 행을 보려면 문장을 마저 쓰세요', tone: 'wait' }
     } else if (load.status === 'error') {
-      status = { text: `미리보기를 아직 만들 수 없습니다: ${load.error}`, tone: 'info' }
+      status = { text: `미리보기 오류: ${load.error}`, tone: 'info' }
     } else if (load.status === 'ready') {
       const p = load.data
       const rows: Omit<RowView, 'key'>[] =
@@ -516,7 +516,7 @@ function setopBody(shape: SetOpShape, load: Samples['setop']) {
     const n = shape.branches.findIndex((b) => !b.complete)
     status = { text: `${label}: ${n + 1}번째 SELECT를 마저 쓰면 결과를 합칩니다`, tone: 'wait' }
   } else if (load.status === 'error') {
-    status = { text: `${label}를 아직 확인할 수 없습니다: ${load.error}`, tone: 'error' }
+    status = { text: `${label} 오류: ${load.error}`, tone: 'error' }
   } else if (data) {
     status = { text: setopText(shape.ops, data), tone: 'info' }
   } else {
@@ -799,7 +799,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       whereHelp = whereExample(where.baseCall ?? left.name, sample)
       awaiting = true
     } else if (samples.filtered.status === 'error') {
-      whereStatus = { text: `${askedWhat} 아직 확인할 수 없습니다: ${samples.filtered.error}`, tone: 'info' }
+      whereStatus = { text: `${askedWhat} 적용하다 DB 오류가 났습니다: ${samples.filtered.error}`, tone: 'info' }
     } else if (counts) {
       const { total, kept } = counts
       const text =
@@ -865,7 +865,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     } else if (where && (!where.complete || where.blocked)) {
       groupStatus = { text: 'WHERE를 마저 쓰면 같은 값의 행을 합칩니다', tone: 'wait' }
     } else if (samples.grouped.status === 'error') {
-      groupStatus = { text: `DISTINCT를 아직 확인할 수 없습니다: ${samples.grouped.error}`, tone: 'info' }
+      groupStatus = { text: `DISTINCT 계산 오류: ${samples.grouped.error}`, tone: 'info' }
     } else if (grouped) {
       groupStatus = { text: `DISTINCT: 같은 값의 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 ${grouped.totalGroups}행입니다`, tone: 'info' }
     } else {
@@ -885,7 +885,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     } else if (where && (!where.complete || where.blocked)) {
       groupStatus = { text: 'WHERE를 마저 쓰면 그룹을 모읍니다', tone: 'wait' }
     } else if (samples.grouped.status === 'error') {
-      groupStatus = { text: `GROUP BY를 아직 확인할 수 없습니다: ${samples.grouped.error}`, tone: 'info' }
+      groupStatus = { text: `GROUP BY 계산 오류: ${samples.grouped.error}`, tone: 'info' }
     } else if (grouped && group.sets) {
       const sub = grouped.groups.filter((gr) => gr.rolled?.some(Boolean)).length
       const what =
@@ -944,7 +944,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           : null
     } else if (samples.filtered.status === 'error') {
       // WHERE와 함께 물었으면 WHERE 줄에 이미 나온다.
-      orderStatus = sentWhere ? null : { text: `${askedWhat} 아직 확인할 수 없습니다: ${samples.filtered.error}`, tone: 'info' }
+      orderStatus = sentWhere ? null : { text: `${askedWhat} 적용하다 DB 오류가 났습니다: ${samples.filtered.error}`, tone: 'info' }
     } else if (ordered === 'sorted') {
       orderStatus = { text: `대표 행을 ORDER BY ${order.text} 순서로 놓았습니다`, tone: 'info' }
     } else if (ordered === 'unknown') {
@@ -967,7 +967,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     const wl = samples.windowed
     const win = output.window
     if (group || distinct) {
-      windowStatus = { text: '분석 함수를 GROUP BY·DISTINCT와 함께 쓴 경우는 아직 미리 계산하지 않습니다', tone: 'info' }
+      windowStatus = { text: 'GROUP BY·DISTINCT와 함께 쓴 분석 함수 값은 DB가 실행한 최종 결과 표에 나옵니다', tone: 'info' }
     } else if (output.blocked) {
       windowStatus = { text: `데이터를 바꿀 수 있는 식(${output.blocked})은 입력 중에 미리 계산하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
     } else if (output.unsupported) {
@@ -989,7 +989,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       }
       windowStatus = { text: windowText(win, wl.data), tone: 'info' }
     } else if (wl.status === 'error') {
-      windowStatus = { text: `분석 함수를 아직 계산할 수 없습니다: ${wl.error}`, tone: 'info' }
+      windowStatus = { text: `분석 함수 계산 오류: ${wl.error}`, tone: 'info' }
     } else if (wl.status === 'loading') {
       windowStatus = { text: '전체 데이터로 분석 함수를 계산하는 중', tone: 'wait' }
     } else if (!win.complete || !output.complete) {
@@ -1020,7 +1020,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
         tone: 'info',
       }
     } else if (p.status === 'error') {
-      projectedStatus = { text: `SELECT 식을 아직 계산할 수 없습니다: ${p.error}`, tone: 'info' }
+      projectedStatus = { text: `SELECT 식 계산 오류: ${p.error}`, tone: 'info' }
     } else if (p.status === 'loading') {
       projectedStatus = { text: 'SELECT 결과를 계산하는 중', tone: 'wait' }
     } else if (!output.complete) {
@@ -1057,7 +1057,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
         limitLines.push({ text: 'ORDER BY가 없으면 어떤 행이 남을지는 DB가 행을 읽는 순서에 따라 달라집니다', tone: 'info' })
       }
     } else if (l.status === 'error') {
-      limitLines.push({ text: `행 개수 제한을 아직 확인할 수 없습니다: ${l.error}`, tone: 'info' })
+      limitLines.push({ text: `행 개수 제한 계산 오류: ${l.error}`, tone: 'info' })
     } else if (l.status === 'loading') {
       limitLines.push({ text: '남는 행을 찾는 중', tone: 'wait' })
     } else if (joinPending) {

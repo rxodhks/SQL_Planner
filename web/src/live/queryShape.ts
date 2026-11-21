@@ -59,7 +59,7 @@ export type WhereShape = {
   complete: boolean
   /** 입력 중에 미리 실행하지 않는 조건이면 걸린 단어 */
   blocked: string | null
-  /** 아직 미리 보여 주지 않는 모양이면 그 이유(이때는 DB에 묻지 않는다) */
+  /** 단계 그림 대신 최종 결과 표로만 보여 주는 모양이면 그 이유(이때 단계 계산은 DB에 묻지 않는다) */
   unsupported: string | null
   baseCall: string | null
   joinCall: string | null
@@ -234,7 +234,7 @@ const RESERVED = new Set([
   'SET', 'VALUES', 'INTO', 'RETURNING',
 ])
 
-/** 행 집합을 바꾸는 절. 아직 시각화하지 않으므로 안내한다. */
+/** 행 집합을 바꾸는 절. 단계 그림이 없으면 최종 결과 표로 보여 준다. */
 const ROW_CLAUSES: Record<string, string> = {
   GROUP: 'GROUP BY',
   HAVING: 'HAVING',
@@ -249,7 +249,8 @@ const ROW_CLAUSES: Record<string, string> = {
   DISTINCT: 'DISTINCT',
 }
 
-const later = (what: string) => `${what} 부분은 아직 시각화하지 않습니다`
+/** 단계 그림이 없는 절: DB가 문장 전체를 실행한 최종 결과 표가 입력할 때마다 바뀐다. */
+const later = (what: string) => `${what}: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다`
 
 /** 이 단어가 나오면 앞 절(ON, WHERE)이 끝난다. */
 const CLAUSE_END = new Set([...Object.keys(ROW_CLAUSES), 'WHERE', 'ORDER', 'OFFSET', 'WINDOW', 'QUALIFY', 'FOR'])
@@ -883,13 +884,14 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
   const selectItems = readSelectItems(doc, ts.slice(1, fromIdx))
   for (; i < ts.length; i++) {
     if (readJoinStart(ts, i)) {
-      noteOnce(later('WHERE 뒤에 쓴 JOIN'))
+      noteOnce('JOIN은 WHERE보다 앞에 써야 합니다. 이 순서로는 DB가 오류를 냅니다')
       break
     }
     const w = word(ts[i])
     if (w === 'WHERE' && !where) {
       let end = i + 1
-      while (end < ts.length && !CLAUSE_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
+      // WHERE 뒤에 JOIN을 쓰면 거기서 끊어, 순서가 틀렸다고 알린다.
+      while (end < ts.length && !CLAUSE_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '') && !readJoinStart(ts, end)) end++
       const ct = ts.slice(i + 1, end)
       const text = ct.length ? stripComments(doc.slice(ct[0].from, ct[ct.length - 1].to)).trim() : ''
       const plain = text.replace(/'(?:[^']|'')*'?|"(?:[^"]|"")*"?/g, ' ')
@@ -898,7 +900,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
         complete: looksComplete(ct),
         blocked: blockedWord(text),
         unsupported: /\(\s*\+\s*\)/.test(plain)
-          ? '(+)로 쓴 오라클 바깥 조인은 아직 미리 보여 주지 않습니다. LEFT JOIN … ON으로 쓰면 짝이 보입니다'
+          ? '(+)로 쓴 오라클 바깥 조인은 DB가 실행한 최종 결과 표로 보여 줍니다. LEFT JOIN … ON으로 쓰면 짝 그림도 보입니다'
           : null,
         baseCall: baseRead.call,
         joinCall,
@@ -1108,7 +1110,7 @@ function readLimit(ts: Tok[], start: number): { limit: LimitShape; unsupported: 
   return incomplete()
 }
 
-const ROWNUM_SHAPES = 'ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다'
+const ROWNUM_SHAPES = '이 모양의 ROWNUM 조건은 DB가 실행한 최종 결과 표로 보여 줍니다(ROWNUM <= n, < n, = 1은 자르는 곳까지 그립니다)'
 const mentions = (doc: string, ts: Tok[], name: string) =>
   ts.length > 0 && new RegExp(String.raw`\b${name}\b`, 'i').test(sliceText(doc, ts).replace(/'(?:[^']|'')*'?|"(?:[^"]|"")*"?/g, ' '))
 
@@ -1214,7 +1216,7 @@ function readOutput(
   const text = sliceText(doc, listTs)
   const pieces = splitTop(listTs)
   const code = items.map((it) => it.code).join(', ')
-  const unsupported = /\bROWNUM\b/i.test(code) ? 'ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다' : null
+  const unsupported = /\bROWNUM\b/i.test(code) ? 'ROWNUM 컬럼은 DB가 실행한 최종 결과 표에서 값을 보여 줍니다' : null
   let window: WindowShape | null = null
   for (const [n, it] of items.entries()) {
     const w = readWindow(doc, it.ts)
@@ -1566,7 +1568,7 @@ function splitList(inner: string): string[] {
 
 const parensInner = (doc: string, t: Tok) => doc.slice(t.from + 1, (t as { closed: boolean }).closed ? t.to - 1 : t.to)
 
-/** INSERT·UPDATE·DELETE를 읽는다. INSERT ALL처럼 아직 미리 보여 주지 않는 모양이면 null. */
+/** INSERT·UPDATE·DELETE를 읽는다. INSERT ALL처럼 단계 미리보기가 없는 모양이면 null. */
 function readDml(doc: string, ts: Tok[], tables: TableInfo[], kind: DmlShape['kind']): DmlShape | null {
   let i = 1
   if (kind === 'INSERT') {

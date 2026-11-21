@@ -137,9 +137,9 @@ describe('ChangeCanvas 안내', () => {
     expect(screen.getByText(/INSERT 문장은 실행 버튼을 눌러야 반영됩니다/)).toBeInTheDocument()
   })
 
-  it('아직 시각화하지 않는 부분', () => {
-    show(select(table(ORDERS), null, 'WHERE 부분은 아직 시각화하지 않습니다'), { ...none, base: ready(ordersSample) })
-    expect(screen.getByText('WHERE 부분은 아직 시각화하지 않습니다')).toBeInTheDocument()
+  it('단계 그림이 없는 부분의 안내', () => {
+    show(select(table(ORDERS), null, 'WHERE: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다'), { ...none, base: ready(ordersSample) })
+    expect(screen.getByText('WHERE: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')).toBeInTheDocument()
     expect(screen.getByRole('table', { name: 'ORDERS 대표 행' })).toBeInTheDocument()
   })
 })
@@ -321,7 +321,7 @@ describe('ChangeCanvas WHERE', () => {
 
   it('DB가 조건을 받아들이지 않으면 걸러지기 전 행을 두고 이유를 보여 준다', () => {
     show(select(table(ORDERS, 'o'), null, null, w('o.ORDER_ID > x')), withFilter({ status: 'error', error: 'Column "X" not found' }))
-    expect(screen.getByText('WHERE 조건을 아직 확인할 수 없습니다: Column "X" not found')).toBeInTheDocument()
+    expect(screen.getByText('WHERE 조건을 적용하다 DB 오류가 났습니다: Column "X" not found')).toBeInTheDocument()
     expect(rowsOf('ORDERS 대표 행')).toHaveLength(3)
   })
 
@@ -429,7 +429,7 @@ describe('ChangeCanvas ORDER BY', () => {
       [o(true, { blocked: 'NEXTVAL' }), idle, '데이터를 바꿀 수 있는 기준(NEXTVAL)은 입력 중에 미리 실행하지 않습니다. 실행 버튼으로 확인하세요'],
       [o(false, { issue: 'ORDER BY 3: SELECT에 3번째 항목이 없습니다' }), idle, 'ORDER BY 3: SELECT에 3번째 항목이 없습니다'],
       [o(), { status: 'loading' }, '순서를 정하는 중'],
-      [o(), { status: 'error', error: 'Column "X" not found' }, 'ORDER BY를 아직 확인할 수 없습니다: Column "X" not found'],
+      [o(), { status: 'error', error: 'Column "X" not found' }, 'ORDER BY를 적용하다 DB 오류가 났습니다: Column "X" not found'],
     ]
     for (const [order, f, text] of cases) {
       const { unmount } = show(select(table(ORDERS, 'o'), null, null, null, { order }), withOrder(f))
@@ -525,7 +525,7 @@ describe('ChangeCanvas GROUP BY', () => {
       [g({ complete: false }), idle, 'GROUP BY 기준 입력 대기'],
       [g({ blocked: 'NEXTVAL' }), idle, '데이터를 바꿀 수 있는 기준(NEXTVAL)은 입력 중에 미리 실행하지 않습니다. 실행 버튼으로 확인하세요'],
       [g(), { status: 'loading' }, '같은 값끼리 모으는 중'],
-      [g(), { status: 'error', error: 'ORA-00979: not a GROUP BY expression' }, 'GROUP BY를 아직 확인할 수 없습니다: ORA-00979: not a GROUP BY expression'],
+      [g(), { status: 'error', error: 'ORA-00979: not a GROUP BY expression' }, 'GROUP BY 계산 오류: ORA-00979: not a GROUP BY expression'],
     ]
     for (const [group, f, text] of cases) {
       const { unmount } = show(select(table(ORDERS, 'o'), null, null, null, { group }), withGroup(f))
@@ -637,7 +637,7 @@ describe('ChangeCanvas 데이터 변경 미리보기', () => {
       [dml({ complete: false }), none, '바뀔 행을 보려면 문장을 마저 쓰세요'],
       [dml({ blocked: 'NEXTVAL' }), none, '데이터를 바꿀 수 있는 식(NEXTVAL)이 있어 미리 보여 주지 않습니다. 실행 버튼으로 확인하세요'],
       [dml(), { ...none, preview: { status: 'loading' } }, '바뀔 행을 찾는 중'],
-      [dml(), { ...none, preview: { status: 'error', error: 'Column "X" not found' } }, '미리보기를 아직 만들 수 없습니다: Column "X" not found'],
+      [dml(), { ...none, preview: { status: 'error', error: 'Column "X" not found' } }, '미리보기 오류: Column "X" not found'],
       [dml({ table: { kind: 'unknown', text: 'ordrs' }, complete: false }), none, '테이블 목록에 없는 이름'],
     ]
     for (const [shape, samples, text] of cases) {
@@ -732,8 +732,8 @@ describe('ChangeCanvas SELECT 결과(계산 컬럼)', () => {
   it('계산 중·오류·아직 못 하는 컬럼', () => {
     const cases: [OutputShape, Samples, string][] = [
       [calc, { ...none, base: ready(ordersSample), projected: { status: 'loading' } }, 'SELECT 결과를 계산하는 중'],
-      [calc, { ...none, base: ready(ordersSample), projected: { status: 'error', error: 'Column "X" not found' } }, 'SELECT 식을 아직 계산할 수 없습니다: Column "X" not found'],
-      [out([['ROWNUM', 'ROWNUM', true]], { unsupported: 'ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다' }), { ...none, base: ready(ordersSample) }, 'ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다'],
+      [calc, { ...none, base: ready(ordersSample), projected: { status: 'error', error: 'Column "X" not found' } }, 'SELECT 식 계산 오류: Column "X" not found'],
+      [out([['ROWNUM', 'ROWNUM', true]], { unsupported: 'ROWNUM 컬럼은 DB가 실행한 최종 결과 표에서 값을 보여 줍니다' }), { ...none, base: ready(ordersSample) }, 'ROWNUM 컬럼은 DB가 실행한 최종 결과 표에서 값을 보여 줍니다'],
     ]
     for (const [output, samples, text] of cases) {
       const { unmount } = show(select(table(ORDERS, 'o'), null, null, null, { output }), samples)
@@ -789,7 +789,7 @@ describe('ChangeCanvas DISTINCT', () => {
     expect(screen.getByText('같은 값의 행을 합치는 중')).toBeInTheDocument()
     unmount()
     show(shape, { ...none, base: ready(ordersSample), grouped: { status: 'error', error: 'bad' } })
-    expect(screen.getByText('DISTINCT를 아직 확인할 수 없습니다: bad')).toBeInTheDocument()
+    expect(screen.getByText('DISTINCT 계산 오류: bad')).toBeInTheDocument()
   })
 })
 
@@ -892,7 +892,7 @@ describe('ChangeCanvas 행 개수 제한', () => {
     const cases: [LimitShape, Samples, string][] = [
       [lim({ complete: false }), base, '행 개수 제한 입력 대기'],
       [lim(), { ...base, limited: { status: 'loading' } }, '남는 행을 찾는 중'],
-      [lim(), { ...base, limited: { status: 'error', error: 'Syntax error' } }, '행 개수 제한을 아직 확인할 수 없습니다: Syntax error'],
+      [lim(), { ...base, limited: { status: 'error', error: 'Syntax error' } }, '행 개수 제한 계산 오류: Syntax error'],
       [lim({ syntax: 'ROWNUM', count: 0, issue: 'ROWNUM은 1부터 차례로 붙으므로 ROWNUM = 2는 행이 하나도 나오지 않습니다' }), base, 'ROWNUM은 1부터 차례로 붙으므로 ROWNUM = 2는 행이 하나도 나오지 않습니다'],
     ]
     for (const [limit, samples, text] of cases) {
@@ -1110,7 +1110,7 @@ describe('ChangeCanvas: 집합 연산', () => {
 
   it('DB 오류는 그대로', () => {
     show(shape, { ...none, setop: { status: 'error', error: 'query block has incorrect number of result columns' } })
-    expect(screen.getByText('MINUS를 아직 확인할 수 없습니다: query block has incorrect number of result columns')).toBeInTheDocument()
+    expect(screen.getByText('MINUS 오류: query block has incorrect number of result columns')).toBeInTheDocument()
   })
 })
 

@@ -155,11 +155,11 @@ describe('readShape: 문장과 주석', () => {
   })
 })
 
-describe('readShape: 아직 시각화하지 않는 부분', () => {
+describe('readShape: 단계 그림 대신 최종 결과로 보여 주는 부분', () => {
   it('GROUP BY 없이 쓴 HAVING은 안내하되 조인은 그대로', () => {
     const s = base('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id HAVING COUNT(*) > 1')
     expect(s.join?.on).toEqual({ left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' })
-    expect(s.note).toBe('HAVING 부분은 아직 시각화하지 않습니다')
+    expect(s.note).toBe('HAVING: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
     expect(s.group).toBeNull()
   })
 
@@ -561,7 +561,7 @@ describe('readShape: 데이터 변경(INSERT·UPDATE·DELETE)', () => {
     expect(dml("INSERT INTO orders VALUES (DBMS_RANDOM.VALUE, 'a', 1)").blocked).toBe('DBMS_RANDOM')
   })
 
-  it('MERGE와 INSERT ALL은 아직 미리 보여 주지 않는다', () => {
+  it('MERGE와 INSERT ALL은 단계 미리보기가 없다', () => {
     expect(read('MERGE INTO orders o USING customers c ON (1 = 1)')).toEqual({ state: 'other', keyword: 'MERGE' })
     expect(read('INSERT ALL INTO orders VALUES (1, 2, 3) SELECT * FROM dual')).toEqual({ state: 'other', keyword: 'INSERT' })
   })
@@ -618,9 +618,9 @@ describe('readShape: SELECT 결과 컬럼(계산 컬럼·CASE·함수)', () => {
     expect(output('SELECT AMOUNT - FROM orders')?.complete).toBe(false)
   })
 
-  it('ROWNUM 컬럼은 아직 계산해 보여 주지 않는다(분석 함수는 계산한다)', () => {
+  it('ROWNUM 컬럼은 최종 결과로 보여 준다(분석 함수는 계산한다)', () => {
     expect(output('SELECT ROW_NUMBER() OVER (ORDER BY AMOUNT) FROM orders')?.unsupported).toBeNull()
-    expect(output('SELECT ROWNUM, ORDER_ID FROM orders')?.unsupported).toBe('ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다')
+    expect(output('SELECT ROWNUM, ORDER_ID FROM orders')?.unsupported).toBe('ROWNUM 컬럼은 DB가 실행한 최종 결과 표에서 값을 보여 줍니다')
   })
 
   it('데이터를 바꿀 수 있는 식은 막는다', () => {
@@ -645,7 +645,7 @@ describe('readShape: DISTINCT', () => {
   it('GROUP BY와 함께 쓰면 아직 안내만', () => {
     const s = base('SELECT DISTINCT CUSTOMER_ID FROM orders GROUP BY CUSTOMER_ID')
     expect(s.distinct).toBe(false)
-    expect(s.note).toBe('GROUP BY와 함께 쓴 DISTINCT 부분은 아직 시각화하지 않습니다')
+    expect(s.note).toBe('GROUP BY와 함께 쓴 DISTINCT: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
   })
 })
 
@@ -677,8 +677,8 @@ describe('readShape: 행 개수 제한', () => {
   it('PERCENT와 WITH TIES는 아직 안내만', () => {
     const p = base('SELECT * FROM orders ORDER BY amount FETCH FIRST 10 PERCENT ROWS ONLY')
     expect(p.limit).toBeNull()
-    expect(p.note).toBe('FETCH … PERCENT 부분은 아직 시각화하지 않습니다')
-    expect(base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS WITH TIES').note).toBe('FETCH … WITH TIES 부분은 아직 시각화하지 않습니다')
+    expect(p.note).toBe('FETCH … PERCENT: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+    expect(base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS WITH TIES').note).toBe('FETCH … WITH TIES: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
   })
 
   it('WHERE의 ROWNUM 조건은 행 개수 제한으로 읽고 WHERE에서 뺀다', () => {
@@ -704,19 +704,19 @@ describe('readShape: 행 개수 제한', () => {
   it('다른 모양의 ROWNUM 조건은 미리 보여 주지 않는다', () => {
     const s = base('SELECT * FROM orders WHERE ROWNUM > 2')
     expect(s.limit).toBeNull()
-    expect(s.where?.unsupported).toBe('ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다')
+    expect(s.where?.unsupported).toBe('이 모양의 ROWNUM 조건은 DB가 실행한 최종 결과 표로 보여 줍니다(ROWNUM <= n, < n, = 1은 자르는 곳까지 그립니다)')
     expect(base('SELECT * FROM orders WHERE amount > 1 OR ROWNUM <= 2').where?.unsupported).toBe(
-      'ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다',
+      '이 모양의 ROWNUM 조건은 DB가 실행한 최종 결과 표로 보여 줍니다(ROWNUM <= n, < n, = 1은 자르는 곳까지 그립니다)',
     )
   })
 
   it('GROUP BY·DISTINCT와 함께 쓰면 아직 안내만', () => {
     const g = base('SELECT CUSTOMER_ID, COUNT(*) FROM orders GROUP BY CUSTOMER_ID FETCH FIRST 2 ROWS ONLY')
     expect(g.limit).toBeNull()
-    expect(g.note).toBe('GROUP BY와 함께 쓴 행 개수 제한 부분은 아직 시각화하지 않습니다')
+    expect(g.note).toBe('GROUP BY와 함께 쓴 행 개수 제한: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
     const d = base('SELECT DISTINCT CUSTOMER_ID FROM orders FETCH FIRST 2 ROWS ONLY')
     expect(d.limit).toBeNull()
-    expect(d.note).toBe('DISTINCT와 함께 쓴 행 개수 제한 부분은 아직 시각화하지 않습니다')
+    expect(d.note).toBe('DISTINCT와 함께 쓴 행 개수 제한: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
   })
 })
 
@@ -832,7 +832,7 @@ describe('readShape: JOIN 종류', () => {
     expect(s.picked).toEqual({ base: [], prior: [['NAME']], join: ['id'] })
   })
 
-  it('(+) 바깥 조인 표기는 아직 미리 보지 않는다', () => {
+  it('(+) 바깥 조인 표기는 최종 결과로 보여 준다', () => {
     const s = base('SELECT * FROM orders o, customers c WHERE o.customer_id = c.customer_id(+)')
     expect(s.where?.unsupported).toContain('(+)')
   })
@@ -869,7 +869,7 @@ describe('readShape: 인라인 뷰(FROM 속 서브쿼리)', () => {
   })
 
   it('SELECT 아닌 괄호는 안내만', () => {
-    expect(base('SELECT * FROM (orders) o').note).toBe('FROM 괄호 부분은 아직 시각화하지 않습니다')
+    expect(base('SELECT * FROM (orders) o').note).toBe('FROM 괄호: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
   })
 })
 
