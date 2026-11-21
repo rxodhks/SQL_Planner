@@ -751,7 +751,7 @@ await check('DuckDB: PIVOT 같은 DuckDB 문법도 최종 결과 표로', async 
   const canvas = page.getByRole('region', { name: '변화' })
   await finalResult(canvas, 'PIVOT (SELECT grp, amount FROM sales WHERE id <= 6) ON grp USING SUM(amount)', '')
   await finalResult(canvas, 'SELECT grp, list(id ORDER BY id)[1] AS first_id FROM sales GROUP BY grp ORDER BY grp', '1')
-  await sqlError(canvas, 'SELECT grp FROM sales GROUP BY', /./)
+  await sqlError(canvas, 'SELECT nope_column FROM sales', /nope_column/i)
 })
 
 // ── 3. 실제 오라클 ────────────────────────────────────────────────
