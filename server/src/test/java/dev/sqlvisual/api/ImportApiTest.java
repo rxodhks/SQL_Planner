@@ -62,6 +62,9 @@ class ImportApiTest {
     @MockitoBean
     GroupService groupService;
 
+    @MockitoBean
+    DmlPreviewService dmlPreviewService;
+
     SqlEngine engine = mock(SqlEngine.class);
 
     @BeforeEach

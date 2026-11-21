@@ -21,10 +21,18 @@ public class SampleController {
 
     private final SampleService service;
     private final GroupService groups;
+    private final DmlPreviewService dml;
 
-    public SampleController(SampleService service, GroupService groups) {
+    public SampleController(SampleService service, GroupService groups, DmlPreviewService dml) {
         this.service = service;
         this.groups = groups;
+        this.dml = dml;
+    }
+
+    /** INSERT·UPDATE·DELETE로 바뀔 행 미리보기. 데이터는 바뀌지 않는다. */
+    @PostMapping("/api/preview/dml")
+    public DmlPreviewService.DmlPreview previewDml(@RequestBody DmlPreviewService.DmlRequest request) {
+        return dml.preview(request);
     }
 
     /** GROUP BY: 그룹 결과(전체 데이터로 계산)와 그룹마다 대표 행. */
