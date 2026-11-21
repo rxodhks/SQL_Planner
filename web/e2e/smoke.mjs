@@ -544,6 +544,13 @@ await check('H2: WITH·MINUS·분석 함수·ROLLUP을 DB가 계산', async () =
   await shot('02v-live-rollup')
 })
 
+await check('H2: 단계 그림이 없는 문법도 최종 결과 표가 바뀌고, 틀린 쿼리는 SQL 오류', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await finalResult(canvas, "SELECT COUNT(*) AS n FROM h2_orders HAVING COUNT(*) > 0", '')
+  await finalResult(canvas, "SELECT DISTINCT customer_id, COUNT(*) FROM h2_orders GROUP BY customer_id FETCH FIRST 1 ROWS ONLY", '')
+  await sqlError(canvas, 'SELECT nope_column FROM h2_orders', /NOPE_COLUMN/i)
+})
+
 await check('H2: INSERT·UPDATE·DELETE는 입력 중 바뀔 행만 미리 보여 주고 데이터는 그대로', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql("DELETE FROM R_ORDERS WHERE CUSTOMER_ID = 'C99'")
@@ -640,6 +647,34 @@ await check('화면: 경계선을 끌어 영역 크기 조절, 새로고침해�
   expect(text.includes('1행'), text)
 })
 
+/** 다 쓴 SELECT는 무엇이든 '최종 결과' 표가 DB 결과로 바뀌고, 미완성 안내는 없다. */
+async function finalResult(canvas, sql, expected) {
+  await setSql(sql)
+  const table = canvas.getByRole('table', { name: '최종 결과' })
+  await expectPoll(async () => {
+    const body = (await table.locator('tbody').innerText().catch(() => '')).trim()
+    return body.length > 0 && body.includes(expected)
+  }, `${sql} → ${expected}`)
+  const all = await canvas.innerText()
+  expect(!/아직\s*(시각화|미리|계산|보여|확인할 수)|미완성/.test(all), all)
+}
+
+async function expectPoll(fn, what, timeout = 15000) {
+  const end = Date.now() + timeout
+  while (Date.now() < end) {
+    if (await fn()) return
+    await page.waitForTimeout(250)
+  }
+  throw new Error(`기다려도 되지 않음: ${what}\n${sampleLog.join('\n')}`)
+}
+
+async function sqlError(canvas, sql, pattern) {
+  await setSql(sql)
+  await canvas.getByText(/^SQL 오류: /).first().waitFor({ timeout: 15000 })
+  const text = await canvas.getByText(/^SQL 오류: /).first().innerText()
+  expect(pattern.test(text), text)
+}
+
 async function switchEngine(radioName, fill) {
   await header.getByRole('button', { name: '엔진 변경' }).click()
   const dialog = page.getByRole('dialog')
@@ -710,6 +745,13 @@ await check('DuckDB: EXCEPT와 GROUPING SETS도 DuckDB가 계산', async () => {
   await canvas.getByText(/GROUPING SETS: 적은 묶음마다 따로 집계를 DB가 전체 데이터로 계산했습니다\. 결과 4행/).waitFor({ timeout: 15000 })
   const total = await canvas.getByRole('table', { name: '그룹 결과' }).locator('tbody tr.tone-total').innerText()
   expect(total.includes('1500'), [total, ...sampleLog].join('\n'))
+})
+
+await check('DuckDB: PIVOT 같은 DuckDB 문법도 최종 결과 표로', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await finalResult(canvas, 'PIVOT (SELECT grp, amount FROM sales WHERE id <= 6) ON grp USING SUM(amount)', '')
+  await finalResult(canvas, 'SELECT grp, list(id ORDER BY id)[1] AS first_id FROM sales GROUP BY grp ORDER BY grp', '1')
+  await sqlError(canvas, 'SELECT grp FROM sales GROUP BY', /./)
 })
 
 // ── 3. 실제 오라클 ────────────────────────────────────────────────
@@ -905,6 +947,14 @@ await check('오라클: WITH·RANK OVER·UNION ALL·CUBE를 오라클이 계산'
   const total = await canvas.getByRole('table', { name: '그룹 결과' }).locator('tbody tr.tone-total').innerText()
   expect(total.includes('총계') && total.includes('3'), [total, ...sampleLog].join('\n'))
   await shot('05j-oracle-cube')
+})
+
+await check('오라클: CONNECT BY·(+) 조인·PERCENT도 최종 결과 표로, 틀린 쿼리는 ORA 오류', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await finalResult(canvas, 'SELECT LEVEL AS lv FROM dual CONNECT BY LEVEL <= 3', '3')
+  await finalResult(canvas, 'SELECT o.order_id, c.name FROM orders o, customers c WHERE o.customer_id = c.customer_id(+) ORDER BY o.order_id', '')
+  await finalResult(canvas, 'SELECT order_id FROM orders ORDER BY order_id FETCH FIRST 50 PERCENT ROWS ONLY', '')
+  await sqlError(canvas, 'SELECT nope_column FROM orders', /ORA-00904/)
 })
 
 await check('PL/SQL: 익명 블록의 DBMS_OUTPUT 출력이 결과 아래에 보임', async () => {
