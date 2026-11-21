@@ -882,3 +882,34 @@ describe('useSamples: 구조를 바꾸는 문장', () => {
     expect(api.sampleTable).not.toHaveBeenCalled()
   })
 })
+
+describe('useSamples: MERGE·INSERT ALL', () => {
+  const run = async (shape: QueryShape) => {
+    const r = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    return r.result
+  }
+  const T = { kind: 'table', table: ORDERS, alias: null } as const
+
+  it('MERGE는 바뀌는·지워지는·들어가는 행을 묻는다', async () => {
+    vi.mocked(api.previewMerge).mockResolvedValue({ table: 'ORDERS', columns: [], before: [], after: [], deleted: null, changed: [], updatedTotal: 0, deletedTotal: null, inserted: [], omitted: [], insertedTotal: 0 })
+    const r = await run({
+      state: 'merge', target: T, targetAlias: 't', source: 'customers', sourceSubquery: null, sourceAlias: 's', on: 't.a = s.a',
+      sets: [{ column: 'b', expr: 's.b' }], updateWhere: null, deleteWhere: null, insertColumns: [], insertValues: ['s.a'], insertWhere: null, complete: true, blocked: null,
+    })
+    expect(api.previewMerge).toHaveBeenCalledWith({
+      target: 'ORDERS', targetAlias: 't', source: 'customers', sourceAlias: 's', on: 't.a = s.a', sets: [{ column: 'b', expr: 's.b' }], insertColumns: [], insertValues: ['s.a'],
+    })
+    expect(r.current.change.status).toBe('ready')
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS')
+  })
+
+  it('INSERT ALL은 INTO마다 들어갈 행을 묻는다', async () => {
+    vi.mocked(api.previewInsertMulti).mockResolvedValue({ sourceTotal: 1, branches: [] })
+    await run({ state: 'insertMulti', mode: 'FIRST', select: 'SELECT * FROM orders', branches: [{ when: 'a > 1', else: false, table: T, columns: [], values: ['a'] }, { when: null, else: true, table: T, columns: [], values: [] }], complete: true, blocked: null })
+    expect(api.previewInsertMulti).toHaveBeenCalledWith({
+      mode: 'FIRST', select: 'SELECT * FROM orders', branches: [{ when: 'a > 1', table: 'ORDERS', columns: [], values: ['a'] }, { when: null, table: 'ORDERS', columns: [], values: [] }],
+    })
+  })
+})

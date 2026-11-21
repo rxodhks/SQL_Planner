@@ -56,7 +56,7 @@ export type DdlShape = {
   issue: string | null
 }
 
-const NAME = String.raw`("[^"]+"|[A-Za-z_][\w$#]*(?:\.(?:"[^"]+"|[A-Za-z_][\w$#]*))?)`
+export const NAME = String.raw`("[^"]+"|[A-Za-z_][\w$#]*(?:\.(?:"[^"]+"|[A-Za-z_][\w$#]*))?)`
 
 /** 쓴 이름을 DB가 저장하는 이름으로: 따옴표 없으면 대문자, 스키마 이름은 뗀다. */
 export function norm(raw: string): string {
@@ -65,7 +65,7 @@ export function norm(raw: string): string {
 }
 
 /** 맨 바깥 쉼표로 나눈다(괄호·따옴표 안의 쉼표는 그대로). */
-function splitTop(text: string): string[] {
+export function splitTop(text: string): string[] {
   const out: string[] = []
   let depth = 0
   let quote: string | null = null
@@ -91,7 +91,7 @@ function splitTop(text: string): string[] {
 }
 
 /** text의 from 위치부터 첫 괄호의 짝이 맞는 안쪽과 끝 위치. 닫히지 않았으면 null. */
-function parens(text: string, from: number): { inner: string; end: number } | null {
+export function parens(text: string, from: number): { inner: string; end: number } | null {
   const open = text.indexOf('(', from)
   if (open < 0) return null
   let depth = 0
@@ -112,7 +112,7 @@ function parens(text: string, from: number): { inner: string; end: number } | nu
   return null
 }
 
-const balanced = (text: string) => {
+export const balanced = (text: string) => {
   let depth = 0
   let quote: string | null = null
   for (const ch of text) {

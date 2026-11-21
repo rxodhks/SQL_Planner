@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   previewAddColumn,
   previewConstraint,
+  previewInsertMulti,
+  previewMerge,
   previewDml,
   sampleGroup,
   sampleJoin,
@@ -11,6 +13,10 @@ import {
   sampleTable,
   sampleWindow,
   type AddColumnPreview,
+  type InsertMultiPreview,
+  type InsertMultiRequest,
+  type MergePreview,
+  type MergeRequest,
   type ConstraintPreview,
   type ConstraintRequest,
   type DmlPreview,
@@ -30,6 +36,7 @@ import {
   type WindowSample,
   type WindowSampleRequest,
 } from '../api'
+import type { InsertMultiShape, MergeShape } from './change'
 import type { DdlShape } from './ddl'
 import { joinReady, subqueryKey, type GroupShape, type JoinShape, type QueryShape, type ResultShape, type Slot } from './queryShape'
 
@@ -74,6 +81,8 @@ export type Samples = {
   hierarchyStats: Load<SubquerySample>
   /** 구조를 바꾸는 문장: 새 컬럼 값 또는 제약을 어기는 행 */
   ddl: Load<AddColumnPreview | ConstraintPreview>
+  /** MERGE·INSERT ALL/FIRST로 바뀔 행 */
+  change: Load<MergePreview | InsertMultiPreview>
 }
 
 type Request =
@@ -87,6 +96,8 @@ type Request =
   | { key: string; kind: 'result'; sql: string; with: string | null; rows?: number }
   | { key: string; kind: 'addColumn'; addColumn: { table: string; defaultValue?: string } }
   | { key: string; kind: 'constraint'; constraint: ConstraintRequest }
+  | { key: string; kind: 'merge'; merge: MergeRequest }
+  | { key: string; kind: 'insertMulti'; insertMulti: InsertMultiRequest }
 
 /** 지금 화면에 필요한 요청들. 키에 version을 넣어 데이터가 바뀌면 새로 묻는다. */
 type Wanted = {
@@ -105,12 +116,48 @@ type Wanted = {
   hierarchy?: Request
   hierarchyStats?: Request
   ddl?: Request
+  change?: Request
 }
 
 type TableSlot = Extract<Slot, { kind: 'table' }>
 type Select = Extract<QueryShape, { state: 'select' }>
 
 /** 테이블 대표 행 요청. 인라인 뷰면 서브쿼리를 함께 보낸다. */
+/** MERGE: 대상 테이블의 대표 행과, 바뀌는·지워지는·새로 들어가는 행 */
+function mergeWanted(version: number, m: MergeShape): Wanted {
+  if (m.target.kind !== 'table') return {}
+  const out: Wanted = { base: tableRequest(version, m.target, null, null) }
+  if (!m.complete || m.blocked || !m.on) return out
+  const opt = (k: string, v: string | null) => (v ? { [k]: v } : {})
+  const merge: MergeRequest = {
+    target: m.target.table.name,
+    ...opt('targetAlias', m.targetAlias),
+    ...opt('source', m.source),
+    ...opt('sourceSubquery', m.sourceSubquery),
+    ...opt('sourceAlias', m.sourceAlias),
+    on: m.on,
+    sets: m.sets,
+    ...opt('updateWhere', m.updateWhere),
+    ...opt('deleteWhere', m.deleteWhere),
+    insertColumns: m.insertColumns,
+    insertValues: m.insertValues,
+    ...opt('insertWhere', m.insertWhere),
+  }
+  out.change = { key: `${version}␟merge␟${JSON.stringify(merge)}`, kind: 'merge', merge }
+  return out
+}
+
+/** INSERT ALL·FIRST: INTO마다 들어갈 행 */
+function insertMultiWanted(version: number, m: InsertMultiShape): Wanted {
+  if (!m.complete || m.blocked) return {}
+  const insertMulti: InsertMultiRequest = {
+    mode: m.mode,
+    select: m.select,
+    branches: m.branches.map((b) => ({ when: b.when, table: b.table.kind === 'table' ? b.table.table.name : '', columns: b.columns, values: b.values })),
+  }
+  return { change: { key: `${version}␟insertMulti␟${JSON.stringify(insertMulti)}`, kind: 'insertMulti', insertMulti } }
+}
+
 /** 구조를 바꾸는 문장: 바뀔 테이블의 대표 행, AS SELECT의 결과, 새 컬럼 값이나 제약을 어기는 행 */
 function ddlWanted(version: number, d: DdlShape): Wanted {
   if (!d.complete || d.blocked) return {}
@@ -195,6 +242,8 @@ function fromPart(shape: Select, join: JoinSampleRequest | null, alias: string |
 
 function requestsFor(shape: QueryShape, version: number): Wanted {
   if (shape.state === 'ddl') return ddlWanted(version, shape)
+  if (shape.state === 'merge') return mergeWanted(version, shape)
+  if (shape.state === 'insertMulti') return insertMultiWanted(version, shape)
   if (shape.state === 'dml') {
     // 끝까지 썼고 위험한 단어가 없을 때만. 실행하지 않고 같은 조건의 조회로 묻는다.
     if (!shape.complete || shape.blocked || shape.table.kind !== 'table') return {}
@@ -369,11 +418,11 @@ export function useSamples(
   version: number,
   subqueries: ReadonlyMap<string, Load<SubquerySample>> = NO_SUBQUERIES,
 ): Samples {
-  type Any = TableSample | JoinSample | GroupSample | DmlPreview | LimitSample | SetOpSample | WindowSample | SubquerySample
+  type Any = TableSample | JoinSample | GroupSample | DmlPreview | LimitSample | SetOpSample | WindowSample | SubquerySample | AddColumnPreview | ConstraintPreview | MergePreview | InsertMultiPreview
   const [cache, setCache] = useState<ReadonlyMap<string, Load<Any>>>(() => new Map())
   const inflight = useRef(new Set<string>())
   const wanted = requestsFor(shape, version)
-  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result, wanted.hierarchy, wanted.hierarchyStats, wanted.ddl].filter(
+  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result, wanted.hierarchy, wanted.hierarchyStats, wanted.ddl, wanted.change].filter(
     (r): r is Request => !!r,
   )
   const missing = keys.filter((r) => !cache.has(r.key))
@@ -404,6 +453,10 @@ export function useSamples(
               ? previewAddColumn(r.addColumn)
               : r.kind === 'constraint'
               ? previewConstraint(r.constraint)
+              : r.kind === 'merge'
+              ? previewMerge(r.merge)
+              : r.kind === 'insertMulti'
+              ? previewInsertMulti(r.insertMulti)
               : r.kind === 'group'
               ? sampleGroup(r.group)
               : r.filter
@@ -450,6 +503,7 @@ export function useSamples(
     hierarchy: read<SubquerySample>(wanted.hierarchy),
     hierarchyStats: read<SubquerySample>(wanted.hierarchyStats),
     ddl: read<AddColumnPreview | ConstraintPreview>(wanted.ddl),
+    change: read<MergePreview | InsertMultiPreview>(wanted.change),
   }
 }
 

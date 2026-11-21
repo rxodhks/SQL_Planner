@@ -79,6 +79,18 @@ public class SampleController {
         return dml.addColumn(request);
     }
 
+    /** MERGE로 바뀌는·지워지는·새로 들어가는 행. 데이터는 바뀌지 않는다. */
+    @PostMapping("/api/preview/merge")
+    public DmlPreviewService.MergePreview previewMerge(@RequestBody DmlPreviewService.MergeRequest request) {
+        return dml.merge(request);
+    }
+
+    /** INSERT ALL·FIRST: INTO마다 들어갈 행. 데이터는 바뀌지 않는다. */
+    @PostMapping("/api/preview/insert-multi")
+    public DmlPreviewService.InsertMultiPreview previewInsertMulti(@RequestBody DmlPreviewService.InsertMultiRequest request) {
+        return dml.insertMulti(request);
+    }
+
     /** 제약을 추가할 때 어기는 행. 데이터는 바뀌지 않는다. */
     @PostMapping("/api/preview/constraint")
     public DmlPreviewService.ConstraintPreview previewConstraint(@RequestBody DmlPreviewService.ConstraintRequest request) {

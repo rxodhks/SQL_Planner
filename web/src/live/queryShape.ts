@@ -1,3 +1,4 @@
+import { readInsertMulti, readMerge, type InsertMultiShape, type MergeShape } from './change'
 import { readDdl, type DdlShape } from './ddl'
 import { PLSQL, sql } from '@codemirror/lang-sql'
 import type { SyntaxNode } from '@lezer/common'
@@ -196,6 +197,8 @@ export type QueryShape =
   | { state: 'empty' }
   | DmlShape
   | DdlShape
+  | MergeShape
+  | InsertMultiShape
   | { state: 'other'; keyword: string }
   /** SELECT로 시작하지 않는 조회(PIVOT·VALUES·FROM으로 시작·괄호로 감싼 SELECT): 최종 결과만 DB에 묻는다. */
   | { state: 'query'; keyword: string; with: string | null; result: ResultShape }
@@ -906,11 +909,20 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
     const q = readQuery(doc, ts, null)
     if (q) return q
   }
+  const statementText = () => stripComments(doc.slice(ts[0].from, ts[ts.length - 1].to))
+  if (!withText && firstWord === 'INSERT' && ['ALL', 'FIRST'].includes(word(ts[1]) ?? plainWord(ts[1]) ?? '')) {
+    const multi = readInsertMulti(statementText(), tables, blockedWord)
+    if (multi) return multi
+  }
+  if (!withText && firstWord === 'MERGE') {
+    const merge = readMerge(statementText(), tables, blockedWord)
+    if (merge) return merge
+  }
   if (firstWord === 'INSERT' || firstWord === 'UPDATE' || firstWord === 'DELETE') {
     return readDml(doc, ts, tables, firstWord) ?? { state: 'other', keyword: firstWord }
   }
   if (firstWord !== 'SELECT' && !withText) {
-    const ddl = readDdl(stripComments(doc.slice(ts[0].from, ts[ts.length - 1].to)), tables, blockedWord)
+    const ddl = readDdl(statementText(), tables, blockedWord)
     if (ddl) return ddl
   }
   if (firstWord !== 'SELECT') return firstWord ? { state: 'other', keyword: firstWord } : { state: 'empty' }

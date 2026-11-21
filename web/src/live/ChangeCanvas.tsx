@@ -1,6 +1,7 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
 import type { CellValue, GroupSample, JoinSample, LimitSample, SetOpSample, SubquerySample, TableSample, WindowSample } from '../api'
 import { whereExample } from '../sqlBuilders'
+import type { InsertMultiShape, MergeShape } from './change'
 import type { DdlConstraint, DdlShape } from './ddl'
 import { joinReady, subqueryKey, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type PivotShape, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
 import type { Load, Samples } from './useSamples'
@@ -718,6 +719,119 @@ function ddlBody(d: DdlShape, samples: Samples) {
   )
 }
 
+const RUN_NOTE = '실행 버튼을 눌러야 실제로 반영됩니다'
+
+/** MERGE: 대상 테이블에서 짝이 맞아 바뀌는 행(이전 → 이후), DELETE WHERE로 지워지는 행, 짝이 없어 새로 들어가는 행 */
+function mergeBody(m: MergeShape, samples: Samples) {
+  type Status = { text: string; tone: 'wait' | 'error' | 'info' }
+  let status: Status
+  let view: Omit<TableView, 'name' | 'alias'> | null = null
+  const load = samples.change
+  const target = m.target
+  const name = target.kind === 'table' ? target.table.name : ''
+  const baseData = samples.base.status === 'ready' ? samples.base.data : null
+  if (target.kind === 'unknown') {
+    status = { text: `${target.text}라는 테이블이 없어 DB가 오류를 냅니다`, tone: 'error' }
+  } else if (m.blocked) {
+    status = { text: `데이터를 바꿀 수 있는 식(${m.blocked})이 있어 미리 보여 주지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+  } else if (!m.complete) {
+    status = { text: 'MERGE 입력 중: USING … ON (…) WHEN MATCHED / NOT MATCHED를 마저 쓰면 바뀔 행이 보입니다', tone: 'wait' }
+  } else if (load.status === 'error') {
+    status = { text: `미리보기 오류: ${load.error}`, tone: 'error' }
+  } else if (load.status === 'ready' && 'insertedTotal' in load.data) {
+    const p = load.data
+    const changed = p.columns.map((c) => p.changed.includes(c))
+    const rows: Omit<RowView, 'key'>[] = [
+      ...p.after.map((after, r) => ({
+        cells: after.map((v, i) => (changed[i] ? `${show(p.before[r]?.[i] ?? null)} → ${show(v)}` : v)),
+        tone: (p.deleted?.[r] ? 'delete' : 'change') as Tone,
+        cellClass: changed.map((c) => (c ? 'changed' : undefined)),
+      })),
+      ...p.inserted.map((cells) => ({
+        cells: cells.map((v, i) => (p.omitted.includes(p.columns[i]) ? '기본값' : v)),
+        tone: 'insert' as Tone,
+        cellClass: p.columns.map((c) => (p.omitted.includes(c) ? 'default' : undefined)),
+      })),
+    ]
+    view = { columns: p.columns, rows: keyed(rows, 'm'), keyColumn: -1, busy: false, error: null }
+    const del = p.deletedTotal ? `(그중 ${p.deletedTotal}행은 DELETE WHERE로 지워짐)` : ''
+    const parts = [
+      p.changed.length ? `짝이 맞는 ${p.updatedTotal}행은 바뀌고${del}` : '',
+      m.insertValues.length ? `짝이 없는 ${p.insertedTotal}행은 새로 들어갑니다` : '',
+    ].filter(Boolean)
+    status = { text: `MERGE: ${parts.join(', ')}. ${RUN_NOTE}`, tone: 'info' }
+  } else {
+    status = { text: '바뀔 행을 찾는 중', tone: 'wait' }
+  }
+  return (
+    <>
+      <div className="live-stage">
+        <AnimatePresence mode="popLayout">
+          {!view && baseData && (
+            <Table key="merge-base" view={{ columns: baseData.columns, rows: keyed(baseData.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), 'b'), keyColumn: -1, busy: false, error: null }} label={`${name} 대표 행`} title={title(name, m.targetAlias)} />
+          )}
+          {view && <Table key="merge-result" view={view} label={`${name} MERGE 결과`} title={<>{title(name, m.targetAlias)} <span className="alias">MERGE 결과</span></>} placeholderRows={0} />}
+        </AnimatePresence>
+      </div>
+      <div className="live-status" aria-live="polite">
+        <p className={status.tone === 'error' ? 'live-error' : status.tone === 'wait' ? 'live-wait' : 'live-info'}>{status.text}</p>
+      </div>
+    </>
+  )
+}
+
+/** INSERT ALL·FIRST: INTO마다 들어갈 행 */
+function insertMultiBody(m: InsertMultiShape, samples: Samples) {
+  type Status = { text: string; tone: 'wait' | 'error' | 'info' }
+  let status: Status
+  const load = samples.change
+  const data = load.status === 'ready' && 'sourceTotal' in load.data ? load.data : null
+  const unknown = m.branches.find((b) => b.table.kind === 'unknown')
+  if (unknown && unknown.table.kind === 'unknown') {
+    status = { text: `${unknown.table.text}라는 테이블이 없어 DB가 오류를 냅니다`, tone: 'error' }
+  } else if (m.blocked) {
+    status = { text: `데이터를 바꿀 수 있는 식(${m.blocked})이 있어 미리 보여 주지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+  } else if (!m.complete) {
+    status = { text: `INSERT ${m.mode} 입력 중: INTO …와 마지막 SELECT를 마저 쓰면 들어갈 행이 보입니다`, tone: 'wait' }
+  } else if (load.status === 'error') {
+    status = { text: `미리보기 오류: ${load.error}`, tone: 'error' }
+  } else if (data) {
+    const how = m.mode === 'FIRST' ? '처음 맞는 WHEN 하나에만' : m.branches.some((b) => b.when) ? '맞는 WHEN마다 모두' : '모든 INTO에 한 번씩'
+    status = { text: `INSERT ${m.mode}: SELECT 결과 ${data.sourceTotal}행을 ${how} 넣습니다 — ${data.branches.map((b) => `${b.table} ${b.total}행`).join(', ')}. ${RUN_NOTE}`, tone: 'info' }
+  } else {
+    status = { text: '들어갈 행을 찾는 중', tone: 'wait' }
+  }
+  return (
+    <>
+      <div className="live-stage">
+        <AnimatePresence mode="popLayout">
+          {data &&
+            data.branches.map((b, k) => {
+              const branch = m.branches[k]
+              const sub = branch?.when ? `WHEN ${branch.when}` : branch?.else ? 'ELSE' : `${k + 1}번째 INTO`
+              const rows = keyed(
+                b.rows.map((cells) => ({ cells: cells.map((v, i) => (b.omitted.includes(b.columns[i]) ? '기본값' : v)), tone: 'insert' as Tone, cellClass: b.columns.map((c) => (b.omitted.includes(c) ? 'default' : undefined)) })),
+                `i${k}`,
+              )
+              return (
+                <Table
+                  key={`into-${k}`}
+                  view={{ columns: b.columns, rows, keyColumn: -1, busy: false, error: null }}
+                  label={`${b.table} ${sub}`}
+                  placeholderRows={0}
+                  title={<>{b.table} <span className="alias">{sub} · {b.total}행</span></>}
+                />
+              )
+            })}
+        </AnimatePresence>
+      </div>
+      <div className="live-status" aria-live="polite">
+        <p className={status.tone === 'error' ? 'live-error' : status.tone === 'wait' ? 'live-wait' : 'live-info'}>{status.text}</p>
+      </div>
+    </>
+  )
+}
+
 type SetOpShape = Extract<QueryShape, { state: 'setop' }>
 
 /** 집합 연산이 하는 일 */
@@ -954,6 +1068,8 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   if (shape.state === 'empty') return <Hint>FROM 뒤에 테이블 이름을 쓰면 여기에 나타납니다</Hint>
   if (shape.state === 'dml') return dmlBody(shape, samples.preview)
   if (shape.state === 'ddl') return ddlBody(shape, samples)
+  if (shape.state === 'merge') return mergeBody(shape, samples)
+  if (shape.state === 'insertMulti') return insertMultiBody(shape, samples)
   if (shape.state === 'other') {
     return <Hint>{shape.keyword} 문장은 실행 버튼을 눌러야 반영됩니다. 입력 중에는 SELECT만 미리 보여 줍니다</Hint>
   }

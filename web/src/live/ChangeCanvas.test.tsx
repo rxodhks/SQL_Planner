@@ -96,6 +96,7 @@ const none: Samples = {
   hierarchy: idle,
   hierarchyStats: idle,
   ddl: idle,
+  change: idle,
 }
 const all: Samples = {
   base: ready(ordersSample),
@@ -114,6 +115,7 @@ const all: Samples = {
   hierarchy: idle,
   hierarchyStats: idle,
   ddl: idle,
+  change: idle,
 }
 
 const show = (shape: QueryShape, samples: Samples = none, connected = true) =>
@@ -1367,5 +1369,38 @@ describe('ChangeCanvas: 구조를 바꾸는 문장', () => {
     expect(screen.getByText('ALTER TABLE 입력 중')).toBeInTheDocument()
     show(ddl({ kind: 'DROP_COLUMN', target: ['NOPE'], issue: 'ORDERS에 NOPE 컬럼이 없습니다' }), base)
     expect(screen.getByText('ORDERS에 NOPE 컬럼이 없습니다')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: MERGE·INSERT ALL', () => {
+  const T = { kind: 'table', table: ORDERS, alias: null } as const
+  it('MERGE: 바뀌는 행은 이전 → 이후, 지워지는 행은 빨갛게, 새 행은 초록으로', () => {
+    const merge = {
+      state: 'merge', target: T, targetAlias: 't', source: 'customers', sourceSubquery: null, sourceAlias: 's', on: 't.a = s.a',
+      sets: [{ column: 'CUSTOMER_ID', expr: 's.x' }], updateWhere: null, deleteWhere: "t.CUSTOMER_ID = 'D'", insertColumns: [], insertValues: ['1', "'N'"], insertWhere: null, complete: true, blocked: null,
+    } as QueryShape
+    show(merge, {
+      ...none,
+      base: ready(ordersSample),
+      change: ready({
+        table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], before: [[1, 'A'], [2, 'B']], after: [[1, 'X'], [2, 'D']], deleted: [false, true], changed: ['CUSTOMER_ID'],
+        updatedTotal: 2, deletedTotal: 1, inserted: [[9, 'N']], omitted: [], insertedTotal: 4,
+      }),
+    })
+    const rows = rowsOf('ORDERS MERGE 결과')
+    expect(rows.map(cells)).toEqual([['1', 'A → X'], ['2', 'B → D'], ['9', 'N']])
+    expect(rows.map((r) => r.className.match(/tone-\w+/)?.[0])).toEqual(['tone-change', 'tone-delete', 'tone-insert'])
+    expect(screen.getByText('MERGE: 짝이 맞는 2행은 바뀌고(그중 1행은 DELETE WHERE로 지워짐), 짝이 없는 4행은 새로 들어갑니다. 실행 버튼을 눌러야 실제로 반영됩니다')).toBeInTheDocument()
+  })
+
+  it('INSERT FIRST: INTO마다 들어갈 행과 조건', () => {
+    const multi = { state: 'insertMulti', mode: 'FIRST', select: 'SELECT …', branches: [{ when: 'a > 1', else: false, table: T, columns: [], values: [] }, { when: null, else: true, table: T, columns: [], values: [] }], complete: true, blocked: null } as QueryShape
+    show(multi, {
+      ...none,
+      change: ready({ sourceTotal: 5, branches: [{ table: 'ORDERS', columns: ['ORDER_ID'], rows: [[1], [2]], omitted: [], total: 2 }, { table: 'ORDERS', columns: ['ORDER_ID'], rows: [[3]], omitted: [], total: 3 }] }),
+    })
+    expect(screen.getByRole('table', { name: 'ORDERS WHEN a > 1' })).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: 'ORDERS ELSE' })).toBeInTheDocument()
+    expect(screen.getByText('INSERT FIRST: SELECT 결과 5행을 처음 맞는 WHEN 하나에만 넣습니다 — ORDERS 2행, ORDERS 3행. 실행 버튼을 눌러야 실제로 반영됩니다')).toBeInTheDocument()
   })
 })

@@ -562,9 +562,9 @@ describe('readShape: 데이터 변경(INSERT·UPDATE·DELETE)', () => {
     expect(dml("INSERT INTO orders VALUES (DBMS_RANDOM.VALUE, 'a', 1)").blocked).toBe('DBMS_RANDOM')
   })
 
-  it('MERGE와 INSERT ALL은 단계 미리보기가 없다', () => {
-    expect(read('MERGE INTO orders o USING customers c ON (1 = 1)')).toEqual({ state: 'other', keyword: 'MERGE' })
-    expect(read('INSERT ALL INTO orders VALUES (1, 2, 3) SELECT * FROM dual')).toEqual({ state: 'other', keyword: 'INSERT' })
+  it('MERGE와 INSERT ALL은 각자의 미리보기 모양으로 읽는다', () => {
+    expect(read('MERGE INTO orders o USING customers c ON (1 = 1)')).toMatchObject({ state: 'merge', complete: false })
+    expect(read('INSERT ALL INTO orders VALUES (1, 2, 3) SELECT * FROM dual')).toMatchObject({ state: 'insertMulti', complete: true })
   })
 })
 
@@ -1195,5 +1195,64 @@ describe('readShape: 구조를 바꾸는 문장(DDL)·트랜잭션', () => {
     expect(ddl('COMMIT')).toMatchObject({ kind: 'TX', name: 'COMMIT', target: [], complete: true })
     expect(ddl('ROLLBACK TO SAVEPOINT sp1')).toMatchObject({ kind: 'TX', name: 'ROLLBACK', target: ['SP1'] })
     expect(ddl('SAVEPOINT sp1')).toMatchObject({ kind: 'TX', name: 'SAVEPOINT', target: ['SP1'] })
+  })
+})
+
+describe('readShape: MERGE·INSERT ALL/FIRST', () => {
+  it('MERGE: 대상·원본·ON·UPDATE·DELETE·INSERT를 읽는다', () => {
+    const s = read(`MERGE INTO customers t USING (SELECT customer_id, name FROM orders) s ON (t.customer_id = s.customer_id)
+      WHEN MATCHED THEN UPDATE SET t.name = s.name, name2 = UPPER(s.name) WHERE t.name <> s.name DELETE WHERE t.name IS NULL
+      WHEN NOT MATCHED THEN INSERT (customer_id, name) VALUES (s.customer_id, NVL(s.name, 'x')) WHERE s.customer_id IS NOT NULL`)
+    expect(s).toMatchObject({
+      state: 'merge',
+      target: { kind: 'table', table: { name: 'CUSTOMERS' } },
+      targetAlias: 't',
+      source: null,
+      sourceSubquery: 'SELECT customer_id, name FROM orders',
+      sourceAlias: 's',
+      on: 't.customer_id = s.customer_id',
+      sets: [{ column: 'name', expr: 's.name' }, { column: 'name2', expr: 'UPPER(s.name)' }],
+      updateWhere: 't.name <> s.name',
+      deleteWhere: 't.name IS NULL',
+      insertColumns: ['customer_id', 'name'],
+      insertValues: ['s.customer_id', "NVL(s.name, 'x')"],
+      insertWhere: 's.customer_id IS NOT NULL',
+      complete: true,
+      blocked: null,
+    })
+  })
+
+  it('MERGE: 원본 테이블 이름, 한쪽 WHEN만, 쓰는 중', () => {
+    const s = read('MERGE INTO customers USING orders ON (customers.customer_id = orders.customer_id) WHEN NOT MATCHED THEN INSERT VALUES (orders.customer_id, NULL)')
+    expect(s).toMatchObject({ state: 'merge', source: 'orders', sourceAlias: null, sets: [], insertColumns: [], insertValues: ['orders.customer_id', 'NULL'], complete: true })
+    expect(read('MERGE INTO customers t USING orders s ON (t.customer_id = s.customer_id) WHEN MATCHED THEN UPDATE SET')).toMatchObject({ state: 'merge', complete: false })
+    expect(read('MERGE INTO customers t USING orders s ON (t.customer_id =')).toMatchObject({ state: 'merge', complete: false })
+  })
+
+  it('INSERT ALL(조건 없음)과 INSERT FIRST(WHEN·ELSE)', () => {
+    const a = read('INSERT ALL INTO orders (order_id) VALUES (n) INTO customers VALUES (n, m) SELECT 1 n, 2 m FROM dual')
+    expect(a).toMatchObject({
+      state: 'insertMulti',
+      mode: 'ALL',
+      select: 'SELECT 1 n, 2 m FROM dual',
+      branches: [
+        { when: null, table: { kind: 'table', table: { name: 'ORDERS' } }, columns: ['order_id'], values: ['n'] },
+        { when: null, table: { kind: 'table', table: { name: 'CUSTOMERS' } }, columns: [], values: ['n', 'm'] },
+      ],
+      complete: true,
+    })
+    const f = read("INSERT FIRST WHEN amount > (10) THEN INTO orders WHEN amount > 1 THEN INTO customers VALUES (a, 'x') INTO orders ELSE INTO customers SELECT * FROM orders")
+    expect(f).toMatchObject({
+      state: 'insertMulti',
+      mode: 'FIRST',
+      select: 'SELECT * FROM orders',
+      branches: [
+        { when: 'amount > (10)', columns: [], values: [] },
+        { when: 'amount > 1', values: ['a', "'x'"] },
+        { when: 'amount > 1', values: [] },
+        { when: null, else: true },
+      ],
+    })
+    expect(read('INSERT ALL INTO orders VALUES (1) SELECT * FROM')).toMatchObject({ state: 'insertMulti', complete: false })
   })
 })

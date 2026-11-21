@@ -276,6 +276,42 @@ export type AddColumnPreview = { table: string; columns: string[]; rows: CellVal
 export const previewAddColumn = (request: { table: string; defaultValue?: string | null }) =>
   call<AddColumnPreview>('/api/preview/add-column', 'POST', request)
 
+/** MERGE 미리보기 요청. source(테이블 이름)나 sourceSubquery(SELECT) 중 하나. */
+export type MergeRequest = {
+  target: string
+  targetAlias?: string
+  source?: string
+  sourceSubquery?: string
+  sourceAlias?: string
+  on: string
+  sets: { column: string; expr: string }[]
+  updateWhere?: string
+  deleteWhere?: string
+  insertColumns: string[]
+  insertValues: string[]
+  insertWhere?: string
+}
+/** before·after: 짝이 맞아 바뀌는 행, deleted: DELETE WHERE로 지워지는지(없으면 null), inserted: 새로 들어가는 행 */
+export type MergePreview = {
+  table: string
+  columns: string[]
+  before: CellValue[][]
+  after: CellValue[][]
+  deleted: boolean[] | null
+  changed: string[]
+  updatedTotal: number
+  deletedTotal: number | null
+  inserted: CellValue[][]
+  omitted: string[]
+  insertedTotal: number
+}
+export const previewMerge = (request: MergeRequest) => call<MergePreview>('/api/preview/merge', 'POST', request)
+
+/** INSERT ALL·FIRST: INTO마다 들어갈 행. when이 null이면 조건 없음(조건부 문장에서는 ELSE). */
+export type InsertMultiRequest = { mode: 'ALL' | 'FIRST'; select: string; branches: { when: string | null; table: string; columns: string[]; values: string[] }[] }
+export type InsertMultiPreview = { sourceTotal: number; branches: { table: string; columns: string[]; rows: CellValue[][]; omitted: string[]; total: number }[] }
+export const previewInsertMulti = (request: InsertMultiRequest) => call<InsertMultiPreview>('/api/preview/insert-multi', 'POST', request)
+
 /** 제약을 더할 때 어기는 행(앞쪽)과 그 수 */
 export type ConstraintPreview = { table: string; columns: string[]; rows: CellValue[][]; violating: number; total: number }
 export type ConstraintRequest = {
