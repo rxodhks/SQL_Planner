@@ -1,7 +1,7 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
-import type { CellValue, JoinSample, TableSample } from '../api'
+import type { CellValue, GroupSample, JoinSample, TableSample } from '../api'
 import { whereExample } from '../sqlBuilders'
-import type { JoinKind, Picked, QueryShape, Slot } from './queryShape'
+import type { DmlShape, JoinKind, Picked, QueryShape, Slot } from './queryShape'
 import type { Load, Samples } from './useSamples'
 import './ChangeCanvas.css'
 
@@ -10,8 +10,10 @@ const NAME_H = 26
 const ROW_H = 26
 const LINK_W = 56
 
-type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null'
-type RowView = { key: string; cells: CellValue[]; tone: Tone }
+/** delete·change·insert: 데이터 변경 미리보기(빨강·노랑·초록) */
+type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null' | 'delete' | 'change' | 'insert'
+/** group: GROUP BY에서 속한 그룹 번호(색), dropped: HAVING에서 빠지는 그룹, cellClass: 칸마다 덧붙일 클래스 */
+type RowView = { key: string; cells: CellValue[]; tone: Tone; group?: number; dropped?: boolean; cellClass?: (string | undefined)[] }
 type TableView = {
   name: string
   alias: string | null
@@ -37,7 +39,7 @@ const show = (v: CellValue) => (v === null ? 'NULL' : String(v))
 const nulls = (n: number): CellValue[] => Array.from({ length: n }, () => null)
 
 /** 같은 값의 행이 여러 번 나와도 키가 겹치지 않게 순번을 붙인다. */
-function keyed(rows: { cells: CellValue[]; tone: Tone }[], prefix: string): RowView[] {
+function keyed(rows: Omit<RowView, 'key'>[], prefix: string): RowView[] {
   const seen = new Map<string, number>()
   return rows.map((r) => {
     const base = `${prefix}${JSON.stringify(r.cells)}`
@@ -214,7 +216,7 @@ function Table({
               <motion.tr
                 key={r.key}
                 layout="position"
-                className={`tone-${r.tone}`}
+                className={[`tone-${r.tone}`, r.group !== undefined ? `grp-${r.group % 4}` : '', r.dropped ? 'dropped' : ''].join(' ').trim()}
                 initial={r.tone === 'null' ? { opacity: 0, scaleY: 0.3 } : { opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0, scaleY: 1 }}
                 exit={{ opacity: 0, x: 16, transition: { duration: 0.12 } }}
@@ -223,7 +225,7 @@ function Table({
                 {r.cells.map((v, i) => (
                   <td
                     key={i}
-                    className={[v === null ? 'null' : '', i === view.keyColumn ? 'key' : '', pickClass(view.pick, i) ?? ''].join(' ').trim() || undefined}
+                    className={[v === null ? 'null' : '', i === view.keyColumn ? 'key' : '', pickClass(view.pick, i) ?? '', r.cellClass?.[i] ?? ''].join(' ').trim() || undefined}
                     title={show(v)}
                   >
                     {show(v)}
@@ -338,8 +340,85 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
   )
 }
 
+const DML_WORDS = {
+  DELETE: { label: '지워질 행', tone: 'delete', verb: '삭제됩니다' },
+  UPDATE: { label: '바뀔 행', tone: 'change', verb: '바뀝니다' },
+  INSERT: { label: '추가될 행', tone: 'insert', verb: '추가됩니다' },
+} as const
+
+/**
+ * INSERT·UPDATE·DELETE 미리보기. 실행하지 않고 같은 조건의 조회로 물은 결과로
+ * 지워질 행(빨강), 바뀔 행(노랑, 칸에 전 → 후), 추가될 행(초록, 값 없는 칸은 기본값)을 보여 준다.
+ */
+function dmlBody(shape: DmlShape, load: Samples['preview']) {
+  const words = DML_WORDS[shape.kind]
+  const slot = shape.table
+  let view: TableView | null = null
+  let status: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
+  if (slot.kind === 'table') {
+    if (shape.blocked) {
+      status = { text: `데이터를 바꿀 수 있는 식(${shape.blocked})이 있어 미리 보여 주지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+    } else if (!shape.complete) {
+      status = { text: '바뀔 행을 보려면 문장을 마저 쓰세요', tone: 'wait' }
+    } else if (load.status === 'error') {
+      status = { text: `미리보기를 아직 만들 수 없습니다: ${load.error}`, tone: 'info' }
+    } else if (load.status === 'ready') {
+      const p = load.data
+      const rows: Omit<RowView, 'key'>[] =
+        shape.kind === 'DELETE'
+          ? p.before.map((cells) => ({ cells, tone: 'delete' as Tone }))
+          : shape.kind === 'UPDATE'
+            ? p.after.map((after, r) => {
+                const before = p.before[r] ?? []
+                const changed = p.columns.map((c) => p.changed.includes(c))
+                return {
+                  cells: after.map((v, i) => (changed[i] ? `${show(before[i] ?? null)} → ${show(v)}` : v)),
+                  tone: 'change' as Tone,
+                  cellClass: changed.map((c) => (c ? 'changed' : undefined)),
+                }
+              })
+            : p.after.map((cells) => {
+                const omitted = p.columns.map((c) => p.omitted.includes(c))
+                return {
+                  cells: cells.map((v, i) => (omitted[i] ? '기본값' : v)),
+                  tone: 'insert' as Tone,
+                  cellClass: omitted.map((o) => (o ? 'default' : undefined)),
+                }
+              })
+      view = { name: slot.table.name, alias: slot.alias, columns: p.columns, rows: keyed(rows, 'd'), keyColumn: -1, busy: false, error: null }
+      const shown = rows.length < p.total ? ` (그중 ${rows.length}행을 보여 줍니다)` : ''
+      const run = '실행 버튼을 눌러야 실제로 반영됩니다'
+      status =
+        p.total === 0
+          ? { text: '조건에 맞는 행이 없어 바뀌는 것이 없습니다', tone: 'info' }
+          : p.whole
+            ? { text: `WHERE가 없어 모든 행(${p.total}행)이 ${words.verb}. ${run}${shown}`, tone: 'error' }
+            : { text: `${p.total}행이 ${words.verb}. ${run}${shown}`, tone: 'info' }
+    } else {
+      status = { text: '바뀔 행을 찾는 중', tone: 'wait' }
+    }
+  }
+  return (
+    <>
+      <div className="live-stage">
+        <AnimatePresence mode="popLayout">
+          {view && <Table key={`dml-${shape.kind}-${view.name}`} view={view} label={`${view.name} ${words.label}`} title={<>{title(view.name, view.alias)} <span className="alias">{words.label}</span></>} />}
+          {slot.kind === 'table' && !view && <SlotBox key="dml-wait" title={`${slot.table.name} ${words.label}`} />}
+          {slot.kind === 'waiting' && <SlotBox key="dml-table-wait" title="테이블 이름 입력 대기" />}
+          {slot.kind === 'typing' && <SlotBox key="dml-typing" title="테이블 이름 입력 중" text={slot.text} />}
+          {slot.kind === 'unknown' && <SlotBox key="dml-unknown" title="테이블 목록에 없는 이름" text={slot.text} />}
+        </AnimatePresence>
+      </div>
+      <div className="live-status" aria-live="polite">
+        {status && <p className={status.tone === 'error' ? 'live-error' : status.tone === 'wait' ? 'live-wait' : 'live-info'}>{status.text}</p>}
+      </div>
+    </>
+  )
+}
+
 function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   if (shape.state === 'empty') return <Hint>FROM 뒤에 테이블 이름을 쓰면 여기에 나타납니다</Hint>
+  if (shape.state === 'dml') return dmlBody(shape, samples.preview)
   if (shape.state === 'other') {
     return <Hint>{shape.keyword} 문장은 실행 버튼을 눌러야 반영됩니다. 입력 중에는 SELECT만 미리 보여 줍니다</Hint>
   }
@@ -405,7 +484,8 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   // 무엇을 DB에 물었는지(useSamples와 같은 판단). 오류 문구를 맞게 붙인다.
   const order = shape.order
   const sentWhere = !!where && where.complete && !where.blocked && !!where.text
-  const sentOrder = !!order && order.complete && !order.blocked && !order.issue && order.items.length > 0
+  // GROUP BY가 있으면 ORDER BY는 그룹 순서로 묻는다(useSamples와 같은 판단).
+  const sentOrder = !!order && order.complete && !order.blocked && !order.issue && order.items.length > 0 && !shape.group
   const askedWhat = sentWhere && sentOrder ? 'WHERE·ORDER BY를' : sentWhere ? 'WHERE 조건을' : 'ORDER BY를'
 
   let whereStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
@@ -441,6 +521,72 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       awaiting = true
     }
   }
+  // GROUP BY: 대표 행을 그룹끼리 모으고(같은 색), 아래에 그룹마다 한 행. 그룹 값은 전체 데이터 기준.
+  const group = shape.group
+  const grouped: GroupSample | null = group && samples.grouped.status === 'ready' ? samples.grouped.data : null
+  let groupView: { columns: string[]; rows: RowView[] } | null = null
+  if (grouped) {
+    const members = grouped.groups.flatMap((gr, gi) => gr.members.map((cells) => ({ cells, tone: 'plain' as Tone, group: gi })))
+    if (grouped.right && combined) {
+      combined = { columns: [...grouped.left.columns, ...grouped.right.columns], rows: keyed(members, 'g') }
+    } else if (!grouped.right && left) {
+      left = { ...left, columns: grouped.left.columns, pick: pickFlags(grouped.left.columns, picked?.base ?? null), rows: keyed(members, 'g'), busy: false }
+    }
+    groupView = {
+      columns: [...grouped.keys, ...grouped.aggregates, '모인 행'],
+      rows: keyed(
+        grouped.groups.map((gr, gi) => ({
+          cells: [...gr.keys, ...gr.values, `${gr.size}행 → 1행`],
+          tone: 'plain' as Tone,
+          group: gi,
+          dropped: gr.keep === false,
+        })),
+        'G',
+      ),
+    }
+  }
+  // 그룹으로 모은 대표 행은 이미 WHERE를 통과한 행이다.
+  if (grouped && where && where.complete && !where.blocked) {
+    whereStatus = { text: 'WHERE 조건에 맞는 행만 그룹으로 모았습니다', tone: 'info' }
+  }
+  let groupStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
+  let havingStatus: { text: string; tone: 'wait' | 'info' } | null = null
+  if (group && left) {
+    const joinPending = !!join && !(on && rightSlot?.kind === 'table')
+    if (joinPending) {
+      groupStatus = { text: 'ON 조건을 먼저 완성하면 GROUP BY를 반영합니다', tone: 'wait' }
+    } else if (group.blocked) {
+      groupStatus = {
+        text: `데이터를 바꿀 수 있는 기준(${group.blocked})은 입력 중에 미리 실행하지 않습니다. 실행 버튼으로 확인하세요`,
+        tone: 'error',
+      }
+    } else if (!group.complete) {
+      groupStatus = { text: 'GROUP BY 기준 입력 대기', tone: 'wait' }
+    } else if (where && (!where.complete || where.blocked)) {
+      groupStatus = { text: 'WHERE를 마저 쓰면 그룹을 모읍니다', tone: 'wait' }
+    } else if (samples.grouped.status === 'error') {
+      groupStatus = { text: `GROUP BY를 아직 확인할 수 없습니다: ${samples.grouped.error}`, tone: 'info' }
+    } else if (grouped) {
+      groupStatus = group.implicit
+        ? { text: `집계 함수만 있어 모든 행(${grouped.groups[0]?.size ?? 0}행)이 한 행으로 접힙니다`, tone: 'info' }
+        : {
+            text: `GROUP BY: 전체 ${grouped.totalGroups}개 그룹 중 ${grouped.groups.length}개를 보여 줍니다. 그룹 결과는 전체 데이터로 계산한 값입니다`,
+            tone: 'info',
+          }
+      if (group.having) {
+        const shown = grouped.groups.length
+        const dropped = grouped.groups.filter((gr) => gr.keep === false).length
+        havingStatus = !group.having.complete
+          ? { text: 'HAVING 조건 입력 대기', tone: 'wait' }
+          : dropped > 0
+            ? { text: `HAVING: 보여 준 그룹 ${shown}개 중 ${dropped}개가 빠졌습니다`, tone: 'info' }
+            : { text: `HAVING: 보여 준 그룹 ${shown}개가 모두 남습니다`, tone: 'info' }
+      }
+    } else {
+      groupStatus = { text: '같은 값끼리 모으는 중', tone: 'wait' }
+    }
+  }
+
   let orderStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
   if (order && left) {
     const joinPending = !!join && !(on && rightSlot?.kind === 'table')
@@ -455,6 +601,8 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       orderStatus = { text: order.issue, tone: 'error' }
     } else if (!order.complete || order.items.length === 0) {
       orderStatus = { text: 'ORDER BY 기준 입력 대기', tone: 'wait' }
+    } else if (shape.group) {
+      orderStatus = grouped ? { text: `그룹을 ORDER BY ${order.text} 순서로 놓았습니다`, tone: 'info' } : null
     } else if (samples.filtered.status === 'error') {
       // WHERE와 함께 물었으면 WHERE 줄에 이미 나온다.
       orderStatus = sentWhere ? null : { text: `${askedWhat} 아직 확인할 수 없습니다: ${samples.filtered.error}`, tone: 'info' }
@@ -526,6 +674,19 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
               }
             />
           )}
+          {groupView && (
+            <Table
+              key="grouped"
+              view={{ columns: groupView.columns, rows: groupView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+              label="그룹 결과"
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  그룹 결과 <span className="alias">그룹마다 한 행</span>
+                </span>
+              }
+            />
+          )}
         </AnimatePresence>
       </div>
       <div className="live-status" aria-live="polite">
@@ -550,6 +711,12 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
             {orderStatus.text}
           </p>
         )}
+        {groupStatus && (
+          <p className={groupStatus.tone === 'error' ? 'live-error' : groupStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>
+            {groupStatus.text}
+          </p>
+        )}
+        {havingStatus && <p className={havingStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{havingStatus.text}</p>}
         {pickStatus && <p className="live-info">{pickStatus}</p>}
         {shape.note && <p className="live-note">{shape.note}</p>}
       </div>

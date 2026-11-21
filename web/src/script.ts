@@ -205,3 +205,51 @@ export function sourceLine(p: Piece): number | null {
 
 /** 컴파일 오류(ERROR)가 있으면 그 프로그램은 쓸 수 없다. 경고(WARNING)만 있으면 쓸 수 있다. */
 export const failedToCompile = (r: QueryResult) => (r.compileErrors ?? []).some((e) => e.attribute !== 'WARNING')
+
+/** 문자열·주석·괄호 속을 지운 맨 바깥 글. 맨 바깥의 단어만 보려고 쓴다. */
+function topLevel(sql: string): string {
+  let out = ''
+  let depth = 0
+  for (let i = 0; i < sql.length; ) {
+    const skipped = skipQuoted(sql, i)
+    if (skipped !== null) {
+      out += ' '
+      i = Math.max(skipped, i + 1)
+      continue
+    }
+    const c = sql[i]
+    if (c === '(') depth++
+    if (depth === 0) out += c
+    if (c === ')') {
+      depth = Math.max(0, depth - 1)
+      out += ' '
+    }
+    i++
+  }
+  return out
+}
+
+/**
+ * 실행 전에 한 번 더 물어볼 문장이면 그 이유. 되돌릴 수 없는 DROP·TRUNCATE와
+ * WHERE 없이 모든 행을 바꾸는 DELETE·UPDATE.
+ */
+export function dangerOf(sql: string): string | null {
+  const words = topLevel(sql).match(/[\p{L}_"][\p{L}\p{N}_$#".]*/gu) ?? []
+  const up = words.map((w) => w.toUpperCase())
+  const first = up[0]
+  if (first === 'DROP' && words[1]) {
+    const name = up[2] === 'IF' && up[3] === 'EXISTS' ? words[4] : words[2]
+    return `DROP ${up[1]} ${name ?? ''}`.trim() + ': 지운 것은 롤백으로 되돌릴 수 없습니다'
+  }
+  if (first === 'TRUNCATE' && words[1]) {
+    return `TRUNCATE ${up[1]} ${words[2] ?? ''}`.trim() + ': 모든 행이 지워지며 롤백으로 되돌릴 수 없습니다'
+  }
+  if (first === 'DELETE' && !up.includes('WHERE')) {
+    const table = up[1] === 'FROM' ? words[2] : words[1]
+    return `DELETE FROM ${table ?? ''}`.trim() + ': WHERE가 없어 모든 행이 지워집니다'
+  }
+  if (first === 'UPDATE' && !up.includes('WHERE')) {
+    return `UPDATE ${words[1] ?? ''}`.trim() + ': WHERE가 없어 모든 행이 바뀝니다'
+  }
+  return null
+}

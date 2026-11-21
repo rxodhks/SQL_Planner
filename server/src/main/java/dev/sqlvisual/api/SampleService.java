@@ -196,7 +196,7 @@ public class SampleService {
                 ranker == null ? null : ranker.ranks(leftOnly.keys), ranker == null ? null : ranker.ranks(rightOnly.keys));
     }
 
-    private static String keepColumn(String where) {
+    static String keepColumn(String where) {
         // 조건 끝에 -- 주석이 있어도 닫는 괄호가 주석이 되지 않도록 줄을 바꾼다.
         return "CASE WHEN (" + where + "\n) THEN 1 ELSE 0 END AS " + KEEP;
     }

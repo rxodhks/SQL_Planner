@@ -1,5 +1,18 @@
 import { useEffect, useRef, useState } from 'react'
-import { sampleJoin, sampleTable, type JoinSample, type JoinSampleRequest, type SampleFilter, type TableSample } from '../api'
+import {
+  previewDml,
+  sampleGroup,
+  sampleJoin,
+  sampleTable,
+  type DmlPreview,
+  type DmlPreviewRequest,
+  type GroupSample,
+  type GroupSampleRequest,
+  type JoinSample,
+  type JoinSampleRequest,
+  type SampleFilter,
+  type TableSample,
+} from '../api'
 import type { QueryShape } from './queryShape'
 
 /** 입력이 이만큼 멈추면 값을 물어본다. 테이블이 나타나는 것은 기다리지 않는다. */
@@ -11,22 +24,45 @@ export type Load<T> =
   | { status: 'ready'; data: T }
   | { status: 'error'; error: string }
 
-/** filtered: WHERE·ORDER BY를 DB가 판정한 대표 행. JOIN이 완성됐으면 JoinSample, 아니면 TableSample. */
+/**
+ * filtered: WHERE·ORDER BY를 DB가 판정한 대표 행. JOIN이 완성됐으면 JoinSample, 아니면 TableSample.
+ * grouped: GROUP BY(또는 집계만)일 때 그룹 결과와 그룹마다 대표 행.
+ */
 export type Samples = {
   base: Load<TableSample>
   right: Load<TableSample>
   join: Load<JoinSample>
   filtered: Load<TableSample | JoinSample>
+  grouped: Load<GroupSample>
+  /** INSERT·UPDATE·DELETE로 바뀔 행(실행하지 않고 조회로 물은 것) */
+  preview: Load<DmlPreview>
 }
 
 type Request =
   | { key: string; kind: 'table'; table: string; filter?: SampleFilter }
   | { key: string; kind: 'join'; join: JoinSampleRequest }
+  | { key: string; kind: 'group'; group: GroupSampleRequest }
+  | { key: string; kind: 'dml'; dml: DmlPreviewRequest }
 
 /** 지금 화면에 필요한 요청들. 키에 version을 넣어 데이터가 바뀌면 새로 묻는다. */
-type Wanted = { base?: Request; right?: Request; join?: Request; filtered?: Request }
+type Wanted = { base?: Request; right?: Request; join?: Request; filtered?: Request; grouped?: Request; preview?: Request }
 
 function requestsFor(shape: QueryShape, version: number): Wanted {
+  if (shape.state === 'dml') {
+    // 끝까지 썼고 위험한 단어가 없을 때만. 실행하지 않고 같은 조건의 조회로 묻는다.
+    if (!shape.complete || shape.blocked || shape.table.kind !== 'table') return {}
+    const dml: DmlPreviewRequest = {
+      kind: shape.kind,
+      table: shape.table.table.name,
+      alias: shape.call,
+      ...(shape.where ? { where: shape.where.text } : {}),
+      ...(shape.kind === 'UPDATE' ? { sets: shape.sets } : {}),
+      ...(shape.kind === 'INSERT' && shape.columns.length > 0 ? { columns: shape.columns } : {}),
+      ...(shape.kind === 'INSERT' && shape.select ? { select: shape.select } : {}),
+      ...(shape.kind === 'INSERT' && !shape.select ? { values: shape.values } : {}),
+    }
+    return { preview: { key: `${version}␟dml␟${JSON.stringify(dml)}`, kind: 'dml', dml } }
+  }
   if (shape.state !== 'select') return {}
   const out: Wanted = {}
   const table = (name: string): Request => ({ key: `${version}␟table␟${name}`, kind: 'table', table: name })
@@ -45,11 +81,13 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
   const whereReady = !!w && w.complete && !w.blocked && !!w.text
   const o = shape.order
   const orderReady = !!o && o.complete && !o.blocked && !o.issue && o.items.length > 0
-  if ((whereReady || orderReady) && shape.base.kind === 'table') {
+  // GROUP BY가 있으면 ORDER BY는 그룹의 순서다. 대표 행의 순위로는 묻지 않는다.
+  const orderRows = orderReady && !shape.group
+  if ((whereReady || orderRows) && shape.base.kind === 'table') {
     const call = (whereReady ? w!.baseCall : null) ?? o?.call ?? null
     const joinCall = (whereReady ? w!.joinCall : null) ?? o?.joinCall ?? null
     if (!j) {
-      const filter = { ...(whereReady ? { where: w!.text } : {}), alias: call, ...(orderReady ? { orderBy: o!.items } : {}) }
+      const filter = { ...(whereReady ? { where: w!.text } : {}), alias: call, ...(orderRows ? { orderBy: o!.items } : {}) }
       out.filtered = {
         key: `${version}␟table␟${shape.base.table.name}␟${JSON.stringify(filter)}`,
         kind: 'table',
@@ -57,9 +95,39 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
         filter,
       }
     } else if (out.join?.kind === 'join') {
-      const join = { ...out.join.join, ...(whereReady ? { where: w!.text } : {}), leftAlias: call, rightAlias: joinCall, ...(orderReady ? { orderBy: o!.items } : {}) }
+      const join = { ...out.join.join, ...(whereReady ? { where: w!.text } : {}), leftAlias: call, rightAlias: joinCall, ...(orderRows ? { orderBy: o!.items } : {}) }
       out.filtered = { key: `${version}␟join␟${JSON.stringify(join)}`, kind: 'join', join }
     }
+  }
+  // GROUP BY: 기준을 다 썼고, WHERE를 썼다면 WHERE도 끝났을 때. HAVING은 끝났을 때만 함께 보낸다.
+  const g = shape.group
+  const whereWaiting = !!w && (!w.complete || !!w.blocked)
+  if (g && g.complete && !g.blocked && !whereWaiting && shape.base.kind === 'table') {
+    const call = g.call ?? (whereReady ? w!.baseCall : null) ?? null
+    const having = g.having && g.having.complete && !g.having.blocked && g.having.text ? g.having.text : null
+    let group: GroupSampleRequest | null = null
+    const common = {
+      ...(whereReady ? { where: w!.text } : {}),
+      groupBy: g.keys,
+      aggregates: g.aggregates,
+      ...(having ? { having } : {}),
+      ...(orderReady ? { orderBy: o!.items } : {}),
+    }
+    if (!j) {
+      group = { left: shape.base.table.name, leftAlias: call, ...common }
+    } else if (out.join?.kind === 'join') {
+      group = {
+        left: shape.base.table.name,
+        right: out.join.join.right,
+        leftColumn: out.join.join.leftColumn,
+        rightColumn: out.join.join.rightColumn,
+        joinKind: j.kind,
+        leftAlias: call,
+        rightAlias: g.joinCall ?? (whereReady ? w!.joinCall : null) ?? null,
+        ...common,
+      }
+    }
+    if (group) out.grouped = { key: `${version}␟group␟${JSON.stringify(group)}`, kind: 'group', group }
   }
   return out
 }
@@ -73,10 +141,10 @@ const LOADING = { status: 'loading' } as const
  * 늦게 온 옛 응답은 자기 키에만 저장되므로 지금 화면을 덮지 않는다.
  */
 export function useSamples(shape: QueryShape, enabled: boolean, version: number): Samples {
-  const [cache, setCache] = useState<ReadonlyMap<string, Load<TableSample | JoinSample>>>(() => new Map())
+  const [cache, setCache] = useState<ReadonlyMap<string, Load<TableSample | JoinSample | GroupSample | DmlPreview>>>(() => new Map())
   const inflight = useRef(new Set<string>())
   const wanted = requestsFor(shape, version)
-  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered].filter((r): r is Request => !!r)
+  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview].filter((r): r is Request => !!r)
   const missing = keys.filter((r) => !cache.has(r.key))
   const missingSignature = missing.map((r) => r.key).join('\n')
 
@@ -86,8 +154,16 @@ export function useSamples(shape: QueryShape, enabled: boolean, version: number)
       for (const r of missing) {
         if (inflight.current.has(r.key)) continue
         inflight.current.add(r.key)
-        const promise: Promise<TableSample | JoinSample> =
-          r.kind === 'join' ? sampleJoin(r.join) : r.filter ? sampleTable(r.table, r.filter) : sampleTable(r.table)
+        const promise: Promise<TableSample | JoinSample | GroupSample | DmlPreview> =
+          r.kind === 'join'
+            ? sampleJoin(r.join)
+            : r.kind === 'dml'
+              ? previewDml(r.dml)
+              : r.kind === 'group'
+              ? sampleGroup(r.group)
+              : r.filter
+                ? sampleTable(r.table, r.filter)
+                : sampleTable(r.table)
         promise
           .then((data) => setCache((prev) => new Map(prev).set(r.key, { status: 'ready', data })))
           .catch((e: unknown) =>
@@ -117,5 +193,7 @@ export function useSamples(shape: QueryShape, enabled: boolean, version: number)
     right: read<TableSample>(wanted.right),
     join: read<JoinSample>(wanted.join),
     filtered: read<TableSample | JoinSample>(wanted.filtered),
+    grouped: read<GroupSample>(wanted.grouped),
+    preview: read<DmlPreview>(wanted.preview),
   }
 }

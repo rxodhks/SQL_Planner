@@ -1,8 +1,8 @@
 import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import type { JoinSample, TableInfo, TableSample } from '../api'
+import type { DmlPreview, GroupSample, JoinSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
-import type { JoinKind, JoinShape, OrderShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
+import type { DmlShape, GroupShape, JoinKind, JoinShape, OrderShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
 import type { Load, Samples } from './useSamples'
 
 const t = (name: string, ...cols: string[]): TableInfo => ({ name, columns: cols.map((c) => ({ name: c, type: 'VARCHAR' })) })
@@ -38,7 +38,7 @@ const select = (
   join: JoinShape | null = null,
   note: string | null = null,
   where: WhereShape | null = null,
-  more: { order?: OrderShape | null; picked?: Picked | null } = {},
+  more: { order?: OrderShape | null; picked?: Picked | null; group?: GroupShape | null } = {},
 ): QueryShape => ({
   state: 'select',
   base,
@@ -46,13 +46,14 @@ const select = (
   where,
   order: more.order ?? null,
   picked: more.picked ?? null,
+  group: more.group ?? null,
   note,
 })
 const joined = (kind: JoinKind): QueryShape =>
   select(table(ORDERS, 'o'), { kind, table: table(CUSTOMERS, 'c'), on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null })
 
-const none: Samples = { base: idle, right: idle, join: idle, filtered: idle }
-const all: Samples = { base: ready(ordersSample), right: ready(customersSample), join: ready(joinSample), filtered: idle }
+const none: Samples = { base: idle, right: idle, join: idle, filtered: idle, grouped: idle, preview: idle }
+const all: Samples = { base: ready(ordersSample), right: ready(customersSample), join: ready(joinSample), filtered: idle, grouped: idle, preview: idle }
 
 const show = (shape: QueryShape, samples: Samples = none, connected = true) =>
   render(<ChangeCanvas shape={shape} samples={samples} connected={connected} />)
@@ -400,5 +401,207 @@ describe('ChangeCanvas ORDER BY', () => {
     }
     show({ ...joined('FULL'), order: o() } as QueryShape, { ...all, filtered: ready(ranked) })
     expect(rowsOf('합쳐진 테이블 FULL JOIN 결과').map((r) => cells(r)[0])).toEqual(['1003', '1001', '1002', 'NULL'])
+  })
+})
+
+describe('ChangeCanvas GROUP BY', () => {
+  const g = (extra: Partial<GroupShape> = {}): GroupShape => ({
+    keys: ['o.CUSTOMER_ID'],
+    aggregates: ['COUNT(*)', 'SUM(o.ORDER_ID)'],
+    having: null,
+    complete: true,
+    blocked: null,
+    implicit: false,
+    call: 'o',
+    joinCall: null,
+    ...extra,
+  })
+  const grouped: GroupSample = {
+    left: { table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'] },
+    right: null,
+    keys: ['o.CUSTOMER_ID'],
+    aggregates: ['COUNT(*)', 'SUM(o.ORDER_ID)'],
+    totalGroups: 5,
+    groups: [
+      { keys: ['C01'], values: [12, 99], size: 12, keep: null, members: [['1001', 'C01'], ['1004', 'C01']] },
+      { keys: ['C02'], values: [3, 7], size: 3, keep: null, members: [['1002', 'C02']] },
+    ],
+  }
+  const withGroup = (f: Samples['grouped']): Samples => ({ ...none, base: ready(ordersSample), grouped: f })
+
+  it('대표 행을 그룹끼리 모아 같은 색으로, 아래에 그룹마다 한 행', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { group: g() }), withGroup(ready(grouped)))
+    const members = rowsOf('ORDERS 대표 행')
+    expect(members.map(cells)).toEqual([
+      ['1001', 'C01'],
+      ['1004', 'C01'],
+      ['1002', 'C02'],
+    ])
+    expect(members.map((r) => r.className.match(/grp-\d/)?.[0])).toEqual(['grp-0', 'grp-0', 'grp-1'])
+    const result = screen.getByRole('table', { name: '그룹 결과' })
+    expect(within(result).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['o.CUSTOMER_ID', 'COUNT(*)', 'SUM(o.ORDER_ID)', '모인 행'])
+    const rows = rowsOf('그룹 결과')
+    expect(rows.map(cells)).toEqual([
+      ['C01', '12', '99', '12행 → 1행'],
+      ['C02', '3', '7', '3행 → 1행'],
+    ])
+    expect(rows.map((r) => r.className.match(/grp-\d/)?.[0])).toEqual(['grp-0', 'grp-1'])
+    expect(screen.getByText('GROUP BY: 전체 5개 그룹 중 2개를 보여 줍니다. 그룹 결과는 전체 데이터로 계산한 값입니다')).toBeInTheDocument()
+  })
+
+  it('HAVING에서 빠지는 그룹은 흐리게 지운다', () => {
+    const having = { ...grouped, groups: [{ ...grouped.groups[0], keep: true }, { ...grouped.groups[1], keep: false }] }
+    show(select(table(ORDERS, 'o'), null, null, null, { group: g({ having: { text: 'COUNT(*) > 5', complete: true, blocked: null } }) }), withGroup(ready(having)))
+    expect(rowsOf('그룹 결과')[1].className).toContain('dropped')
+    expect(screen.getByText('HAVING: 보여 준 그룹 2개 중 1개가 빠졌습니다')).toBeInTheDocument()
+  })
+
+  it('집계만 쓰면 모든 행이 한 그룹으로', () => {
+    const one: GroupSample = { ...grouped, keys: [], aggregates: ['COUNT(*)'], totalGroups: 1, groups: [{ keys: [], values: [40], size: 40, keep: null, members: [['1001', 'C01']] }] }
+    show(select(table(ORDERS, 'o'), null, null, null, { group: g({ keys: [], aggregates: ['COUNT(*)'], implicit: true }) }), withGroup(ready(one)))
+    expect(within(screen.getByRole('table', { name: '그룹 결과' })).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['COUNT(*)', '모인 행'])
+    expect(screen.getByText('집계 함수만 있어 모든 행(40행)이 한 행으로 접힙니다')).toBeInTheDocument()
+  })
+
+  it('쓰는 중·막힌 단어·불러오는 중·DB 오류', () => {
+    const cases: [GroupShape, Samples['grouped'], string][] = [
+      [g({ complete: false }), idle, 'GROUP BY 기준 입력 대기'],
+      [g({ blocked: 'NEXTVAL' }), idle, '데이터를 바꿀 수 있는 기준(NEXTVAL)은 입력 중에 미리 실행하지 않습니다. 실행 버튼으로 확인하세요'],
+      [g(), { status: 'loading' }, '같은 값끼리 모으는 중'],
+      [g(), { status: 'error', error: 'ORA-00979: not a GROUP BY expression' }, 'GROUP BY를 아직 확인할 수 없습니다: ORA-00979: not a GROUP BY expression'],
+    ]
+    for (const [group, f, text] of cases) {
+      const { unmount } = show(select(table(ORDERS, 'o'), null, null, null, { group }), withGroup(f))
+      expect(screen.getByText(text)).toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it('조인이면 합쳐진 테이블의 행을 그룹끼리 모은다', () => {
+    const joinedGroups: GroupSample = {
+      left: { table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'] },
+      right: { table: 'CUSTOMERS', columns: ['CUSTOMER_ID', 'NAME'] },
+      keys: ['c.NAME'],
+      aggregates: ['COUNT(*)'],
+      totalGroups: 1,
+      groups: [{ keys: ['김하늘'], values: [2], size: 2, keep: null, members: [['1001', 'C01', 'C01', '김하늘'], ['1004', 'C01', 'C01', '김하늘']] }],
+    }
+    show({ ...joined('INNER'), group: g({ keys: ['c.NAME'], aggregates: ['COUNT(*)'], joinCall: 'c' }) } as QueryShape, { ...all, grouped: ready(joinedGroups) })
+    const rows = rowsOf('합쳐진 테이블 INNER JOIN 결과')
+    expect(rows.map(cells)).toEqual([
+      ['1001', 'C01', 'C01', '김하늘'],
+      ['1004', 'C01', 'C01', '김하늘'],
+    ])
+    expect(rows.every((r) => r.className.includes('grp-0'))).toBe(true)
+    expect(rowsOf('그룹 결과').map(cells)).toEqual([['김하늘', '2', '2행 → 1행']])
+  })
+
+  it('GROUP BY와 함께 쓴 ORDER BY는 그룹 순서로 알린다', () => {
+    const order: OrderShape = { text: 'COUNT(*) DESC', items: [{ expr: 'COUNT(*)', dir: 'DESC', nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null }
+    show(select(table(ORDERS, 'o'), null, null, null, { group: g(), order }), withGroup(ready(grouped)))
+    expect(screen.getByText('그룹을 ORDER BY COUNT(*) DESC 순서로 놓았습니다')).toBeInTheDocument()
+    expect(screen.queryByText('순서를 정하는 중')).not.toBeInTheDocument()
+  })
+
+  it('WHERE와 함께면 조건에 맞는 행만 모았다고 알린다', () => {
+    const where: WhereShape = { text: 'o.ORDER_ID > 1', complete: true, blocked: null, baseCall: 'o', joinCall: null }
+    show(select(table(ORDERS, 'o'), null, null, where, { group: g() }), { ...withGroup(ready(grouped)), filtered: ready({ ...ordersSample, keep: [false, true, true] }) })
+    expect(screen.getByText('WHERE 조건에 맞는 행만 그룹으로 모았습니다')).toBeInTheDocument()
+    expect(screen.queryByText(/조건에 맞지 않아 빠졌습니다/)).not.toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas 데이터 변경 미리보기', () => {
+  const dml = (extra: Partial<DmlShape> = {}): DmlShape => ({
+    state: 'dml',
+    kind: 'DELETE',
+    table: table(ORDERS, 'o'),
+    call: 'o',
+    where: { text: "o.CUSTOMER_ID = 'C99'", complete: true, blocked: null },
+    sets: [],
+    columns: [],
+    values: [],
+    select: null,
+    complete: true,
+    blocked: null,
+    ...extra,
+  })
+  const preview = (p: Partial<DmlPreview>): Samples => ({
+    ...none,
+    preview: ready({ kind: 'DELETE', table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], before: [], after: [], changed: [], omitted: [], total: 0, whole: false, ...p }),
+  })
+  const run = '실행 버튼을 눌러야 실제로 반영됩니다'
+
+  it('DELETE: 지워질 행을 빨갛게', () => {
+    show(dml(), preview({ before: [['1003', 'C99']], total: 1 }))
+    const rows = rowsOf('ORDERS 지워질 행')
+    expect(rows.map(cells)).toEqual([['1003', 'C99']])
+    expect(rows[0].className).toContain('tone-delete')
+    expect(screen.getByText(`1행이 삭제됩니다. ${run}`)).toBeInTheDocument()
+  })
+
+  it('조건 없는 DELETE는 모든 행이라고 경고한다', () => {
+    show(dml({ where: null }), preview({ before: [['1001', 'C01']], total: 40, whole: true }))
+    const warn = screen.getByText(`WHERE가 없어 모든 행(40행)이 삭제됩니다. ${run} (그중 1행을 보여 줍니다)`)
+    expect(warn.className).toBe('live-error')
+  })
+
+  it('UPDATE: 바뀌는 칸에 전 → 후를 노랗게', () => {
+    show(
+      dml({ kind: 'UPDATE', sets: [{ column: 'CUSTOMER_ID', expr: "'C01'" }] }),
+      preview({ kind: 'UPDATE', before: [['1003', 'C99']], after: [['1003', 'C01']], changed: ['CUSTOMER_ID'], total: 1 }),
+    )
+    const row = rowsOf('ORDERS 바뀔 행')[0]
+    expect(row.className).toContain('tone-change')
+    const [, changed] = within(row).getAllByRole('cell')
+    expect(changed.textContent).toBe('C99 → C01')
+    expect(changed.className).toContain('changed')
+    expect(screen.getByText(`1행이 바뀝니다. ${run}`)).toBeInTheDocument()
+  })
+
+  it('INSERT: 들어갈 행을 초록으로, 값을 주지 않은 칸은 기본값', () => {
+    show(
+      dml({ kind: 'INSERT', where: null, columns: ['ORDER_ID'], values: [['1005']] }),
+      preview({ kind: 'INSERT', after: [['1005', null]], omitted: ['CUSTOMER_ID'], total: 1 }),
+    )
+    const row = rowsOf('ORDERS 추가될 행')[0]
+    expect(row.className).toContain('tone-insert')
+    expect(cells(row)).toEqual(['1005', '기본값'])
+    expect(screen.getByText(`1행이 추가됩니다. ${run}`)).toBeInTheDocument()
+  })
+
+  it('바뀌는 행이 없으면 그렇게 알린다', () => {
+    show(dml(), preview({ total: 0 }))
+    expect(screen.getByText('조건에 맞는 행이 없어 바뀌는 것이 없습니다')).toBeInTheDocument()
+  })
+
+  it('쓰는 중·막힌 단어·찾는 중·오류·없는 테이블', () => {
+    const cases: [DmlShape, Samples, string][] = [
+      [dml({ complete: false }), none, '바뀔 행을 보려면 문장을 마저 쓰세요'],
+      [dml({ blocked: 'NEXTVAL' }), none, '데이터를 바꿀 수 있는 식(NEXTVAL)이 있어 미리 보여 주지 않습니다. 실행 버튼으로 확인하세요'],
+      [dml(), { ...none, preview: { status: 'loading' } }, '바뀔 행을 찾는 중'],
+      [dml(), { ...none, preview: { status: 'error', error: 'Column "X" not found' } }, '미리보기를 아직 만들 수 없습니다: Column "X" not found'],
+      [dml({ table: { kind: 'unknown', text: 'ordrs' }, complete: false }), none, '테이블 목록에 없는 이름'],
+    ]
+    for (const [shape, samples, text] of cases) {
+      const { unmount } = show(shape, samples)
+      expect(screen.getByText(text)).toBeInTheDocument()
+      unmount()
+    }
+  })
+
+  it('문장 종류가 바뀌면 표를 통째로 바꿔 이전 행이 섞이지 않는다', () => {
+    const { rerender } = show(
+      dml({ kind: 'UPDATE', sets: [{ column: 'CUSTOMER_ID', expr: "'X'" }] }),
+      preview({ kind: 'UPDATE', before: [['1001', 'C01']], after: [['1001', 'X']], changed: ['CUSTOMER_ID'], total: 1 }),
+    )
+    rerender(
+      <ChangeCanvas
+        shape={dml({ kind: 'INSERT', where: null, values: [['9', "'C9'"]] })}
+        samples={preview({ kind: 'INSERT', after: [['9', 'C9']], total: 1 })}
+        connected
+      />,
+    )
+    expect(rowsOf('ORDERS 추가될 행').map(cells)).toEqual([['9', 'C9']])
   })
 })

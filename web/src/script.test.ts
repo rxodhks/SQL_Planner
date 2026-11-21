@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { pieceAt, sourceLine, splitScript, toRunnable } from './script'
+import { dangerOf, pieceAt, sourceLine, splitScript, toRunnable } from './script'
 
 const texts = (doc: string) => splitScript(doc).map((p) => p.text)
 
@@ -147,5 +147,28 @@ describe('sourceLine: 컴파일 오류 줄 번호를 입력창 줄로', () => {
   it('프로그램을 만드는 문장이 아니면 null', () => {
     expect(sourceLine(splitScript('BEGIN NULL; END;')[0])).toBeNull()
     expect(sourceLine(splitScript('SELECT 1 FROM dual')[0])).toBeNull()
+  })
+})
+
+describe('dangerOf: 실행 전에 확인할 문장', () => {
+  it('DROP·TRUNCATE는 되돌릴 수 없다고 알린다', () => {
+    expect(dangerOf('DROP TABLE orders')).toBe('DROP TABLE orders: 지운 것은 롤백으로 되돌릴 수 없습니다')
+    expect(dangerOf('  truncate table orders')).toBe('TRUNCATE TABLE orders: 모든 행이 지워지며 롤백으로 되돌릴 수 없습니다')
+    expect(dangerOf('DROP TABLE IF EXISTS h2_orders')).toBe('DROP TABLE h2_orders: 지운 것은 롤백으로 되돌릴 수 없습니다')
+  })
+
+  it('WHERE 없는 DELETE·UPDATE는 모든 행에 적용된다고 알린다', () => {
+    expect(dangerOf('DELETE FROM orders')).toBe('DELETE FROM orders: WHERE가 없어 모든 행이 지워집니다')
+    expect(dangerOf("UPDATE orders SET amount = (SELECT MAX(x) FROM t WHERE y = 1)")).toBe(
+      'UPDATE orders: WHERE가 없어 모든 행이 바뀝니다',
+    )
+  })
+
+  it('조건이 있거나 다른 문장이면 묻지 않는다', () => {
+    expect(dangerOf('DELETE FROM orders WHERE order_id = 1')).toBeNull()
+    expect(dangerOf("UPDATE orders SET note = 'DROP TABLE x' WHERE id = 1")).toBeNull()
+    expect(dangerOf('SELECT * FROM orders -- DROP TABLE orders')).toBeNull()
+    expect(dangerOf('CREATE TABLE t (x NUMBER)')).toBeNull()
+    expect(dangerOf("BEGIN DELETE FROM t; END;")).toBeNull()
   })
 })

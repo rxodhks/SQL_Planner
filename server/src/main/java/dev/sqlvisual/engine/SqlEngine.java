@@ -46,4 +46,9 @@ public interface SqlEngine {
     default String firstRows(String quotedTable, int n) {
         return "(SELECT * FROM " + quotedTable + " WHERE ROWNUM <= " + n + ")";
     }
+
+    /** 한 행짜리 테이블. 오라클·H2는 DUAL. */
+    default String oneRow() {
+        return "DUAL";
+    }
 }

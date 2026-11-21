@@ -303,3 +303,62 @@
     transition: none;
   }
 }
+
+/* GROUP BY: 같은 그룹은 같은 색 띠로 묶이고, 그룹 결과의 같은 색 행으로 접힌다. */
+.live-table tr[class*='grp-'] td:first-child {
+  box-shadow: inset 3px 0 0 var(--grp);
+}
+
+.live-table tr[class*='grp-'] td {
+  background: color-mix(in srgb, var(--grp) 9%, transparent);
+}
+
+.live-table tr.grp-0 {
+  --grp: #6f9cf5;
+}
+
+.live-table tr.grp-1 {
+  --grp: #e3a95b;
+}
+
+.live-table tr.grp-2 {
+  --grp: #6cc59a;
+}
+
+.live-table tr.grp-3 {
+  --grp: #c38ae8;
+}
+
+/* HAVING에서 빠지는 그룹 */
+.live-table tr.dropped td {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
+/* 데이터 변경 미리보기: 지워질 행(빨강), 바뀔 행(노랑), 추가될 행(초록) */
+.live-table tr.tone-delete td {
+  background: rgba(232, 98, 98, 0.12);
+  color: #f0a3a3;
+  text-decoration: line-through;
+  text-decoration-color: rgba(240, 163, 163, 0.6);
+}
+
+.live-table tr.tone-change td {
+  background: rgba(227, 186, 91, 0.08);
+}
+
+.live-table tr.tone-change td.changed {
+  background: rgba(227, 186, 91, 0.2);
+  color: #f1cf7e;
+  font-weight: 600;
+}
+
+.live-table tr.tone-insert td {
+  background: rgba(108, 197, 154, 0.13);
+  color: #a6e3c5;
+}
+
+.live-table tr.tone-insert td.default {
+  color: var(--text-muted);
+  font-style: italic;
+}

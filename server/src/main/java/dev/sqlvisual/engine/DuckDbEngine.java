@@ -47,6 +47,11 @@ public class DuckDbEngine extends JdbcEngine {
     }
 
     @Override
+    public String oneRow() {
+        return "(SELECT 1 AS \"SQLP_ONE\")";
+    }
+
+    @Override
     public String firstRows(String quotedTable, int n) {
         return "(SELECT * FROM " + quotedTable + " LIMIT " + n + ")";
     }

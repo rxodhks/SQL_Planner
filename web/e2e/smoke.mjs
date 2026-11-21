@@ -71,16 +71,28 @@ async function setSql(sql) {
   await page.keyboard.insertText(sql)
 }
 
+/** 응답을 기다린다. 기다리기 전에 실패해도 처리되지 않은 거부로 실행 전체가 멈추지 않게 한다. */
+function waitQuery() {
+  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
+  response.catch(() => {})
+  return response
+}
+
+/** 실행한다. DROP 등으로 실행 확인 창이 뜨면 '그래도 실행'을 누른다(이 호출 안에서만 본다). */
 async function run(sql, how = 'button') {
   await setSql(sql)
-  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
-  try {
-    if (how === 'button') await tools.getByRole('button', { name: '실행', exact: true }).click()
-    else await page.keyboard.press('Control+Enter')
-  } catch (e) {
-    // 기다리던 응답이 나중에 시간 초과로 실패하며 전체 실행을 멈추지 않게 한다.
-    response.catch(() => {})
-    throw e
+  const response = waitQuery()
+  let answered = false
+  response.then(() => (answered = true), () => (answered = true))
+  if (how === 'button') await tools.getByRole('button', { name: '실행', exact: true }).click()
+  else await page.keyboard.press('Control+Enter')
+  const confirm = page.getByRole('alertdialog', { name: '실행 확인' })
+  for (const until = Date.now() + 30000; !answered && Date.now() < until; ) {
+    if (await confirm.isVisible()) {
+      await confirm.getByRole('button', { name: '그래도 실행' }).click()
+      break
+    }
+    await page.waitForTimeout(50)
   }
   await response
   await page.waitForTimeout(150)
@@ -255,7 +267,7 @@ await check('H2: 관계로 JOIN 쓰기 → 실행하면 짝 없는 행이 NULL',
   await panel.getByRole('button', { name: '이 관계로 JOIN 쓰기' }).click()
   const sql = await editor.innerText()
   expect(sql.includes('FROM R_ORDERS r') && sql.includes('LEFT JOIN R_CUSTOMERS r2 ON r.CUSTOMER_ID = r2.CUSTOMER_ID'), sql)
-  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
+  const response = waitQuery()
   await tools.getByRole('button', { name: '실행', exact: true }).click()
   await response
   await page.waitForTimeout(150)
@@ -361,6 +373,66 @@ await check('H2: ORDER BY를 쓰면 행이 DB가 정한 순서로, SELECT 컬럼
   await canvas.getByText('ORDER BY 2: SELECT에 2번째 항목이 없습니다').waitFor({ timeout: 10000 })
 })
 
+await check('H2: GROUP BY를 쓰면 같은 값끼리 모이고 그룹마다 한 행, HAVING은 빠지는 그룹을 지움', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT SUBSTR(o.CUSTOMER_ID, 1, 2) AS grp, COUNT(*) FROM R_ORDERS o GROUP BY SUBSTR(o.CUSTOMER_ID, 1, 2)')
+  await canvas.getByText(/GROUP BY: 전체 2개 그룹 중 2개를 보여 줍니다/).waitFor({ timeout: 10000 })
+  await page.waitForTimeout(600)
+  const result = canvas.getByRole('table', { name: '그룹 결과' })
+  const rows = await result.locator('tbody tr').allInnerTexts()
+  expect(rows.length === 2 && rows[0].includes('C0') && rows[0].includes('9행 → 1행') && rows[1].includes('C9'), [JSON.stringify(rows), ...sampleLog].join('\n'))
+  const members = await canvas.getByRole('table', { name: 'R_ORDERS 대표 행' }).locator('tbody tr').evaluateAll((trs) => trs.map((tr) => tr.className))
+  expect(members.length === 4 && members.slice(0, 3).every((c) => c.includes('grp-0')) && members[3].includes('grp-1'), JSON.stringify(members))
+  await shot('02i-live-group')
+
+  await page.keyboard.type(' HAVING COUNT(*) > 1', { delay: 10 })
+  if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
+  await canvas.getByText('HAVING: 보여 준 그룹 2개 중 1개가 빠졌습니다').waitFor({ timeout: 10000 })
+  const dropped = await result.locator('tbody tr.dropped').innerText()
+  expect(dropped.includes('C9'), dropped)
+
+  await setSql('SELECT COUNT(*) FROM R_ORDERS')
+  await canvas.getByText('집계 함수만 있어 모든 행(10행)이 한 행으로 접힙니다').waitFor({ timeout: 10000 })
+})
+
+await check('H2: INSERT·UPDATE·DELETE는 입력 중 바뀔 행만 미리 보여 주고 데이터는 그대로', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql("DELETE FROM R_ORDERS WHERE CUSTOMER_ID = 'C99'")
+  await canvas.getByText('1행이 삭제됩니다. 실행 버튼을 눌러야 실제로 반영됩니다').waitFor({ timeout: 10000 })
+  const del = await canvas.getByRole('table', { name: 'R_ORDERS 지워질 행' }).locator('tbody tr').allInnerTexts()
+  expect(del.length === 1 && del[0].includes('10'), JSON.stringify(del))
+  await shot('02j-preview-delete')
+
+  await setSql("UPDATE R_ORDERS o SET CUSTOMER_ID = 'X' || o.CUSTOMER_ID WHERE o.ORDER_ID <= 2")
+  await canvas.getByText('2행이 바뀝니다. 실행 버튼을 눌러야 실제로 반영됩니다').waitFor({ timeout: 10000 })
+  const changed = await canvas.getByRole('table', { name: 'R_ORDERS 바뀔 행' }).locator('td.changed').allInnerTexts()
+  expect(changed.includes('C01 → XC01') && changed.includes('C02 → XC02'), JSON.stringify(changed))
+  await shot('02k-preview-update')
+
+  await setSql('INSERT INTO R_ORDERS (ORDER_ID) VALUES (11), (12)')
+  await canvas.getByText('2행이 추가됩니다. 실행 버튼을 눌러야 실제로 반영됩니다').waitFor({ timeout: 10000 })
+  const added = await canvas.getByRole('table', { name: 'R_ORDERS 추가될 행' }).locator('tbody tr').allInnerTexts()
+  expect(added.length === 2 && added.every((r) => r.includes('기본값')), JSON.stringify(added))
+
+  await run('SELECT COUNT(*) AS N, MIN(CUSTOMER_ID) AS FIRST_ID FROM R_ORDERS')
+  const r = await cellTexts(0)
+  expect(r[1] === '10' && r[2] === 'C01', `미리보기 뒤 데이터: ${r.join('|')}`)
+})
+
+await check('H2: WHERE 없는 DELETE는 실행 전에 묻고, 취소하면 아무것도 바뀌지 않음', async () => {
+  await setSql('DELETE FROM R_ORDERS')
+  await tools.getByRole('button', { name: '실행', exact: true }).click()
+  const dialog = page.getByRole('alertdialog', { name: '실행 확인' })
+  await dialog.waitFor({ timeout: 5000 })
+  const text = await dialog.innerText()
+  expect(text.includes('WHERE가 없어 모든 행이 지워집니다'), text)
+  await shot('02l-confirm-delete')
+  await dialog.getByRole('button', { name: '취소' }).click()
+  await resultPanel.getByText('실행을 취소했습니다').waitFor({ timeout: 5000 })
+  await run('SELECT COUNT(*) AS N FROM R_ORDERS')
+  expect((await cellTexts(0))[1] === '10', '취소했는데 행이 지워짐')
+})
+
 await check('H2: 데이터를 바꿀 수 있는 조건은 입력 중에 실행하지 않음', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('SELECT * FROM R_ORDERS o WHERE o.ORDER_ID IN (SELECT ORDER_ID FROM FINAL TABLE (DELETE FROM R_ORDERS))')
@@ -454,6 +526,14 @@ await check('DuckDB: UTF-8 CSV 가져와 집계', async () => {
   expect(r.join('|') === '1|부산|20' || r.join('|') === '1|서울|15', `집계: ${r.join('|')}`)
 })
 
+await check('DuckDB: INSERT 미리보기(한 행짜리 테이블 없이 값 계산)', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('INSERT INTO sales VALUES (2001, 2001 % 3, 2001 * 1.5)')
+  await canvas.getByText('1행이 추가됩니다. 실행 버튼을 눌러야 실제로 반영됩니다').waitFor({ timeout: 10000 })
+  const row = await canvas.locator('table[aria-label$="추가될 행"] tbody tr').first().innerText()
+  expect(row.includes('2001') && row.includes('3001.5'), row)
+})
+
 // ── 3. 실제 오라클 ────────────────────────────────────────────────
 await check('틀린 비밀번호 → ORA-01017, 창 유지, 이전 엔진 유지', async () => {
   const dialog = await switchEngine(/^오라클/, async (d) => {
@@ -538,6 +618,30 @@ await check('오라클: JOIN 뒤 WHERE도 DB가 판정', async () => {
   expect(/대표 행/.test(status) && !status.includes('확인할 수 없습니다'), [status, ...sampleLog].join('\n'))
 })
 
+await check('오라클: 조인 + GROUP BY + ORDER BY 2 — 그룹 결과는 전체 데이터, 순서는 DB', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT c.city, COUNT(*), SUM(o.amount) FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id GROUP BY c.city ORDER BY 2 DESC, 1')
+  await canvas.getByText(/GROUP BY: 전체 \d+개 그룹 중 \d+개를 보여 줍니다/).waitFor({ timeout: 15000 })
+  await page.waitForTimeout(600)
+  const rows = await canvas.getByRole('table', { name: '그룹 결과' }).locator('tbody tr').allInnerTexts()
+  // 서울(C01) 주문이 2건으로 가장 많다.
+  expect(rows.length >= 2 && rows[0].includes('서울') && rows[0].includes('2행 → 1행'), [JSON.stringify(rows), ...sampleLog].join('\n'))
+  const combined = await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).locator('tbody tr.grp-0').count()
+  expect(combined === 2, `서울 그룹 대표 행 ${combined}개`)
+  await shot('05d-oracle-group')
+})
+
+await check('오라클: UPDATE 미리보기 — 오라클 함수로 새 값을 계산, 데이터는 그대로', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql("UPDATE orders o SET amount = ROUND(o.amount * 1.1) WHERE o.customer_id = 'C01'")
+  await canvas.getByText('2행이 바뀝니다. 실행 버튼을 눌러야 실제로 반영됩니다').waitFor({ timeout: 15000 })
+  const changed = await canvas.locator('table[aria-label$="바뀔 행"] td.changed').allInnerTexts()
+  expect(changed.some((c) => c === '52000 → 57200') && changed.some((c) => c === '31000 → 34100'), JSON.stringify(changed))
+  await shot('05e-oracle-preview-update')
+  await run("SELECT amount FROM orders WHERE order_id = 1001")
+  expect((await cellTexts(0))[1] === '52000', '미리보기가 데이터를 바꿈')
+})
+
 await check('오라클: ORDER BY 순서도 DB가 정함(NULL은 오라클 기본대로 뒤)', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id ORDER BY c.city')
@@ -591,6 +695,12 @@ await check('PL/SQL: 스크립트 실행(F5)으로 SET·프로시저·/·EXEC·S
     ].join('\n'),
   )
   await page.keyboard.press('F5')
+  // 스크립트 끝의 DROP PROCEDURE 때문에 실행 전에 한 번 묻는다.
+  const confirm = page.getByRole('alertdialog', { name: '실행 확인' })
+  await confirm.waitFor({ timeout: 5000 })
+  const asked = await confirm.innerText()
+  expect(asked.includes('DROP PROCEDURE add_order'), asked)
+  await confirm.getByRole('button', { name: '그래도 실행' }).click()
   const summary = resultPanel.getByText(/6개 문장을 모두 실행했습니다|오류로 멈췄습니다/)
   await summary.waitFor({ timeout: 20000 })
   const text = (await resultPanel.innerText()).trim()
@@ -604,7 +714,7 @@ await check('PL/SQL: 스크립트 실행(F5)으로 SET·프로시저·/·EXEC·S
 
 await check('Ctrl+Enter는 커서가 있는 문장만 실행', async () => {
   await setSql('SELECT 1 AS one_a FROM dual;\nSELECT 2 AS two_b FROM dual;')
-  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
+  const response = waitQuery()
   await page.keyboard.press('Control+Enter')
   await response
   await page.waitForTimeout(150)
@@ -639,7 +749,7 @@ await check('선택한 부분만 Ctrl+Enter로 실행', async () => {
   await setSql("SELECT 'A' AS x FROM dual\nSELECT 'B' AS x FROM dual")
   await page.keyboard.press('Control+End')
   await page.keyboard.press('Shift+Home')
-  const response = page.waitForResponse((r) => r.url().endsWith('/api/query'))
+  const response = waitQuery()
   await page.keyboard.press('Control+Enter')
   await response
   await page.waitForTimeout(150)
