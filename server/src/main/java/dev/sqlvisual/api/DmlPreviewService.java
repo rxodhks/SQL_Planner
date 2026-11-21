@@ -258,10 +258,11 @@ public class DmlPreviewService {
     /**
      * before·after: 짝이 맞아 바뀌는 행(앞쪽), deleted: 그 행이 DELETE WHERE로 지워지는지(없으면 null),
      * inserted: 짝이 없어 새로 들어가는 행(테이블 컬럼 순서), omitted: 값을 주지 않은 컬럼.
+     * duplicateTargets: 원본의 두 행 이상과 짝이 맞는 대상 행 수. 0보다 크면 DB가 MERGE를 거부한다(오라클 ORA-30926).
      */
     public record MergePreview(String table, List<String> columns, List<List<Object>> before, List<List<Object>> after,
                                List<Boolean> deleted, List<String> changed, long updatedTotal, Long deletedTotal,
-                               List<List<Object>> inserted, List<String> omitted, long insertedTotal) {
+                               List<List<Object>> inserted, List<String> omitted, long insertedTotal, long duplicateTargets) {
     }
 
     public MergePreview merge(MergeRequest req) {
@@ -293,6 +294,7 @@ public class DmlPreviewService {
         List<Boolean> deleted = null;
         long updatedTotal = 0;
         Long deletedTotal = null;
+        long duplicateTargets = 0;
         if (!sets.isEmpty()) {
             List<String> exprs = new ArrayList<>();
             for (SetItem set : sets) {
@@ -334,6 +336,10 @@ public class DmlPreviewService {
                 }
             }
             updatedTotal = count(engine, "SELECT COUNT(*) FROM (" + inner + ") " + ta);
+            // 대상 한 행에 원본 여러 행이 짝지어지면 어느 값으로 바꿀지 정할 수 없어 DB가 거부한다.
+            String pairs = "SELECT COUNT(*) FROM " + source + " WHERE " + on
+                    + (filtered ? " AND (" + req.updateWhere() + "\n)" : "");
+            duplicateTargets = count(engine, "SELECT COUNT(*) FROM " + target + " WHERE (" + pairs + ") > 1");
             if (deleting) {
                 deletedTotal = count(engine, "SELECT COUNT(*) FROM (" + inner + ") " + ta + " WHERE (" + req.deleteWhere() + "\n)");
             }
@@ -373,7 +379,7 @@ public class DmlPreviewService {
             insertedTotal = count(engine, "SELECT COUNT(*)" + where);
         }
         return new MergePreview(t.name(), columns, before, after, deleted, changed, updatedTotal, deletedTotal, inserted, omitted,
-                insertedTotal);
+                insertedTotal, duplicateTargets);
     }
 
     /** INSERT ALL·FIRST의 INTO 하나. when이 null이면 조건 없음(조건부 문장에서는 ELSE). values가 비면 SELECT 컬럼 그대로. */

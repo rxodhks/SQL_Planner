@@ -867,11 +867,18 @@ function mergeBody(m: MergeShape, samples: Samples) {
     ]
     view = { columns: p.columns, rows: keyed(rows, 'm'), keyColumn: -1, busy: false, error: null }
     const del = p.deletedTotal ? `(그중 ${p.deletedTotal}행은 DELETE WHERE로 지워짐)` : ''
+    if (p.duplicateTargets > 0) {
+      status = {
+        text: `원본의 여러 행과 짝이 맞는 ${name} 행이 ${p.duplicateTargets}행 있어, 어느 값으로 바꿀지 정할 수 없으므로 DB가 MERGE를 거부합니다(오라클 ORA-30926). ON 조건이 대상 한 행에 원본 한 행만 맞도록 고치세요`,
+        tone: 'error',
+      }
+    } else {
     const parts = [
       p.changed.length ? `짝이 맞는 ${p.updatedTotal}행은 바뀌고${del}` : '',
       m.insertValues.length ? `짝이 없는 ${p.insertedTotal}행은 새로 들어갑니다` : '',
     ].filter(Boolean)
     status = { text: `MERGE: ${parts.join(', ')}. ${RUN_NOTE}`, tone: 'info' }
+    }
   } else {
     status = { text: '바뀔 행을 찾는 중', tone: 'wait' }
   }

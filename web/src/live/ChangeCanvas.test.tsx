@@ -1388,13 +1388,22 @@ describe('ChangeCanvas: MERGE·INSERT ALL', () => {
       base: ready(ordersSample),
       change: ready({
         table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], before: [[1, 'A'], [2, 'B']], after: [[1, 'X'], [2, 'D']], deleted: [false, true], changed: ['CUSTOMER_ID'],
-        updatedTotal: 2, deletedTotal: 1, inserted: [[9, 'N']], omitted: [], insertedTotal: 4,
+        updatedTotal: 2, deletedTotal: 1, inserted: [[9, 'N']], omitted: [], insertedTotal: 4, duplicateTargets: 0,
       }),
     })
     const rows = rowsOf('ORDERS MERGE 결과')
     expect(rows.map(cells)).toEqual([['1', 'A → X'], ['2', 'B → D'], ['9', 'N']])
     expect(rows.map((r) => r.className.match(/tone-\w+/)?.[0])).toEqual(['tone-change', 'tone-delete', 'tone-insert'])
     expect(screen.getByText('MERGE: 짝이 맞는 2행은 바뀌고(그중 1행은 DELETE WHERE로 지워짐), 짝이 없는 4행은 새로 들어갑니다. 실행 버튼을 눌러야 실제로 반영됩니다')).toBeInTheDocument()
+  })
+
+  it('MERGE: 대상 한 행에 원본 여러 행이 짝지어지면 DB가 거부한다고', () => {
+    const merge = {
+      state: 'merge', target: T, targetAlias: 't', source: 'customers', sourceSubquery: null, sourceAlias: 's', on: 't.a = s.a',
+      sets: [{ column: 'CUSTOMER_ID', expr: 's.x' }], updateWhere: null, deleteWhere: null, insertColumns: [], insertValues: [], insertWhere: null, complete: true, blocked: null,
+    } as QueryShape
+    show(merge, { ...none, change: ready({ table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], before: [[1, 'A']], after: [[1, 'X']], deleted: null, changed: ['CUSTOMER_ID'], updatedTotal: 3, deletedTotal: null, inserted: [], omitted: [], insertedTotal: 0, duplicateTargets: 2 }) })
+    expect(screen.getByText('원본의 여러 행과 짝이 맞는 ORDERS 행이 2행 있어, 어느 값으로 바꿀지 정할 수 없으므로 DB가 MERGE를 거부합니다(오라클 ORA-30926). ON 조건이 대상 한 행에 원본 한 행만 맞도록 고치세요')).toBeInTheDocument()
   })
 
   it('INSERT FIRST: INTO마다 들어갈 행과 조건', () => {

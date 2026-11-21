@@ -304,6 +304,8 @@ export type MergePreview = {
   inserted: CellValue[][]
   omitted: string[]
   insertedTotal: number
+  /** 원본 두 행 이상과 짝이 맞는 대상 행 수. 0보다 크면 DB가 MERGE를 거부한다(ORA-30926). */
+  duplicateTargets: number
 }
 export const previewMerge = (request: MergeRequest) => call<MergePreview>('/api/preview/merge', 'POST', request)
 

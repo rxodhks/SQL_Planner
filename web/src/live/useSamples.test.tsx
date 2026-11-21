@@ -893,7 +893,7 @@ describe('useSamples: MERGE·INSERT ALL', () => {
   const T = { kind: 'table', table: ORDERS, alias: null } as const
 
   it('MERGE는 바뀌는·지워지는·들어가는 행을 묻는다', async () => {
-    vi.mocked(api.previewMerge).mockResolvedValue({ table: 'ORDERS', columns: [], before: [], after: [], deleted: null, changed: [], updatedTotal: 0, deletedTotal: null, inserted: [], omitted: [], insertedTotal: 0 })
+    vi.mocked(api.previewMerge).mockResolvedValue({ table: 'ORDERS', columns: [], before: [], after: [], deleted: null, changed: [], updatedTotal: 0, deletedTotal: null, inserted: [], omitted: [], insertedTotal: 0, duplicateTargets: 0 })
     const r = await run({
       state: 'merge', target: T, targetAlias: 't', source: 'customers', sourceSubquery: null, sourceAlias: 's', on: 't.a = s.a',
       sets: [{ column: 'b', expr: 's.b' }], updateWhere: null, deleteWhere: null, insertColumns: [], insertValues: ['s.a'], insertWhere: null, complete: true, blocked: null,

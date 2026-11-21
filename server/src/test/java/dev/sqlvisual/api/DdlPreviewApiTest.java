@@ -127,7 +127,8 @@ class DdlPreviewApiTest {
                 .andExpect(jsonPath("$.deletedTotal").value(1))
                 .andExpect(jsonPath("$.insertedTotal").value(1))
                 .andExpect(jsonPath("$.inserted[0][0]").value("C3"))
-                .andExpect(jsonPath("$.inserted[0][1]").value("a3"));
+                .andExpect(jsonPath("$.inserted[0][1]").value("a3"))
+                .andExpect(jsonPath("$.duplicateTargets").value(0));
         call("/api/preview/merge", "{\"target\":\"D_CUSTOMERS\",\"source\":\"D_SRC\",\"on\":\"D_CUSTOMERS.CUSTOMER_ID = D_SRC.CUSTOMER_ID\","
                 + "\"sets\":[{\"column\":\"NAME\",\"expr\":\"D_SRC.NAME\"}]}")
                 .andExpect(status().isOk())
@@ -135,6 +136,16 @@ class DdlPreviewApiTest {
                 .andExpect(jsonPath("$.insertedTotal").value(0))
                 .andExpect(jsonPath("$.deletedTotal").value(org.hamcrest.Matchers.nullValue()));
         assertThat(((Number) manager.current().execute("SELECT COUNT(*) FROM D_CUSTOMERS WHERE NAME IN ('a','b')", 1).rows().get(0).get(0)).intValue()).isEqualTo(2);
+    }
+
+    @Test
+    void mergeWarnsWhenOneTargetRowMatchesManySourceRows() throws Exception {
+        call("/api/preview/merge", "{\"target\":\"D_CUSTOMERS\",\"targetAlias\":\"t\",\"sourceSubquery\":\"SELECT CUSTOMER_ID, AMOUNT FROM D_ORDERS UNION ALL SELECT 'C1', 1 FROM DUAL\","
+                + "\"sourceAlias\":\"s\",\"on\":\"t.CUSTOMER_ID = s.CUSTOMER_ID\",\"sets\":[{\"column\":\"NAME\",\"expr\":\"'x'\"}],"
+                + "\"insertColumns\":[],\"insertValues\":[]}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.updatedTotal").value(3))
+                .andExpect(jsonPath("$.duplicateTargets").value(1));
     }
 
     @Test
