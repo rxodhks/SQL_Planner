@@ -312,6 +312,24 @@ export type InsertMultiRequest = { mode: 'ALL' | 'FIRST'; select: string; branch
 export type InsertMultiPreview = { sourceTotal: number; branches: { table: string; columns: string[]; rows: CellValue[][]; omitted: string[]; total: number }[] }
 export const previewInsertMulti = (request: InsertMultiRequest) => call<InsertMultiPreview>('/api/preview/insert-multi', 'POST', request)
 
+/** 되돌리며 미리보기: 실제로 실행한 뒤 되돌린 결과. exact가 false면 테이블이 커서 행 수만 비교했다. */
+export type Rehearsal = {
+  updateCount: number | null
+  output: string[] | null
+  tables: {
+    table: string
+    columns: string[]
+    added: CellValue[][]
+    removed: CellValue[][]
+    addedCount: number
+    removedCount: number
+    beforeTotal: number
+    afterTotal: number
+    exact: boolean
+  }[]
+}
+export const rehearse = (sql: string, tables: string[]) => call<Rehearsal>('/api/preview/rehearse', 'POST', { sql, tables })
+
 /** 제약을 더할 때 어기는 행(앞쪽)과 그 수 */
 export type ConstraintPreview = { table: string; columns: string[]; rows: CellValue[][]; violating: number; total: number }
 export type ConstraintRequest = {

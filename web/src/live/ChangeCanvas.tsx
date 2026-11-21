@@ -1,5 +1,7 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
-import type { CellValue, GroupSample, JoinSample, LimitSample, SetOpSample, SubquerySample, TableSample, WindowSample } from '../api'
+import { useState } from 'react'
+import { rehearse, type Rehearsal } from '../api'
+import type { CellValue, GroupSample, JoinSample, LimitSample, SetOpSample, SubquerySample, TableInfo, TableSample, WindowSample } from '../api'
 import { whereExample } from '../sqlBuilders'
 import type { InsertMultiShape, MergeShape } from './change'
 import type { DdlConstraint, DdlShape } from './ddl'
@@ -404,10 +406,15 @@ type Props = {
   tablesLoading?: boolean
   /** ON 조건을 기다릴 때 보여 줄 예(찾아 둔 관계로 만든 것) */
   onExample?: string | null
+  /** 커서가 있는 문장(되돌리며 미리보기에 쓴다) */
+  statement?: string | null
+  /** statement가 PL/SQL 블록(BEGIN … END;)이면 true */
+  plsql?: boolean
+  tables?: TableInfo[]
 }
 
 /** 입력에 따라 바로 변하는 캔버스. 구조는 즉시, 값은 대표 행이 오면 채운다. */
-export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null }: Props) {
+export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [] }: Props) {
   return (
     <MotionConfig reducedMotion="user">
       <div className="live-canvas">
@@ -416,10 +423,115 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
         ) : tablesLoading ? (
           <Hint>테이블 목록을 불러오는 중입니다</Hint>
         ) : (
-          body(shape, samples, onExample)
+          <>
+            {body(shape, samples, onExample)}
+            {statement && <Rehearse key={statement} shape={shape} statement={statement} plsql={plsql} tables={tables} />}
+          </>
         )}
       </div>
     </MotionConfig>
+  )
+}
+
+/** 되돌리며 미리보기를 쓸 수 있는 문장인지. ddl이면 쓸 수 없는 이유. */
+function rehearsable(shape: QueryShape, plsql: boolean): { ok: boolean; risky: boolean; reason: string | null } | null {
+  if (plsql) return { ok: true, risky: true, reason: null }
+  if (shape.state === 'dml' || shape.state === 'merge' || shape.state === 'insertMulti') return { ok: shape.complete, risky: false, reason: null }
+  if (shape.state === 'other' && ['BEGIN', 'DECLARE', 'CALL', 'EXEC', 'EXECUTE'].includes(shape.keyword)) return { ok: true, risky: true, reason: null }
+  if (shape.state === 'ddl' && shape.kind !== 'TX') {
+    return { ok: false, risky: false, reason: '구조를 바꾸는 문장은 실행하는 순간 자동으로 커밋되어 되돌리며 미리보기를 할 수 없습니다' }
+  }
+  return null
+}
+
+/** 지켜볼 테이블: 문장이 바꾸는 테이블, PL/SQL·호출이면 문장에 이름이 나온 테이블 */
+function watched(shape: QueryShape, statement: string, tables: TableInfo[]): string[] {
+  const name = (s: Slot) => (s.kind === 'table' ? [s.table.name] : [])
+  if (/^\s*(BEGIN|DECLARE)\b/i.test(statement)) return mentioned(statement, tables)
+  if (shape.state === 'dml') return name(shape.table)
+  if (shape.state === 'merge') return name(shape.target)
+  if (shape.state === 'insertMulti') return [...new Set(shape.branches.flatMap((b) => name(b.table)))]
+  return mentioned(statement, tables)
+}
+
+function mentioned(statement: string, tables: TableInfo[]): string[] {
+  const upper = statement.toUpperCase()
+  return tables.filter((t) => new RegExp(`(^|[^\\w$#"])${t.name.toUpperCase().replace(/[$#]/g, '\\$&')}($|[^\\w$#"])`).test(upper)).map((t) => t.name)
+}
+
+/**
+ * (나) 되돌리며 미리보기: 실제로 실행한 뒤 세이브포인트까지 되돌리고, 늘어난·줄어든 행을 보여 준다.
+ * 기본 미리보기(가)는 실행하지 않고 추정하지만, 이것은 DB가 실제로 한 일을 그대로 보여 준다.
+ */
+function Rehearse({ shape, statement, plsql, tables }: { shape: QueryShape; statement: string; plsql: boolean; tables: TableInfo[] }) {
+  const [state, setState] = useState<{ kind: 'idle' } | { kind: 'confirm' } | { kind: 'running' } | { kind: 'done'; data: Rehearsal } | { kind: 'error'; error: string }>({ kind: 'idle' })
+  const can = rehearsable(shape, plsql)
+  if (!can) return null
+  const run = () => {
+    setState({ kind: 'running' })
+    rehearse(statement, watched(shape, statement, tables)).then(
+      (data) => setState({ kind: 'done', data }),
+      (e: unknown) => setState({ kind: 'error', error: e instanceof Error ? e.message : String(e) }),
+    )
+  }
+  const summary = (d: Rehearsal) => {
+    const parts = d.tables.map((t) =>
+      t.exact
+        ? `${t.table} ${t.beforeTotal}행 → ${t.afterTotal}행, ${t.addedCount}행이 늘고 ${t.removedCount}행이 줄었습니다`
+        : `${t.table} ${t.beforeTotal}행 → ${t.afterTotal}행(행이 많아 행 수만 비교했습니다)`,
+    )
+    const changed = d.tables.some((t) => t.exact && t.addedCount > 0 && t.removedCount > 0) ? '. 값이 바뀐 행은 줄어든 행(이전)과 늘어난 행(이후)에 함께 보입니다' : ''
+    const count = parts.length ? parts.join(' / ') : d.updateCount !== null ? `${d.updateCount}행이 바뀌었습니다` : '실행했습니다'
+    return `실제로 실행해 본 결과(모두 되돌렸습니다): ${count}${changed}`
+  }
+  return (
+    <div className="rehearse">
+      <div className="rehearse-bar">
+        <button type="button" className="rehearse-button" disabled={!can.ok || state.kind === 'running'} onClick={() => (can.risky ? setState({ kind: 'confirm' }) : run())}>
+          되돌리며 미리보기
+        </button>
+        <span className="rehearse-hint">{can.reason ?? '실제로 실행해 본 뒤 바로 되돌립니다. 기본 미리보기는 실행하지 않고 추정한 것입니다'}</span>
+      </div>
+      {state.kind === 'confirm' && (
+        <div className="rehearse-confirm" role="group" aria-label="되돌리며 미리보기 확인">
+          <p className="live-error">PL/SQL 블록·프로시저를 실제로 실행합니다. 부른 프로시저 안에서 COMMIT하거나 시퀀스 값(NEXTVAL)을 쓰면 그 부분은 되돌려지지 않습니다</p>
+          <button type="button" onClick={run}>
+            실행하고 되돌리기
+          </button>
+          <button type="button" onClick={() => setState({ kind: 'idle' })}>
+            취소
+          </button>
+        </div>
+      )}
+      {state.kind === 'running' && <p className="live-wait">실행해 보고 되돌리는 중</p>}
+      {state.kind === 'error' && <p className="live-error">되돌리며 미리보기 오류: {state.error}</p>}
+      {state.kind === 'done' && (
+        <>
+          <div className="live-stage">
+            {state.data.tables.flatMap((t) =>
+              t.exact
+                ? [
+                    t.added.length > 0 && (
+                      <Table key={`${t.table}-add`} view={{ columns: t.columns, rows: keyed(t.added.map((cells) => ({ cells, tone: 'insert' as Tone })), `${t.table}a`), keyColumn: -1, busy: false, error: null }} label={`${t.table} 늘어난 행`} placeholderRows={0} title={<>{t.table} <span className="alias">늘어난 행 · {t.addedCount}행</span></>} />
+                    ),
+                    t.removed.length > 0 && (
+                      <Table key={`${t.table}-del`} view={{ columns: t.columns, rows: keyed(t.removed.map((cells) => ({ cells, tone: 'delete' as Tone })), `${t.table}r`), keyColumn: -1, busy: false, error: null }} label={`${t.table} 줄어든 행`} placeholderRows={0} title={<>{t.table} <span className="alias">줄어든 행 · {t.removedCount}행</span></>} />
+                    ),
+                  ]
+                : [],
+            )}
+          </div>
+          <div className="live-status" aria-live="polite">
+            <p className="live-info">{summary(state.data)}</p>
+            {state.data.output?.map((line, k) => (
+              <p key={k} className="live-info">
+                DBMS_OUTPUT: {line}
+              </p>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
   )
 }
 

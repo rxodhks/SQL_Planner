@@ -604,6 +604,13 @@ await check('H2: 구조를 바꾸는 문장도 실행하지 않고 바뀔 모습
   await setSql('TRUNCATE TABLE h2_orders')
   await canvas.getByRole('table', { name: 'H2_ORDERS 지워질 행' }).waitFor({ timeout: 15000 })
   await canvas.getByText(/TRUNCATE: 구조는 남기고 H2_ORDERS의 모든 행을 지웁니다/).waitFor()
+  // (나) 실제로 실행해 보고 되돌리기
+  await setSql('DELETE FROM h2_orders WHERE order_id = 1001')
+  await canvas.getByRole('button', { name: '되돌리며 미리보기' }).click()
+  await canvas.getByText(/실제로 실행해 본 결과\(모두 되돌렸습니다\): H2_ORDERS 3행 → 2행, 0행이 늘고 1행이 줄었습니다/).waitFor({ timeout: 15000 })
+  await canvas.getByRole('table', { name: 'H2_ORDERS 줄어든 행' }).waitFor()
+  await setSql('TRUNCATE TABLE h2_orders')
+  expect(await canvas.getByRole('button', { name: '되돌리며 미리보기' }).isDisabled(), 'DDL은 되돌리며 미리보기를 끔')
   // 미리보기만 했으므로 데이터와 구조는 그대로
   const text = await run('SELECT COUNT(*) AS n FROM h2_orders')
   expect(/\b3\b/.test(text), text)
@@ -1006,6 +1013,9 @@ await check('오라클: CONNECT BY·(+) 조인·PERCENT도 최종 결과 표로,
   await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN (+) 결과' }).waitFor({ timeout: 15000 })
   await setSql("INSERT ALL INTO customers (customer_id, name) VALUES (id, nm) INTO customers (customer_id) VALUES (id2) SELECT 'Z1' id, 'z' nm, 'Z2' id2 FROM dual")
   await canvas.getByText(/INSERT ALL: SELECT 결과 1행을 모든 INTO에 한 번씩 넣습니다 — CUSTOMERS 1행, CUSTOMERS 1행/).waitFor({ timeout: 15000 })
+  await setSql('UPDATE orders SET amount = amount + 1')
+  await canvas.getByRole('button', { name: '되돌리며 미리보기' }).click()
+  await canvas.getByText(/실제로 실행해 본 결과\(모두 되돌렸습니다\): ORDERS (\d+)행 → \1행, (\d+)행이 늘고 \2행이 줄었습니다/).waitFor({ timeout: 20000 })
   await setSql('ALTER TABLE orders ADD CONSTRAINT ck_amount CHECK (amount > 1000000)')
   await canvas.getByText(/CHECK \(amount > 1000000\): \d+행 중 \d+행이 어겨 DB가 제약을 추가하지 않습니다/).waitFor({ timeout: 15000 })
   await finalResult(canvas, 'SELECT order_id FROM orders ORDER BY order_id FETCH FIRST 50 PERCENT ROWS ONLY', '')

@@ -1,7 +1,11 @@
-import { render, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import * as api from '../api'
 import type { DmlPreview, GroupSample, JoinSample, LimitSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
+
+vi.mock('../api', async (orig) => ({ ...(await orig<typeof import('../api')>()), rehearse: vi.fn() }))
 import type { DdlShape } from './ddl'
 import type { DmlShape, GroupShape, HierarchyShape, JoinKind, JoinShape, LimitShape, OrderShape, OutputShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
 import { subqueryKey } from './queryShape'
@@ -1402,5 +1406,64 @@ describe('ChangeCanvas: MERGE·INSERT ALL', () => {
     expect(screen.getByRole('table', { name: 'ORDERS WHEN a > 1' })).toBeInTheDocument()
     expect(screen.getByRole('table', { name: 'ORDERS ELSE' })).toBeInTheDocument()
     expect(screen.getByText('INSERT FIRST: SELECT 결과 5행을 처음 맞는 WHEN 하나에만 넣습니다 — ORDERS 2행, ORDERS 3행. 실행 버튼을 눌러야 실제로 반영됩니다')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: 되돌리며 미리보기 (나)', () => {
+  const dml = { state: 'dml', kind: 'DELETE', table: { kind: 'table', table: ORDERS, alias: null }, call: 'ORDERS', where: null, sets: [], columns: [], values: [], select: null, complete: true, blocked: null } as QueryShape
+  const draw = (shape: QueryShape, statement: string) =>
+    render(<ChangeCanvas shape={shape} samples={none} connected statement={statement} tables={[ORDERS, CUSTOMERS]} />)
+  const result = {
+    updateCount: 2,
+    output: ['done'],
+    tables: [{ table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], added: [[1, 'X']], removed: [[1, 'C01'], [2, 'C02']], addedCount: 1, removedCount: 2, beforeTotal: 3, afterTotal: 2, exact: true }],
+  }
+  beforeEach(() => {
+    vi.mocked(api.rehearse).mockReset()
+  })
+
+  it('버튼을 누르면 실제로 실행해 본 뒤 되돌리고, 늘어난·줄어든 행을 보여 준다', async () => {
+    vi.mocked(api.rehearse).mockResolvedValue(result)
+    draw(dml, 'DELETE FROM orders')
+    await userEvent.click(screen.getByRole('button', { name: '되돌리며 미리보기' }))
+    expect(api.rehearse).toHaveBeenCalledWith('DELETE FROM orders', ['ORDERS'])
+    await waitFor(() => expect(screen.getByRole('table', { name: 'ORDERS 늘어난 행' })).toBeInTheDocument())
+    expect(screen.getByRole('table', { name: 'ORDERS 줄어든 행' })).toBeInTheDocument()
+    expect(screen.getByText('실제로 실행해 본 결과(모두 되돌렸습니다): ORDERS 3행 → 2행, 1행이 늘고 2행이 줄었습니다. 값이 바뀐 행은 줄어든 행(이전)과 늘어난 행(이후)에 함께 보입니다')).toBeInTheDocument()
+    expect(screen.getByText('DBMS_OUTPUT: done')).toBeInTheDocument()
+  })
+
+  it('PL/SQL·프로시저 호출은 위험을 알리고 한 번 더 확인한 뒤 실행, 문장에 나온 테이블을 지켜본다', async () => {
+    vi.mocked(api.rehearse).mockResolvedValue({ ...result, tables: [] })
+    draw({ state: 'other', keyword: 'BEGIN' }, 'BEGIN UPDATE customers SET name = 1; proc_x; END;')
+    await userEvent.click(screen.getByRole('button', { name: '되돌리며 미리보기' }))
+    expect(api.rehearse).not.toHaveBeenCalled()
+    expect(screen.getByText(/부른 프로시저 안에서 COMMIT하거나 시퀀스 값\(NEXTVAL\)을 쓰면 그 부분은 되돌려지지 않습니다/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '실행하고 되돌리기' }))
+    expect(api.rehearse).toHaveBeenCalledWith('BEGIN UPDATE customers SET name = 1; proc_x; END;', ['CUSTOMERS'])
+  })
+
+  it('DDL은 되돌릴 수 없어 버튼을 끄고 이유를, 오류는 그대로', async () => {
+    const ddl = { state: 'ddl', kind: 'TRUNCATE', name: 'ORDERS', table: null, columns: [], asSelect: null, defaultValue: null, notNull: false, constraint: null, target: [], unique: false, sequence: null, complete: true, blocked: null, issue: null } as QueryShape
+    draw(ddl, 'TRUNCATE TABLE orders')
+    expect(screen.getByRole('button', { name: '되돌리며 미리보기' })).toBeDisabled()
+    expect(screen.getByText('구조를 바꾸는 문장은 실행하는 순간 자동으로 커밋되어 되돌리며 미리보기를 할 수 없습니다')).toBeInTheDocument()
+    vi.mocked(api.rehearse).mockRejectedValue(new Error('ORA-02292: integrity constraint violated'))
+    draw(dml, 'DELETE FROM orders')
+    await userEvent.click(screen.getAllByRole('button', { name: '되돌리며 미리보기' }).at(-1)!)
+    await waitFor(() => expect(screen.getByText('되돌리며 미리보기 오류: ORA-02292: integrity constraint violated')).toBeInTheDocument())
+  })
+
+  it('커서가 PL/SQL 블록 안 어디에 있든 블록 전체를 대상으로', async () => {
+    vi.mocked(api.rehearse).mockResolvedValue({ ...result, tables: [] })
+    render(<ChangeCanvas shape={{ state: 'other', keyword: 'PROC_X' }} samples={none} connected statement="BEGIN proc_x; END;" plsql tables={[ORDERS]} />)
+    await userEvent.click(screen.getByRole('button', { name: '되돌리며 미리보기' }))
+    await userEvent.click(screen.getByRole('button', { name: '실행하고 되돌리기' }))
+    expect(api.rehearse).toHaveBeenCalledWith('BEGIN proc_x; END;', [])
+  })
+
+  it('SELECT에는 버튼이 없다', () => {
+    draw(select(table(ORDERS, 'o')), 'SELECT * FROM orders')
+    expect(screen.queryByRole('button', { name: '되돌리며 미리보기' })).not.toBeInTheDocument()
   })
 })
