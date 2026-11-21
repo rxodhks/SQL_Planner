@@ -959,6 +959,15 @@ describe('ChangeCanvas: JOIN 종류', () => {
     expect(screen.getByText(/USING \(CUSTOMER_ID\): 두 쪽의 CUSTOMER_ID 값이 같은 행끼리/)).toBeInTheDocument()
   })
 
+  it('(+) 표기는 바깥 조인 이름과 뜻을 알린다', () => {
+    show(
+      select(table(ORDERS, 'o'), { kind: 'LEFT', how: 'PLUS', table: table(CUSTOMERS, 'c'), on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, cond: 'o.customer_id = c.customer_id', issue: null }),
+      all,
+    )
+    expect(screen.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN (+) 결과' })).toBeInTheDocument()
+    expect(screen.getByText("(+) 표기: c 쪽에 (+)를 붙여, 짝이 없는 o 행도 c 칸을 NULL로 채워 남기는 LEFT JOIN입니다(LEFT JOIN … ON o.customer_id = c.customer_id와 같음)")).toBeInTheDocument()
+  })
+
   it('USING을 쓰는 중이면 USING 대기', () => {
     show(select(table(ORDERS, 'o'), { kind: 'INNER', how: 'USING', table: table(CUSTOMERS, 'c'), on: null, issue: null }), { ...none, base: ready(ordersSample), right: ready(customersSample) })
     expect(screen.getByText('USING (컬럼) 입력 대기')).toBeInTheDocument()

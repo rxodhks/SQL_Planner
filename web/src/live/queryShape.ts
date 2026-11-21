@@ -20,8 +20,8 @@ export type Slot =
 
 export type JoinKind = 'LEFT' | 'INNER' | 'RIGHT' | 'FULL'
 
-/** 조인을 쓴 모양. COMMA는 FROM a, b(조건 없이 모든 조합). */
-export type JoinHow = 'ON' | 'USING' | 'NATURAL' | 'CROSS' | 'COMMA'
+/** 조인을 쓴 모양. COMMA는 FROM a, b(조건 없이 모든 조합). PLUS는 쉼표로 잇고 WHERE에 오라클 (+)로 쓴 바깥 조인. */
+export type JoinHow = 'ON' | 'USING' | 'NATURAL' | 'CROSS' | 'COMMA' | 'PLUS'
 
 export type JoinShape = {
   kind: JoinKind
@@ -603,6 +603,80 @@ function resolveColumn(t: Tok | undefined, sides: Scoped[]): Resolved | null {
   return { problem: `${col.text} 컬럼이 ${sides.length === 2 ? '두 테이블 어디에도' : '어느 테이블에도'} 없습니다` }
 }
 
+/** 맨 바깥 AND로 조건을 나눈다(BETWEEN … AND …의 AND는 나누지 않는다). OR가 있으면 null. */
+function splitAnd(ct: Tok[]): Tok[][] | null {
+  if (ct.some((t) => word(t) === 'OR')) return null
+  const terms: Tok[][] = [[]]
+  let inBetween = false
+  for (const t of ct) {
+    const w = word(t) ?? plainWord(t)
+    if (w === 'BETWEEN') inBetween = true
+    if (w === 'AND') {
+      if (inBetween) {
+        inBetween = false
+      } else {
+        terms.push([])
+        continue
+      }
+    }
+    terms[terms.length - 1].push(t)
+  }
+  return terms
+}
+
+const isPlusMark = (doc: string, t: Tok | undefined) => !!t && t.type === 'parens' && t.closed && doc.slice(t.from + 1, t.to - 1).trim() === '+'
+const PLUS_TEXT = /\(\s*\+\s*\)/g
+
+/**
+ * 쉼표로 이은 테이블과 WHERE의 오라클 (+) 표기를 바깥 조인으로 읽는다.
+ * (+)가 붙은 쪽이 짝이 없어도 되는(NULL로 채워지는) 테이블이다. 그 테이블에 (+)를 붙인 조건은 모두 짝 조건이 된다.
+ * 읽을 수 있으면 조인을 바꾸고 WHERE에 남는 조건을 돌려준다. 읽을 수 없는 모양이면 null.
+ */
+function readPlusJoins(doc: string, ct: Tok[], scope: Scoped[], joins: JoinShape[]): { rest: string | null } | null {
+  const terms = splitAnd(ct)
+  if (!terms || terms.some((t) => t.length === 0)) return null
+  if (scope.length !== joins.length + 1) return null
+  const byJoin = new Map<number, { kind: JoinKind; terms: Tok[][] }>()
+  const rest: Tok[][] = []
+  for (const term of terms) {
+    const marked = new Set<number>()
+    for (let k = 0; k < term.length; k++) {
+      if (!isPlusMark(doc, term[k])) continue
+      const r = resolveColumn(term[k - 1], scope)
+      if (!r || !('side' in r)) return null
+      marked.add(r.side)
+    }
+    if (marked.size === 0) {
+      rest.push(term)
+      continue
+    }
+    if (marked.size > 1) return null
+    const side = [...marked][0]
+    // 뒤 테이블에 (+): 그 테이블을 잇는 조인이 LEFT. 맨 앞 테이블에 (+): 테이블이 둘일 때만 RIGHT.
+    const at = side > 0 ? side - 1 : joins.length === 1 ? 0 : -1
+    if (at < 0 || joins[at].how !== 'COMMA') return null
+    const kind: JoinKind = side > 0 ? 'LEFT' : 'RIGHT'
+    const g = byJoin.get(at) ?? { kind, terms: [] }
+    if (g.kind !== kind) return null
+    g.terms.push(term)
+    byJoin.set(at, g)
+  }
+  if (byJoin.size === 0) return null
+  for (const [at, g] of byJoin) {
+    const j = joins[at]
+    const cond = g.terms.map((t) => sliceText(doc, t).replace(PLUS_TEXT, '').replace(/\s+/g, ' ').trim()).join(' AND ')
+    const clean = g.terms.length === 1 ? g.terms[0].filter((t) => !isPlusMark(doc, t)) : []
+    const r = clean.length ? readOn(doc, clean, scope.slice(0, at + 1), scope[at + 1]) : null
+    j.how = 'PLUS'
+    j.kind = g.kind
+    j.cross = false
+    j.cond = cond
+    j.on = r?.on ?? null
+    j.issue = r?.issue ?? null
+  }
+  return { rest: rest.length ? rest.map((t) => sliceText(doc, t)).join(' AND ') : null }
+}
+
 type OnRead = { on: JoinShape['on']; cond: string | null; note: string | null; issue: string | null }
 
 /**
@@ -1009,6 +1083,13 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
       continue
     }
     if (w && ROW_CLAUSES[w]) noteOnce(later(ROW_CLAUSES[w]))
+  }
+  // 오라클 (+) 표기: 쉼표 조인을 바깥 조인으로 바꿔 짝 그림을 그린다.
+  if (where && where.complete && where.unsupported && joins.some((j) => j.how === 'COMMA')) {
+    const r = readPlusJoins(doc, whereCt, scope, joins)
+    if (r) {
+      where = r.rest ? { ...where, text: r.rest, blocked: blockedWord(r.rest), unsupported: null } : null
+    }
   }
   const aggregates = selectItems.filter(isAggregate).map((it) => it.expr)
   let group: GroupShape | null = null

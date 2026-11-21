@@ -643,11 +643,17 @@ const displayName = (slot: Slot) =>
 function joinLabel(j: JoinShape): string {
   if (j.how === 'CROSS' || j.how === 'COMMA') return 'CROSS JOIN'
   if (j.how === 'NATURAL') return `NATURAL ${j.kind} JOIN`
+  if (j.how === 'PLUS') return `${j.kind} JOIN (+)`
   return `${j.kind} JOIN`
 }
 
 /** 짝을 정한 방식 설명. 단순한 = 조건 하나면 설명하지 않는다(연결선이 말해 준다). */
-function joinExplain(j: JoinShape): string | null {
+function joinExplain(j: JoinShape, leftName = '앞 테이블'): string | null {
+  if (j.how === 'PLUS') {
+    const right = j.call ?? '뒤 테이블'
+    const [marked, kept] = j.kind === 'LEFT' ? [right, leftName] : [leftName, right]
+    return `(+) 표기: ${marked} 쪽에 (+)를 붙여, 짝이 없는 ${kept} 행도 ${marked} 칸을 NULL로 채워 남기는 ${j.kind} JOIN입니다(${j.kind} JOIN … ON ${j.cond}와 같음)`
+  }
   const names = j.using.map((u) => u.name).join(', ')
   if (j.how === 'COMMA') return '쉼표로 이은 테이블은 조건 없이 모든 조합(CROSS JOIN)을 만든 뒤 WHERE로 거릅니다'
   if (j.how === 'CROSS') return 'CROSS JOIN: 조건 없이 왼쪽의 모든 행이 오른쪽의 모든 행과 하나씩 짝을 이룹니다(왼쪽 행 수 × 오른쪽 행 수)'
@@ -1126,7 +1132,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   const joinLines: string[] = []
   if (join && ready && combined) {
     if (chained) joinLines.push(`앞에서 이은 결과(${chainName})에 ${displayName(join.table)}을(를) ${joinLabel(join)}으로 잇습니다`)
-    const explain = joinExplain(join)
+    const explain = joinExplain(join, chained ? chainName : (shape.baseCall ?? displayName(base)))
     if (explain) joinLines.push(explain)
     const named = [...chainSlots, join.table].filter((sl): sl is Extract<Slot, { kind: 'table' }> => sl.kind === 'table' && !sl.subquery)
     const self = named.find((sl, k) => named.some((o, m) => m > k && o.table.name === sl.table.name))

@@ -832,8 +832,25 @@ describe('readShape: JOIN 종류', () => {
     expect(s.picked).toEqual({ base: [], prior: [['NAME']], join: ['id'] })
   })
 
-  it('(+) 바깥 조인 표기는 최종 결과로 보여 준다', () => {
+  it('(+) 바깥 조인 표기는 LEFT JOIN … ON과 같은 짝 조건으로 읽는다', () => {
     const s = base('SELECT * FROM orders o, customers c WHERE o.customer_id = c.customer_id(+)')
+    expect(s.join).toMatchObject({ kind: 'LEFT', how: 'PLUS', cross: false, cond: 'o.customer_id = c.customer_id', on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null })
+    expect(s.where).toBeNull()
+  })
+
+  it('(+)가 붙은 다른 조건은 짝 조건으로, 나머지는 WHERE에 남는다', () => {
+    const s = base("SELECT * FROM orders o, customers c WHERE c.customer_id(+) = o.customer_id AND c.name(+) = '김' AND o.amount > 100")
+    expect(s.join).toMatchObject({ kind: 'LEFT', how: 'PLUS', cond: "c.customer_id = o.customer_id AND c.name = '김'" })
+    expect(s.where).toMatchObject({ text: 'o.amount > 100', unsupported: null })
+  })
+
+  it('앞 테이블 쪽에 (+)를 붙이면 RIGHT 조인', () => {
+    const s = base('SELECT * FROM orders o, customers c WHERE o.customer_id(+) = c.customer_id')
+    expect(s.join).toMatchObject({ kind: 'RIGHT', how: 'PLUS', cond: 'o.customer_id = c.customer_id' })
+  })
+
+  it('양쪽에 (+)를 붙이거나 셋 이상을 엮으면 최종 결과로 보여 준다', () => {
+    const s = base('SELECT * FROM orders o, customers c WHERE o.customer_id(+) = c.customer_id(+)')
     expect(s.where?.unsupported).toContain('(+)')
   })
 })
