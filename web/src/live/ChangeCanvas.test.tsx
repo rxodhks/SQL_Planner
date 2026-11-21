@@ -915,6 +915,15 @@ describe('ChangeCanvas: JOIN 종류', () => {
     expect(screen.queryByText('ON 조건 입력 대기')).toBeNull()
   })
 
+  it('DB가 짝을 알려 주기 전에는 판정했다고 말하지 않는다', () => {
+    show(select(table(ORDERS, 'o'), { kind: 'INNER', table: table(CUSTOMERS, 'c'), on: null, cond: 'o.CUSTOMER_ID = c.CUSTOMER_ID AND 1 = 1', issue: null }), {
+      ...all,
+      join: { status: 'loading' },
+    })
+    expect(screen.getByText('짝을 찾는 중')).toBeInTheDocument()
+    expect(screen.queryByText('ON 조건을 DB가 행 쌍마다 판정해 짝을 정했습니다')).toBeNull()
+  })
+
   it('AND로 이은 조건은 DB가 판정했다고 알린다', () => {
     show(select(table(ORDERS, 'o'), { kind: 'INNER', table: table(CUSTOMERS, 'c'), on: null, cond: "o.CUSTOMER_ID = c.CUSTOMER_ID AND c.NAME = 'a'", issue: null }), all)
     expect(screen.getByText('ON 조건을 DB가 행 쌍마다 판정해 짝을 정했습니다')).toBeInTheDocument()

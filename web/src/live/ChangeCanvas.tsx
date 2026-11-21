@@ -905,9 +905,9 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     pickStatus = n > 0 ? `SELECT: 고른 컬럼 ${n}개는 진하게, 나머지는 흐리게 보입니다` : 'SELECT: 테이블 컬럼을 직접 고르지 않아 모두 흐리게 보입니다'
   }
 
-  // 조인 방식 설명, 셀프 조인, 셋 이상 이을 때
+  // 조인 방식 설명, 셀프 조인, 셋 이상 이을 때. DB가 짝을 알려 준 뒤에만 말한다.
   const joinLines: string[] = []
-  if (join && ready) {
+  if (join && ready && combined) {
     if (chained) joinLines.push(`앞에서 이은 결과(${chainName})에 ${displayName(join.table)}을(를) ${joinLabel(join)}으로 잇습니다`)
     const explain = joinExplain(join)
     if (explain) joinLines.push(explain)
