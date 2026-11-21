@@ -25,7 +25,7 @@ import {
   type WindowSample,
   type WindowSampleRequest,
 } from '../api'
-import { joinReady, subqueryKey, type GroupShape, type JoinShape, type QueryShape, type Slot } from './queryShape'
+import { joinReady, subqueryKey, type GroupShape, type JoinShape, type QueryShape, type ResultShape, type Slot } from './queryShape'
 
 /** 입력이 이만큼 멈추면 값을 물어본다. 테이블이 나타나는 것은 기다리지 않는다. */
 export const SAMPLE_DELAY_MS = 150
@@ -60,6 +60,8 @@ export type Samples = {
   setop: Load<SetOpSample>
   /** 분석 함수: 전체 데이터에서 계산한 값을 파티션·창 순서로 세운 행 */
   windowed: Load<WindowSample>
+  /** 문장 전체를 DB가 그대로 실행한 최종 결과(앞쪽 행과 전체 행 수). 틀린 쿼리면 DB 오류. */
+  result: Load<SubquerySample>
 }
 
 type Request =
@@ -70,6 +72,7 @@ type Request =
   | { key: string; kind: 'limit'; limit: LimitSampleRequest }
   | { key: string; kind: 'setop'; setop: SetOpRequest }
   | { key: string; kind: 'window'; window: WindowSampleRequest }
+  | { key: string; kind: 'result'; sql: string; with: string | null }
 
 /** 지금 화면에 필요한 요청들. 키에 version을 넣어 데이터가 바뀌면 새로 묻는다. */
 type Wanted = {
@@ -84,6 +87,7 @@ type Wanted = {
   chain?: Request
   setop?: Request
   windowed?: Request
+  result?: Request
 }
 
 type TableSlot = Extract<Slot, { kind: 'table' }>
@@ -161,13 +165,16 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
     }
     return { preview: { key: `${version}␟dml␟${JSON.stringify(dml)}`, kind: 'dml', dml } }
   }
+  // 다 쓴 SELECT는 무엇이든 문장 전체를 DB가 실행한 최종 결과를 묻는다.
+  const resultOf = (r: ResultShape | null, withText: string | null): Request | undefined =>
+    r && r.complete && !r.blocked ? { key: `${version}␟result␟${withText ?? ''}␟${r.sql}`, kind: 'result', sql: r.sql, with: withText } : undefined
   if (shape.state === 'setop') {
     if (!shape.complete || shape.blocked) return {}
     const setop: SetOpRequest = { ...(shape.with ? { with: shape.with } : {}), branches: shape.branches.map((b) => b.sql), whole: shape.whole }
     return { setop: { key: `${version}␟setop␟${JSON.stringify(setop)}`, kind: 'setop', setop } }
   }
   if (shape.state !== 'select') return {}
-  const out: Wanted = {}
+  const out: Wanted = { result: resultOf(shape.result, shape.with) }
   const withPart = shape.with ? { with: shape.with } : {}
   const base = shape.base
   if (base.kind === 'table') out.base = tableRequest(version, base, shape.baseCall, shape.with)
@@ -307,11 +314,11 @@ export function useSamples(
   version: number,
   subqueries: ReadonlyMap<string, Load<SubquerySample>> = NO_SUBQUERIES,
 ): Samples {
-  type Any = TableSample | JoinSample | GroupSample | DmlPreview | LimitSample | SetOpSample | WindowSample
+  type Any = TableSample | JoinSample | GroupSample | DmlPreview | LimitSample | SetOpSample | WindowSample | SubquerySample
   const [cache, setCache] = useState<ReadonlyMap<string, Load<Any>>>(() => new Map())
   const inflight = useRef(new Set<string>())
   const wanted = requestsFor(shape, version)
-  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed].filter(
+  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result].filter(
     (r): r is Request => !!r,
   )
   const missing = keys.filter((r) => !cache.has(r.key))
@@ -324,7 +331,9 @@ export function useSamples(
         if (inflight.current.has(r.key)) continue
         inflight.current.add(r.key)
         const promise: Promise<Any> =
-          r.kind === 'setop'
+          r.kind === 'result'
+            ? sampleSubquery(r.sql, r.with)
+            : r.kind === 'setop'
             ? sampleSetOp(r.setop)
             : r.kind === 'window'
             ? sampleWindow(r.window)
@@ -376,6 +385,7 @@ export function useSamples(
     subqueries,
     setop: read<SetOpSample>(wanted.setop),
     windowed: read<WindowSample>(wanted.windowed),
+    result: read<SubquerySample>(wanted.result),
   }
 }
 

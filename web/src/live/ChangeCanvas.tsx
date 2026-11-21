@@ -1139,6 +1139,18 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     return <SlotBox key={key} title={titleText} text={sl.alias ?? sl.cte ?? undefined} />
   }
 
+  // 최종 결과: 문장 전체를 DB가 그대로 실행한 결과. 어떤 SELECT든 여기서 바뀌어 보인다.
+  const res = samples.result
+  const finalView =
+    res.status === 'ready'
+      ? {
+          columns: res.data.columns,
+          rows: keyed(res.data.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), 'f'),
+          caption: `전체 ${res.data.total}행${res.data.rows.length < res.data.total ? ` 중 앞의 ${res.data.rows.length}행` : ''}`,
+        }
+      : null
+  const resultError = res.status === 'error' ? res.error : null
+
   const awaitBase = awaiting && !join
   const awaitCombined = awaiting && !!join
 
@@ -1283,9 +1295,23 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
               }
             />
           )}
+          {finalView && (
+            <Table
+              key="final"
+              view={{ columns: finalView.columns, rows: finalView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+              label="최종 결과"
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  최종 결과 <span className="alias">{finalView.caption}</span>
+                </span>
+              }
+            />
+          )}
         </AnimatePresence>
       </div>
       <div className="live-status" aria-live="polite">
+        {resultError && <p className="live-error">SQL 오류: {resultError}</p>}
         {status && <p className={status.tone === 'error' ? 'live-error' : 'live-wait'}>{status.text}</p>}
         {joinLines.map((text) => (
           <p key={text} className="live-info">

@@ -14,6 +14,7 @@ const CUSTOMERS = t('CUSTOMERS', 'CUSTOMER_ID', 'NAME')
 const only = (table: TableInfo): QueryShape => ({
   state: 'select',
   with: null,
+  result: null,
   base: { kind: 'table', table, alias: null },
   baseCall: null,
   prior: [],
@@ -30,6 +31,7 @@ const only = (table: TableInfo): QueryShape => ({
 const joined: QueryShape = {
   state: 'select',
   with: null,
+  result: null,
   base: { kind: 'table', table: ORDERS, alias: 'o' },
   baseCall: 'o',
   prior: [],
@@ -711,6 +713,7 @@ describe('useSamples: WITH, 집합 연산, 분석 함수, ROLLUP', () => {
       ],
       ops: ['UNION'],
       whole: 'SELECT a FROM x UNION SELECT a FROM',
+      result: { sql: 'SELECT a FROM x UNION SELECT a FROM', complete: true, blocked: null },
       complete: false,
       blocked: null,
       note: null,
@@ -780,3 +783,24 @@ describe('useSamples: WITH, 집합 연산, 분석 함수, ROLLUP', () => {
   })
 })
 
+
+describe('useSamples: 최종 결과', () => {
+  it('다 쓴 SELECT는 문장 전체를 WITH와 함께 실행해 본다', async () => {
+    vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: ['A'], rows: [[1]], total: 1 })
+    const shape = { ...only(ORDERS), with: 'WITH t AS (SELECT 1 a FROM dual)', result: { sql: 'SELECT a FROM t', complete: true, blocked: null } } as QueryShape
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenCalledWith('SELECT a FROM t', 'WITH t AS (SELECT 1 a FROM dual)')
+    expect(result.current.result).toEqual({ status: 'ready', data: { columns: ['A'], rows: [[1]], total: 1 } })
+  })
+
+  it('쓰는 중이거나 막힌 단어가 있으면 묻지 않는다', async () => {
+    for (const r of [{ sql: 'SELECT * FROM', complete: false, blocked: null }, { sql: 'SELECT s.NEXTVAL FROM dual', complete: true, blocked: 'NEXTVAL' }]) {
+      renderHook(() => useSamples({ ...only(ORDERS), result: r } as QueryShape, true, 0))
+    }
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).not.toHaveBeenCalled()
+  })
+})

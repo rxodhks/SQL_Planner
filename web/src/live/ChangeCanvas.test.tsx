@@ -61,6 +61,7 @@ const select = (
 ): QueryShape => ({
   state: 'select',
   with: null,
+  result: null,
   base,
   baseCall: base.kind === 'table' ? (base.alias ?? base.table.name) : null,
   prior: (more.prior ?? []).map(joinOf),
@@ -90,6 +91,7 @@ const none: Samples = {
   subqueries: new Map(),
   setop: idle,
   windowed: idle,
+  result: idle,
 }
 const all: Samples = {
   base: ready(ordersSample),
@@ -104,6 +106,7 @@ const all: Samples = {
   subqueries: new Map(),
   setop: idle,
   windowed: idle,
+  result: idle,
 }
 
 const show = (shape: QueryShape, samples: Samples = none, connected = true) =>
@@ -1070,6 +1073,7 @@ describe('ChangeCanvas: 집합 연산', () => {
     ],
     ops: ['MINUS'],
     whole: 'SELECT CUSTOMER_ID FROM orders MINUS SELECT CUSTOMER_ID FROM customers',
+    result: { sql: 'SELECT CUSTOMER_ID FROM orders MINUS SELECT CUSTOMER_ID FROM customers', complete: true, blocked: null },
     complete: true,
     blocked: null,
     note: null,
@@ -1210,5 +1214,19 @@ describe('ChangeCanvas: ROLLUP과 WITH', () => {
     })
     expect(screen.getByRole('table', { name: 'big 대표 행' })).toBeInTheDocument()
     expect(screen.getByText('WITH big: WITH에 정의한 쿼리를 DB가 먼저 실행한 결과(전체 4행)를 테이블처럼 씁니다')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: 최종 결과', () => {
+  it('DB가 실행한 최종 결과가 늘 맨 끝에 보인다', () => {
+    show(select(table(ORDERS, 'o')), { ...none, base: ready(ordersSample), result: ready({ columns: ['LVL', 'ORDER_ID'], rows: [[1, 1001], [2, 1002]], total: 7 }) })
+    const final = screen.getByRole('table', { name: '최종 결과' })
+    expect(within(final).getAllByRole('row')).toHaveLength(3)
+    expect(screen.getByText('전체 7행 중 앞의 2행')).toBeInTheDocument()
+  })
+
+  it('틀린 쿼리는 DB 오류 문구', () => {
+    show(select(table(ORDERS, 'o')), { ...none, base: ready(ordersSample), result: { status: 'error', error: 'ORA-00904: "NOPE": invalid identifier' } })
+    expect(screen.getByText('SQL 오류: ORA-00904: "NOPE": invalid identifier')).toBeInTheDocument()
   })
 })

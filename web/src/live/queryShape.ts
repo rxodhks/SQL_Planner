@@ -150,6 +150,12 @@ export type WindowShape = {
   complete: boolean
 }
 
+/**
+ * 문장 전체(WITH 절 뒤)를 그대로 DB에 실행해 최종 결과를 받는 것. 어떤 SELECT든 이것으로 결과가 바뀌어 보인다.
+ * complete: 다 쓴 것 같은지, blocked: 입력 중 실행하지 않는 단어
+ */
+export type ResultShape = { sql: string; complete: boolean; blocked: string | null }
+
 /** 집합 연산(UNION·INTERSECT·MINUS·EXCEPT)으로 이은 SELECT 하나 */
 export type SetBranch = { sql: string; complete: boolean }
 
@@ -178,6 +184,7 @@ export type QueryShape =
       ops: string[]
       /** 문장 전체(마지막 ORDER BY 포함) */
       whole: string
+      result: ResultShape
       complete: boolean
       blocked: string | null
       note: string | null
@@ -186,6 +193,8 @@ export type QueryShape =
       state: 'select'
       /** 앞의 WITH 절(있으면). DB에 보내는 모든 쿼리 앞에 붙인다. */
       with: string | null
+      /** 문장 전체의 최종 결과 */
+      result: ResultShape | null
       base: Slot
       /** 조건·식에서 기준 테이블을 부르는 이름 */
       baseCall: string | null
@@ -680,6 +689,21 @@ function readWith(ts: Tok[]): { names: string[]; next: number } | null {
   }
 }
 
+/** 문장 전체를 최종 결과로 실행할 수 있는지. FROM 뒤에 무언가 있어야 하고 끝이 쓰는 중이 아니어야 한다. */
+function readResult(doc: string, ts: Tok[]): ResultShape {
+  const sql = sliceText(doc, ts)
+  const fromAt = ts.findIndex((_, k) => wordAt(ts, k) === 'FROM')
+  const last = ts[ts.length - 1]
+  const lastWord = last ? (word(last) ?? plainWord(last)) : null
+  const complete =
+    ts.length > 1 &&
+    fromAt > 1 &&
+    fromAt < ts.length - 1 &&
+    looksComplete(ts) &&
+    !(lastWord && (CLAUSE_END.has(lastWord) || ['BY', 'JOIN', 'ON', 'USING', 'AS', 'SELECT', 'FROM', 'DISTINCT'].includes(lastWord)))
+  return { sql, complete, blocked: blockedWord(sql) }
+}
+
 const SET_WORDS = new Set(['UNION', 'INTERSECT', 'MINUS', 'EXCEPT'])
 
 /** 맨 바깥의 집합 연산으로 이은 SELECT들. 하나뿐이면 null. */
@@ -716,7 +740,17 @@ function readSetOp(doc: string, ts: Tok[], withText: string | null): QueryShape 
   const whole = sliceText(doc, ts)
   const blocked = blockedWord(whole)
   const complete = branches.every((b) => b.complete) && looksComplete(ts)
-  return { state: 'setop', with: withText, branches, ops: cuts.map((c) => c.op), whole, complete, blocked, note: null }
+  return {
+    state: 'setop',
+    with: withText,
+    branches,
+    ops: cuts.map((c) => c.op),
+    whole,
+    result: { sql: whole, complete, blocked },
+    complete,
+    blocked,
+    note: null,
+  }
 }
 
 /**
@@ -732,7 +766,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
   let withText: string | null = null
   const ctes = new Set<string>()
   const noneSelect = (note: string | null): QueryShape => ({
-    state: 'select', with: null, base: { kind: 'none' }, baseCall: null, prior: [], join: null, where: null, order: null,
+    state: 'select', with: null, result: null, base: { kind: 'none' }, baseCall: null, prior: [], join: null, where: null, order: null,
     picked: null, group: null, output: null, distinct: false, limit: null, note,
   })
   if (firstWord === 'WITH') {
@@ -1007,7 +1041,8 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
     }
     if (output) output = { ...output, items: output.items.map((it) => ({ ...it, expr: sub(it.expr) })) }
   }
-  return { state: 'select', with: withText, base, baseCall: baseRead.call, prior, join, where, order, picked, group, output, distinct, limit, note }
+  const result = readResult(doc, ts)
+  return { state: 'select', with: withText, result, base, baseCall: baseRead.call, prior, join, where, order, picked, group, output, distinct, limit, note }
 }
 
 const isInt = (t: Tok | undefined) => t?.type === 'literal' && /^\d+$/.test(t.text)

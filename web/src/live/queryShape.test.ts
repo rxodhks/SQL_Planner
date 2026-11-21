@@ -1049,3 +1049,36 @@ describe('readShape: ROLLUP·CUBE·GROUPING SETS', () => {
     expect(base('SELECT customer_id FROM orders GROUP BY customer_id').group?.sets).toBeNull()
   })
 })
+
+describe('readShape: 최종 결과(문장 전체)', () => {
+  it('다 쓴 SELECT는 무엇이든 최종 결과로 실행할 수 있다', () => {
+    for (const sql of [
+      'SELECT * FROM orders',
+      'SELECT LEVEL, o.order_id FROM orders o START WITH o.order_id = 1 CONNECT BY PRIOR o.order_id = o.customer_id',
+      "SELECT * FROM (SELECT customer_id, amount FROM orders) PIVOT (SUM(amount) FOR customer_id IN ('C1' AS c1))",
+      'SELECT o.order_id FROM orders o, customers c WHERE o.customer_id = c.customer_id(+)',
+    ]) {
+      const s = read(sql)
+      if (s.state !== 'select') throw new Error(sql)
+      expect(s.result, sql).toEqual({ sql, complete: true, blocked: null })
+    }
+  })
+
+  it('쓰는 중이면 실행하지 않는다', () => {
+    for (const sql of ['SELECT * FROM orders WHERE', 'SELECT * FROM orders o JOIN', 'SELECT * FROM orders ORDER BY', 'SELECT * FROM orders WHERE amount >', 'SELECT * FROM orders GROUP BY']) {
+      const s = read(sql)
+      expect(s.state === 'select' ? s.result?.complete : false, sql).toBe(false)
+    }
+  })
+
+  it('WITH 뒤의 본문만, 데이터를 바꿀 수 있는 단어는 막는다', () => {
+    const s = base('WITH t AS (SELECT 1 a FROM dual) SELECT a FROM t')
+    expect(s.result).toEqual({ sql: 'SELECT a FROM t', complete: true, blocked: null })
+    expect(base('SELECT seq.NEXTVAL FROM dual').result?.blocked).toBe('NEXTVAL')
+  })
+
+  it('집합 연산도 문장 전체가 최종 결과', () => {
+    const s = read('SELECT a FROM x UNION SELECT a FROM y')
+    expect(s.state === 'setop' && s.result).toEqual({ sql: 'SELECT a FROM x UNION SELECT a FROM y', complete: true, blocked: null })
+  })
+})
