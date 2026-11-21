@@ -395,6 +395,54 @@ await check('H2: GROUP BY를 쓰면 같은 값끼리 모이고 그룹마다 한 
   await canvas.getByText('집계 함수만 있어 모든 행(10행)이 한 행으로 접힙니다').waitFor({ timeout: 10000 })
 })
 
+await check('H2: 계산 컬럼·CASE는 DB가 대표 행마다 계산해 SELECT 결과에 새 컬럼으로', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql("SELECT o.ORDER_ID, o.ORDER_ID * 100 AS big, CASE WHEN o.ORDER_ID > 4 THEN 'late' ELSE 'early' END AS flag FROM R_ORDERS o WHERE o.ORDER_ID > 2")
+  await canvas.getByText('SELECT: 새로 계산한 컬럼 2개(big, flag)는 DB가 대표 행마다 계산한 값입니다').waitFor({ timeout: 10000 })
+  const result = canvas.getByRole('table', { name: 'SELECT 결과' })
+  const rows = await result.locator('tbody tr').allInnerTexts()
+  const flat = rows.map((r) => r.split('\t').map((c) => c.trim()).join('|'))
+  expect(JSON.stringify(flat) === JSON.stringify(['3|300|early', '4|400|early', '5|500|late']), [JSON.stringify(flat), ...sampleLog].join('\n'))
+  const fresh = await result.locator('th.col-new').allInnerTexts()
+  expect(JSON.stringify(fresh) === JSON.stringify(['big', 'flag']), JSON.stringify(fresh))
+  await shot('02k-live-computed')
+})
+
+await check('H2: DISTINCT는 같은 값의 행을 같은 색으로 묶어 한 행으로 합침', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT DISTINCT SUBSTR(o.CUSTOMER_ID, 1, 2) AS head FROM R_ORDERS o')
+  await canvas.getByText('DISTINCT: 같은 값의 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 2행입니다').waitFor({ timeout: 10000 })
+  await page.waitForTimeout(600)
+  const rows = await canvas.getByRole('table', { name: '중복 제거 결과' }).locator('tbody tr').allInnerTexts()
+  expect(rows.length === 2 && rows[0].includes('C0') && rows[0].includes('9행 → 1행') && rows[1].includes('C9'), [JSON.stringify(rows), ...sampleLog].join('\n'))
+  await shot('02l-live-distinct')
+})
+
+await check('H2: FETCH FIRST·OFFSET·ROWNUM은 실제 결과 순서에서 남는 행과 잘리는 행을 보여 줌', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  const result = canvas.getByRole('table', { name: '행 개수 제한 결과' })
+  const firstCells = async () => (await result.locator('tbody tr').allInnerTexts()).map((r) => r.split('\t').map((c) => c.trim()))
+
+  await setSql('SELECT o.ORDER_ID FROM R_ORDERS o ORDER BY o.ORDER_ID DESC FETCH FIRST 3 ROWS ONLY')
+  await canvas.getByText('FETCH: 전체 10행 중 앞의 3행만 남고 나머지는 잘립니다').waitFor({ timeout: 10000 })
+  let rows = await firstCells()
+  expect(JSON.stringify(rows) === JSON.stringify([['1', '10'], ['2', '9'], ['3', '8'], ['4', '7'], ['5', '6']]), [JSON.stringify(rows), ...sampleLog].join('\n'))
+  expect((await result.locator('tbody tr.tone-cut').count()) === 2, '잘린 행 2개가 아님')
+  await shot('02m-live-fetch')
+
+  await setSql('SELECT o.ORDER_ID FROM R_ORDERS o ORDER BY o.ORDER_ID OFFSET 2 ROWS FETCH NEXT 2 ROWS ONLY')
+  await canvas.getByText('FETCH: 전체 10행 중 앞의 2행을 건너뛰고 다음 2행만 남습니다').waitFor({ timeout: 10000 })
+  expect((await result.locator('tbody tr.tone-skip').count()) === 2, '건너뛴 행 2개가 아님')
+
+  // ROWNUM은 ORDER BY보다 먼저: 읽은 순서로 3행을 고른 뒤 정렬한다.
+  await setSql('SELECT o.ORDER_ID FROM R_ORDERS o WHERE ROWNUM <= 3 ORDER BY o.ORDER_ID DESC')
+  await canvas.getByText('ROWNUM: WHERE를 통과한 행에 읽은 순서대로 번호를 붙여 3행만 남깁니다').waitFor({ timeout: 10000 })
+  await canvas.getByText(/ORDER BY는 ROWNUM으로 자른 뒤에 남은 행만 정렬합니다/).waitFor()
+  const sorted = await canvas.getByRole('table', { name: 'ROWNUM 뒤 ORDER BY 결과' }).locator('tbody tr').allInnerTexts()
+  expect(JSON.stringify(sorted.map((r) => r.trim())) === JSON.stringify(['3', '2', '1']), [JSON.stringify(sorted), ...sampleLog].join('\n'))
+  await shot('02n-live-rownum')
+})
+
 await check('H2: INSERT·UPDATE·DELETE는 입력 중 바뀔 행만 미리 보여 주고 데이터는 그대로', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql("DELETE FROM R_ORDERS WHERE CUSTOMER_ID = 'C99'")
@@ -534,6 +582,14 @@ await check('DuckDB: INSERT 미리보기(한 행짜리 테이블 없이 값 계�
   expect(row.includes('2001') && row.includes('3001.5'), row)
 })
 
+await check('DuckDB: LIMIT도 DB가 센 남는 행 수로', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT id, amount FROM sales ORDER BY amount DESC LIMIT 2')
+  await canvas.getByText('LIMIT: 전체 1500행 중 앞의 2행만 남고 나머지는 잘립니다').waitFor({ timeout: 10000 })
+  const first = await canvas.getByRole('table', { name: '행 개수 제한 결과' }).locator('tbody tr').first().innerText()
+  expect(first.includes('1500') && first.includes('2250'), [first, ...sampleLog].join('\n'))
+})
+
 // ── 3. 실제 오라클 ────────────────────────────────────────────────
 await check('틀린 비밀번호 → ORA-01017, 창 유지, 이전 엔진 유지', async () => {
   const dialog = await switchEngine(/^오라클/, async (d) => {
@@ -651,6 +707,28 @@ await check('오라클: ORDER BY 순서도 DB가 정함(NULL은 오라클 기본
   // 오라클은 오름차순에서 NULL이 맨 뒤: 짝 없는 주문(C09, 도시 NULL)이 끝에 온다.
   const last = rows[rows.length - 1] ?? ''
   expect(rows.length > 1 && last.includes('NULL') && !rows[0].includes('NULL'), [JSON.stringify(rows), ...sampleLog].join('\n'))
+})
+
+await check('오라클: NVL 계산 컬럼, DISTINCT, FETCH FIRST, ROWNUM을 오라클이 판정', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql("SELECT o.order_id, NVL(c.city, '미정') AS city2 FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id")
+  await canvas.getByText('SELECT: 새로 계산한 컬럼 1개(city2)는 DB가 대표 행마다 계산한 값입니다').waitFor({ timeout: 15000 })
+  const computed = await canvas.getByRole('table', { name: 'SELECT 결과' }).innerText()
+  expect(computed.includes('미정') && computed.includes('서울'), [computed, ...sampleLog].join('\n'))
+
+  await setSql('SELECT DISTINCT customer_id FROM orders')
+  await canvas.getByText('DISTINCT: 같은 값의 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 3행입니다').waitFor({ timeout: 15000 })
+
+  await setSql('SELECT o.order_id, o.amount * 2 AS twice FROM orders o ORDER BY o.amount DESC FETCH FIRST 2 ROWS ONLY')
+  await canvas.getByText('FETCH: 전체 4행 중 앞의 2행만 남고 나머지는 잘립니다').waitFor({ timeout: 15000 })
+  const rows = await canvas.getByRole('table', { name: '행 개수 제한 결과' }).locator('tbody tr').allInnerTexts()
+  expect(rows.length === 4 && rows[0].includes('1003') && rows[0].includes('148000'), [JSON.stringify(rows), ...sampleLog].join('\n'))
+  await shot('05f-oracle-fetch')
+
+  await setSql('SELECT order_id FROM orders WHERE ROWNUM <= 2 ORDER BY amount DESC')
+  await canvas.getByText('ROWNUM: WHERE를 통과한 행에 읽은 순서대로 번호를 붙여 2행만 남깁니다').waitFor({ timeout: 15000 })
+  const sorted = await canvas.getByRole('table', { name: 'ROWNUM 뒤 ORDER BY 결과' }).locator('tbody tr').count()
+  expect(sorted === 2, `정렬 결과 ${sorted}행`)
 })
 
 await check('PL/SQL: 익명 블록의 DBMS_OUTPUT 출력이 결과 아래에 보임', async () => {

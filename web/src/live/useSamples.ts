@@ -99,7 +99,8 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
   const o = shape.order
   const orderReady = !!o && o.complete && !o.blocked && !o.issue && o.items.length > 0
   // GROUP BY·DISTINCT가 있으면 ORDER BY는 그룹(중복을 뺀 행)의 순서다. 대표 행의 순위로는 묻지 않는다.
-  const orderRows = orderReady && !shape.group && !shape.distinct
+  // ROWNUM은 ORDER BY보다 먼저 자르므로 대표 행은 읽은 순서 그대로 둔다.
+  const orderRows = orderReady && !shape.group && !shape.distinct && shape.limit?.syntax !== 'ROWNUM'
   if ((whereReady || orderRows) && shape.base.kind === 'table') {
     const call = (whereReady ? w!.baseCall : null) ?? o?.call ?? null
     const joinCall = (whereReady ? w!.joinCall : null) ?? o?.joinCall ?? null

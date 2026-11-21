@@ -551,7 +551,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   const order = shape.order
   const sentWhere = !!where && where.complete && !where.blocked && !where.unsupported && !!where.text
   // GROUP BY가 있으면 ORDER BY는 그룹 순서로 묻는다(useSamples와 같은 판단).
-  const sentOrder = !!order && order.complete && !order.blocked && !order.issue && order.items.length > 0 && !shape.group && !shape.distinct
+  const sentOrder = !!order && order.complete && !order.blocked && !order.issue && order.items.length > 0 && !shape.group && !shape.distinct && shape.limit?.syntax !== 'ROWNUM'
   const askedWhat = sentWhere && sentOrder ? 'WHERE·ORDER BY를' : sentWhere ? 'WHERE 조건을' : 'ORDER BY를'
 
   let whereStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
@@ -695,7 +695,11 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     } else if (distinct) {
       orderStatus = grouped ? { text: `중복을 뺀 행을 ORDER BY ${order.text} 순서로 놓았습니다`, tone: 'info' } : null
     } else if (shape.limit) {
-      orderStatus = samples.limited.status === 'ready' ? { text: `결과를 ORDER BY ${order.text} 순서로 세운 뒤 자릅니다`, tone: 'info' } : null
+      // ROWNUM은 정렬 전에 자르므로 그 설명은 행 개수 제한 줄에서 한다.
+      orderStatus =
+        samples.limited.status === 'ready' && shape.limit.syntax !== 'ROWNUM'
+          ? { text: `결과를 ORDER BY ${order.text} 순서로 세운 뒤 자릅니다`, tone: 'info' }
+          : null
     } else if (samples.filtered.status === 'error') {
       // WHERE와 함께 물었으면 WHERE 줄에 이미 나온다.
       orderStatus = sentWhere ? null : { text: `${askedWhat} 아직 확인할 수 없습니다: ${samples.filtered.error}`, tone: 'info' }

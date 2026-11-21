@@ -550,4 +550,20 @@ describe('useSamples', () => {
     expect(api.sampleLimit).not.toHaveBeenCalled()
     expect(result.current.limited.status).toBe('idle')
   })
+
+  it('with ROWNUM the sample rows keep their read order, because ROWNUM cuts before ORDER BY', async () => {
+    vi.mocked(api.sampleLimit).mockResolvedValue({ total: 1, resultCount: 1, offset: 0, count: 1, rows: [], sorted: null })
+    const order: OrderShape = { text: 'o.ORDER_ID', items: [{ expr: 'o.ORDER_ID', dir: null, nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null }
+    const rownum = withOutput(out([['o.ORDER_ID', false]]), { order, limit: { count: 3, offset: 0, syntax: 'ROWNUM', complete: true, issue: null } })
+    renderHook(() => useSamples(rownum, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    for (const c of vi.mocked(api.sampleTable).mock.calls) expect(c[1]?.orderBy).toBeUndefined()
+    vi.mocked(api.sampleTable).mockClear()
+    const fetch = withOutput(out([['o.ORDER_ID', false]]), { order, limit: { count: 3, offset: 0, syntax: 'FETCH', complete: true, issue: null } })
+    renderHook(() => useSamples(fetch, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(vi.mocked(api.sampleTable).mock.calls.some((c) => c[1]?.orderBy)).toBe(true)
+  })
 })

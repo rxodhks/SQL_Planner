@@ -784,6 +784,7 @@ describe('ChangeCanvas 행 개수 제한', () => {
   it('결과 순서의 번호와 함께 남는 행과 잘리는 행을 보여 준다', () => {
     show(select(table(ORDERS, 'o'), null, null, null, { output, order, limit: lim() }), { ...none, base: ready(ordersSample), limited: ready(sample()) })
     const result = screen.getByRole('table', { name: '행 개수 제한 결과' })
+    expect(screen.getByText('결과를 ORDER BY o.ORDER_ID DESC 순서로 세운 뒤 자릅니다')).toBeInTheDocument()
     expect(within(result).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['#', 'ORDER_ID', 'CUSTOMER_ID'])
     const rows = rowsOf('행 개수 제한 결과')
     expect(rows.map(cells)).toEqual([
@@ -837,6 +838,7 @@ describe('ChangeCanvas 행 개수 제한', () => {
       ['1007', 'C02'],
     ])
     expect(screen.getByText('ROWNUM: WHERE를 통과한 행에 읽은 순서대로 번호를 붙여 2행만 남깁니다')).toBeInTheDocument()
+    expect(screen.queryByText(/순서로 세운 뒤 자릅니다/)).toBeNull()
     expect(
       screen.getByText('ORDER BY는 ROWNUM으로 자른 뒤에 남은 행만 정렬합니다. 정렬한 다음 앞의 행을 고르려면 FETCH FIRST n ROWS ONLY를 쓰세요'),
     ).toBeInTheDocument()
