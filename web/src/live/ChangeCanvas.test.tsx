@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { DmlPreview, GroupSample, JoinSample, LimitSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
 import type { DmlShape, GroupShape, JoinKind, JoinShape, LimitShape, OrderShape, OutputShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
+import { subqueryKey } from './queryShape'
 import type { Load, Samples } from './useSamples'
 
 const t = (name: string, ...cols: string[]): TableInfo => ({ name, columns: cols.map((c) => ({ name: c, type: 'VARCHAR' })) })
@@ -59,6 +60,7 @@ const select = (
   } = {},
 ): QueryShape => ({
   state: 'select',
+  with: null,
   base,
   baseCall: base.kind === 'table' ? (base.alias ?? base.table.name) : null,
   prior: (more.prior ?? []).map(joinOf),
@@ -86,6 +88,8 @@ const none: Samples = {
   limited: idle,
   chain: idle,
   subqueries: new Map(),
+  setop: idle,
+  windowed: idle,
 }
 const all: Samples = {
   base: ready(ordersSample),
@@ -98,6 +102,8 @@ const all: Samples = {
   limited: idle,
   chain: idle,
   subqueries: new Map(),
+  setop: idle,
+  windowed: idle,
 }
 
 const show = (shape: QueryShape, samples: Samples = none, connected = true) =>
@@ -454,6 +460,7 @@ describe('ChangeCanvas ORDER BY', () => {
 describe('ChangeCanvas GROUP BY', () => {
   const g = (extra: Partial<GroupShape> = {}): GroupShape => ({
     keys: ['o.CUSTOMER_ID'],
+    sets: null,
     aggregates: ['COUNT(*)', 'SUM(o.ORDER_ID)'],
     having: null,
     complete: true,
@@ -662,6 +669,7 @@ describe('ChangeCanvas SELECT 결과(계산 컬럼)', () => {
     call: 'o',
     joinCall: null,
     scalarSubquery: false,
+    window: null,
     ...more,
   })
   const calc = out([
@@ -746,6 +754,7 @@ describe('ChangeCanvas DISTINCT', () => {
     call: 'o',
     joinCall: null,
     scalarSubquery: false,
+    window: null,
   }
   const groups: GroupSample = {
     left: { table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'] },
@@ -793,6 +802,7 @@ describe('ChangeCanvas 행 개수 제한', () => {
     call: 'o',
     joinCall: null,
     scalarSubquery: false,
+    window: null,
   }
   const lim = (extra: Partial<LimitShape> = {}): LimitShape => ({ count: 2, offset: 0, syntax: 'FETCH', complete: true, issue: null, ...extra })
   const order: OrderShape = { text: 'o.ORDER_ID DESC', items: [{ expr: 'o.ORDER_ID', dir: 'DESC', nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null }
@@ -1049,3 +1059,136 @@ describe('ChangeCanvas: 인라인 뷰와 서브쿼리', () => {
   })
 })
 
+
+describe('ChangeCanvas: 집합 연산', () => {
+  const shape: QueryShape = {
+    state: 'setop',
+    with: null,
+    branches: [
+      { sql: 'SELECT CUSTOMER_ID FROM orders', complete: true },
+      { sql: 'SELECT CUSTOMER_ID FROM customers', complete: true },
+    ],
+    ops: ['MINUS'],
+    whole: 'SELECT CUSTOMER_ID FROM orders MINUS SELECT CUSTOMER_ID FROM customers',
+    complete: true,
+    blocked: null,
+    note: null,
+  }
+  const data = {
+    branches: [
+      { columns: ['CUSTOMER_ID'], rows: [['C01'], ['C09']], inResult: [false, true], total: 4 },
+      { columns: ['CUSTOMER_ID'], rows: [['C01']], inResult: [false], total: 3 },
+    ],
+    columns: ['CUSTOMER_ID'],
+    rows: [['C09']],
+    total: 1,
+  }
+
+  it('가지마다 결과, 빠지는 행은 흐리게, 최종 결과', () => {
+    show(shape, { ...none, setop: ready(data) })
+    const first = screen.getByRole('table', { name: '1번째 SELECT 결과' })
+    const rows = within(first).getAllByRole('row').slice(1)
+    expect(rows[0]).toHaveClass('tone-dim')
+    expect(rows[1]).toHaveClass('tone-plain')
+    expect(within(screen.getByRole('table', { name: 'MINUS 결과' })).getByText('C09')).toBeInTheDocument()
+    expect(screen.getByText('MINUS: 첫째 SELECT에서 둘째 SELECT에도 있는 행을 뺍니다. 흐린 행이 빠지는 행입니다. 결과 1행')).toBeInTheDocument()
+  })
+
+  it('UNION은 합쳐진 중복 수를 알린다', () => {
+    show({ ...shape, ops: ['UNION'] }, { ...none, setop: ready({ ...data, total: 5 }) })
+    expect(screen.getByText('UNION: 이어 붙인 뒤 같은 행은 하나만 남깁니다. 7행 중 2행이 합쳐져 결과 5행')).toBeInTheDocument()
+  })
+
+  it('쓰는 중이면 몇 번째 SELECT를 기다리는지', () => {
+    show({ ...shape, complete: false, branches: [shape.branches[0], { sql: 'SELECT', complete: false }] }, none)
+    expect(screen.getByText('MINUS: 2번째 SELECT를 마저 쓰면 결과를 합칩니다')).toBeInTheDocument()
+  })
+
+  it('DB 오류는 그대로', () => {
+    show(shape, { ...none, setop: { status: 'error', error: 'query block has incorrect number of result columns' } })
+    expect(screen.getByText('MINUS를 아직 확인할 수 없습니다: query block has incorrect number of result columns')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: 분석 함수', () => {
+  const output = {
+    items: [
+      { expr: 'o.ORDER_ID', label: 'ORDER_ID', computed: false },
+      { expr: 'ROW_NUMBER() OVER (PARTITION BY o.CUSTOMER_ID ORDER BY o.ORDER_ID)', label: 'rn', computed: true },
+    ],
+    complete: true,
+    blocked: null,
+    unsupported: null,
+    call: 'o',
+    joinCall: null,
+    window: { label: 'rn', func: 'ROW_NUMBER', partition: ['o.CUSTOMER_ID'], order: [{ expr: 'o.ORDER_ID', dir: null, nulls: null }], frame: false, complete: true },
+  }
+  it('같은 파티션은 같은 색, 값은 전체 데이터로 계산했다고 알린다', () => {
+    const windowed = ready({
+      total: 7,
+      partitions: 3,
+      rows: [
+        { values: [1001, 1], partition: ['C01'] },
+        { values: [1004, 2], partition: ['C01'] },
+        { values: [1002, 1], partition: ['C02'] },
+      ],
+    })
+    show(select(table(ORDERS, 'o'), null, null, null, { output }), { ...none, base: ready(ordersSample), windowed })
+    const rows = within(screen.getByRole('table', { name: '분석 함수 결과' })).getAllByRole('row').slice(1)
+    expect(rows[0]).toHaveClass('grp-0')
+    expect(rows[1]).toHaveClass('grp-0')
+    expect(rows[2]).toHaveClass('grp-1')
+    expect(
+      screen.getByText('ROW_NUMBER … OVER: 같은 o.CUSTOMER_ID끼리(파티션 3개) o.ORDER_ID 순서로 1부터 번호를 매깁니다. GROUP BY와 달리 행이 줄지 않습니다. 값은 전체 7행으로 DB가 계산했습니다'),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('table', { name: 'SELECT 결과' })).toBeNull()
+  })
+})
+
+describe('ChangeCanvas: ROLLUP과 WITH', () => {
+  it('소계·총계 행을 표시한다', () => {
+    const group: GroupShape = {
+      keys: ['o.CUSTOMER_ID'],
+      sets: { kind: 'ROLLUP', text: 'ROLLUP(o.CUSTOMER_ID)', groups: [[0], []] },
+      aggregates: ['COUNT(*)'],
+      having: null,
+      complete: true,
+      blocked: null,
+      implicit: false,
+      call: 'o',
+      joinCall: null,
+    }
+    const grouped = ready({
+      left: { table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'] },
+      right: null,
+      keys: ['o.CUSTOMER_ID'],
+      aggregates: ['COUNT(*)'],
+      totalGroups: 3,
+      groups: [
+        { keys: ['C01'], values: [2], size: 2, keep: null, members: [], rolled: [false] },
+        { keys: ['C02'], values: [1], size: 1, keep: null, members: [], rolled: [false] },
+        { keys: [null], values: [3], size: 3, keep: null, members: [], rolled: [true] },
+      ],
+    })
+    show(select(table(ORDERS, 'o'), null, null, null, { group }), { ...none, base: ready(ordersSample), grouped })
+    const rows = within(screen.getByRole('table', { name: '그룹 결과' })).getAllByRole('row').slice(1)
+    expect(rows[2]).toHaveClass('tone-total')
+    expect(within(rows[2]).getByText('총계')).toBeInTheDocument()
+    expect(screen.getByText(/ROLLUP: 앞 기준부터 차례로 하나씩 빼며 소계를 내고 마지막에 총계를 DB가 전체 데이터로 계산했습니다/)).toBeInTheDocument()
+    // 대표 행은 그대로 남는다.
+    expect(within(screen.getByRole('table', { name: 'ORDERS 대표 행' })).getAllByRole('row')).toHaveLength(4)
+  })
+
+  it('WITH 이름은 그 이름으로 그리고 먼저 실행했다고 알린다', () => {
+    const W = 'WITH big AS (SELECT * FROM orders)'
+    const big: Slot = { kind: 'table', table: { name: 'big', columns: [{ name: 'ORDER_ID', type: '' }] }, alias: null, subquery: 'SELECT * FROM big', cte: 'big' }
+    const shape = { ...select(big), with: W } as QueryShape
+    show(shape, {
+      ...none,
+      base: ready({ table: 'big', columns: ['ORDER_ID'], rows: [[1001]] }),
+      subqueries: new Map([[subqueryKey(W, 'SELECT * FROM big'), ready({ columns: ['ORDER_ID'], rows: [[1001]], total: 4 })]]),
+    })
+    expect(screen.getByRole('table', { name: 'big 대표 행' })).toBeInTheDocument()
+    expect(screen.getByText('WITH big: WITH에 정의한 쿼리를 DB가 먼저 실행한 결과(전체 4행)를 테이블처럼 씁니다')).toBeInTheDocument()
+  })
+})

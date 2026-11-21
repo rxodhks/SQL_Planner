@@ -13,6 +13,7 @@ const CUSTOMERS = t('CUSTOMERS', 'CUSTOMER_ID', 'NAME')
 
 const only = (table: TableInfo): QueryShape => ({
   state: 'select',
+  with: null,
   base: { kind: 'table', table, alias: null },
   baseCall: null,
   prior: [],
@@ -28,6 +29,7 @@ const only = (table: TableInfo): QueryShape => ({
 })
 const joined: QueryShape = {
   state: 'select',
+  with: null,
   base: { kind: 'table', table: ORDERS, alias: 'o' },
   baseCall: 'o',
   prior: [],
@@ -282,6 +284,7 @@ describe('useSamples', () => {
 
   const groupShape = (extra: Partial<GroupShape> = {}): GroupShape => ({
     keys: ['o.CUSTOMER_ID'],
+    sets: null,
     aggregates: ['COUNT(*)'],
     having: null,
     complete: true,
@@ -443,6 +446,7 @@ describe('useSamples', () => {
     call: 'o',
     joinCall: null,
     scalarSubquery: false,
+    window: null,
     ...more,
   })
   const withOutput = (output: OutputShape, more: Partial<Extract<QueryShape, { state: 'select' }>> = {}): QueryShape =>
@@ -641,19 +645,27 @@ describe('subqueriesToRun / useSubqueries', () => {
         ],
       },
     } as QueryShape
-    expect(subqueriesToRun(shape)).toEqual(['SELECT 1 AS X FROM dual', 'SELECT A FROM t'])
-    expect(subqueriesToRun({ ...shape, base: { kind: 'derived', sql: 'SELECT 1', alias: null, closed: false } } as QueryShape)).toEqual(['SELECT A FROM t'])
+    expect(subqueriesToRun(shape)).toEqual([
+      { sql: 'SELECT 1 AS X FROM dual', with: null },
+      { sql: 'SELECT A FROM t', with: null },
+    ])
+    expect(subqueriesToRun({ ...shape, base: { kind: 'derived', sql: 'SELECT 1', alias: null, closed: false } } as QueryShape)).toEqual([
+      { sql: 'SELECT A FROM t', with: null },
+    ])
+    // 앞에 WITH가 있으면 함께 보낸다.
+    expect(subqueriesToRun({ ...shape, with: 'WITH t AS (SELECT 1 A FROM dual)' } as QueryShape)[1]).toEqual({ sql: 'SELECT A FROM t', with: 'WITH t AS (SELECT 1 A FROM dual)' })
   })
 
   it('asks the server once per subquery after typing pauses, and gives columns for inline views', async () => {
     vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: ['X'], rows: [[1]], total: 1 })
-    const { result, rerender } = renderHook(({ sqls }) => useSubqueries(sqls, true, 0), { initialProps: { sqls: ['SELECT 1 AS X FROM dual'] } })
+    const q = { sql: 'SELECT 1 AS X FROM dual', with: null }
+    const { result, rerender } = renderHook(({ sqls }) => useSubqueries(sqls, true, 0), { initialProps: { sqls: [q] } })
     expect(result.current.get('SELECT 1 AS X FROM dual')?.status).toBe('loading')
     act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
     await flush()
     expect(api.sampleSubquery).toHaveBeenCalledTimes(1)
     expect(derivedColumns(result.current).get('SELECT 1 AS X FROM dual')).toEqual([{ name: 'X', type: '' }])
-    rerender({ sqls: ['SELECT 1 AS X FROM dual', 'SELECT 1 AS X FROM dual'] })
+    rerender({ sqls: [q, q] })
     act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
     await flush()
     expect(api.sampleSubquery).toHaveBeenCalledTimes(1)
@@ -661,10 +673,110 @@ describe('subqueriesToRun / useSubqueries', () => {
 
   it('keeps the error of a subquery that cannot run on its own', async () => {
     vi.mocked(api.sampleSubquery).mockRejectedValue(new Error('column not found'))
-    const { result } = renderHook(() => useSubqueries(['SELECT c.x FROM t'], true, 0))
+    const { result } = renderHook(() => useSubqueries([{ sql: 'SELECT c.x FROM t', with: null }], true, 0))
     act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
     await flush()
     expect(result.current.get('SELECT c.x FROM t')).toEqual({ status: 'error', error: 'column not found' })
+  })
+})
+
+describe('useSamples: WITH, 집합 연산, 분석 함수, ROLLUP', () => {
+  const W = 'WITH big AS (SELECT * FROM orders WHERE amount > 1)'
+  const big = { kind: 'table', table: { name: 'big', columns: [{ name: 'ORDER_ID', type: '' }] }, alias: 'b', subquery: 'SELECT * FROM big', cte: 'big' }
+
+  it('WITH 이름을 고르는 요청에는 WITH 절을 함께 보낸다', async () => {
+    const shape = { ...only(ORDERS), with: W, base: big, baseCall: 'b' } as QueryShape
+    renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleTable).toHaveBeenCalledWith('big', { alias: 'b', subquery: 'SELECT * FROM big', with: W })
+  })
+
+  it('subqueries with a WITH clause are sent with it', async () => {
+    vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: ['X'], rows: [], total: 0 })
+    renderHook(() => useSubqueries([{ sql: 'SELECT * FROM big', with: W }], true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenCalledWith('SELECT * FROM big', W)
+  })
+
+  it('집합 연산은 다 쓴 뒤 가지와 전체를 한 번에 묻는다', async () => {
+    vi.mocked(api.sampleSetOp).mockResolvedValue({ branches: [], columns: [], rows: [], total: 0 })
+    const shape: QueryShape = {
+      state: 'setop',
+      with: null,
+      branches: [
+        { sql: 'SELECT a FROM x', complete: true },
+        { sql: 'SELECT a FROM', complete: false },
+      ],
+      ops: ['UNION'],
+      whole: 'SELECT a FROM x UNION SELECT a FROM',
+      complete: false,
+      blocked: null,
+      note: null,
+    }
+    const { result, rerender } = renderHook(({ s }) => useSamples(s, true, 0), { initialProps: { s: shape } })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSetOp).not.toHaveBeenCalled()
+    const done = { ...shape, branches: [shape.branches[0], { sql: 'SELECT a FROM y', complete: true }], whole: 'SELECT a FROM x UNION SELECT a FROM y', complete: true }
+    rerender({ s: done })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSetOp).toHaveBeenCalledWith({ branches: ['SELECT a FROM x', 'SELECT a FROM y'], whole: 'SELECT a FROM x UNION SELECT a FROM y' })
+    expect(result.current.setop.status).toBe('ready')
+    rerender({ s: { ...done, blocked: 'NEXTVAL' } })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSetOp).toHaveBeenCalledTimes(1)
+  })
+
+  it('분석 함수는 대표 행이 아니라 전체 결과로 계산하도록 묻는다', async () => {
+    vi.mocked(api.sampleWindow).mockResolvedValue({ total: 0, partitions: 0, rows: [] })
+    const output = {
+      items: [
+        { expr: 'o.ORDER_ID', label: 'ORDER_ID', computed: false },
+        { expr: 'ROW_NUMBER() OVER (PARTITION BY o.CUSTOMER_ID ORDER BY o.ORDER_ID)', label: 'rn', computed: true },
+      ],
+      complete: true,
+      blocked: null,
+      unsupported: null,
+      call: 'o',
+      joinCall: null,
+      scalarSubquery: false,
+      window: { label: 'rn', func: 'ROW_NUMBER', partition: ['o.CUSTOMER_ID'], order: [{ expr: 'o.ORDER_ID', dir: null, nulls: null }], frame: false, complete: true },
+    }
+    const shape = { ...only(ORDERS), output } as QueryShape
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleWindow).toHaveBeenCalledWith({
+      left: 'ORDERS',
+      leftAlias: 'o',
+      select: ['o.ORDER_ID', 'ROW_NUMBER() OVER (PARTITION BY o.CUSTOMER_ID ORDER BY o.ORDER_ID)'],
+      partitionBy: ['o.CUSTOMER_ID'],
+      windowOrder: [{ expr: 'o.ORDER_ID', dir: null, nulls: null }],
+    })
+    expect(result.current.projected.status).toBe('idle')
+  })
+
+  it('ROLLUP은 펼친 묶음을 함께 보낸다', async () => {
+    vi.mocked(api.sampleGroup).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: null, keys: [], aggregates: [], totalGroups: 0, groups: [] })
+    const group = {
+      keys: ['o.CUSTOMER_ID'],
+      sets: { kind: 'ROLLUP', text: 'ROLLUP(o.CUSTOMER_ID)', groups: [[0], []] },
+      aggregates: ['COUNT(*)'],
+      having: null,
+      complete: true,
+      blocked: null,
+      implicit: false,
+      call: 'o',
+      joinCall: null,
+    }
+    renderHook(() => useSamples({ ...only(ORDERS), group } as QueryShape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).toHaveBeenCalledWith(expect.objectContaining({ groupBy: ['o.CUSTOMER_ID'], groupingSets: [[0], []] }))
   })
 })
 

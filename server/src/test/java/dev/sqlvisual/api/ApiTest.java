@@ -60,6 +60,16 @@ class ApiTest {
     @MockitoBean
     LimitService limitService;
 
+
+    @MockitoBean
+
+    SetOpService setOpService;
+
+
+    @MockitoBean
+
+    WindowService windowService;
+
     SqlEngine engine = mock(SqlEngine.class);
 
     @BeforeEach

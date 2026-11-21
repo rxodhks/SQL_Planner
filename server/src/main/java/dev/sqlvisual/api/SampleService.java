@@ -84,13 +84,13 @@ public class SampleService {
 
     /** select가 있으면 같은 대표 행마다 SELECT 식의 값도 DB가 계산한다. */
     public TableSample table(String name, String where, String alias, List<OrderItem> orderBy, List<String> select) {
-        return table(name, null, where, alias, orderBy, select);
+        return table(name, null, where, alias, orderBy, select, null);
     }
 
     /** subquery가 있으면 테이블 대신 그 서브쿼리(인라인 뷰)의 결과에서 고른다. */
     public TableSample table(String name, String subquery, String where, String alias, List<OrderItem> orderBy,
-                             List<String> select) {
-        SqlEngine engine = manager.current();
+                             List<String> select, String with) {
+        SqlEngine engine = WithPrefixEngine.of(manager.current(), with);
         boolean derived = subquery != null && !subquery.isBlank();
         FromChain.Part p = FromChain.first(derived ? List.of() : engine.listTables(), name, subquery, alias);
         boolean judged = where != null && !where.isBlank();
@@ -127,8 +127,13 @@ public class SampleService {
 
     /** WHERE의 IN·EXISTS 서브쿼리나 인라인 뷰를 따로 실행해 본다(앞쪽 SUBQUERY_ROWS행과 전체 행 수). */
     public SubquerySample subquery(String sql) {
+        return subquery(sql, null);
+    }
+
+    /** with가 있으면 그 WITH 절을 앞에 붙여 실행한다(서브쿼리가 WITH로 정의한 이름을 부를 수 있다). */
+    public SubquerySample subquery(String sql, String with) {
         String checked = FromChain.checkedSubquery(sql);
-        SqlEngine engine = manager.current();
+        SqlEngine engine = WithPrefixEngine.of(manager.current(), with);
         String source = "(" + checked + "\n) \"SQLP_SUB\"";
         QueryResult r = run(engine, "SELECT \"SQLP_SUB\".* FROM " + source, SUBQUERY_ROWS);
         long total = ((Number) run(engine, "SELECT COUNT(*) FROM " + source, 1).rows().get(0).get(0)).longValue();
@@ -153,7 +158,7 @@ public class SampleService {
                            String where, String leftAlias, String rightAlias, List<OrderItem> orderBy,
                            List<String> select) {
         return join(new JoinSpec(leftName, null, leftAlias, null, rightName, null, rightAlias, null, false,
-                leftColumn, rightColumn, where, orderBy, select));
+                leftColumn, rightColumn, where, orderBy, select, null));
     }
 
     /**
@@ -164,7 +169,7 @@ public class SampleService {
     public record JoinSpec(String left, String leftSubquery, String leftAlias, List<FromChain.Item> prior,
                            String right, String rightSubquery, String rightAlias, String on, boolean cross,
                            String leftColumn, String rightColumn, String where, List<OrderItem> orderBy,
-                           List<String> select) {
+                           List<String> select, String with) {
     }
 
     /** 이번에 잇는 항목(right)을 조인 종류 없이 FROM 항목으로. 짝을 찾는 조건은 condition에서 따로 만든다. */
@@ -199,7 +204,7 @@ public class SampleService {
      * 왼쪽에 항목이 여럿이면(세 테이블 이상) 그 항목들을 이은 결과가 왼쪽이다.
      */
     public JoinSample join(JoinSpec s) {
-        SqlEngine engine = manager.current();
+        SqlEngine engine = WithPrefixEngine.of(manager.current(), s.with());
         List<TableInfo> tables = engine.listTables();
         List<FromChain.Part> left = leftParts(tables, s);
         FromChain.Part right = FromChain.first(tables, s.right(), s.rightSubquery(), s.rightAlias());
@@ -367,7 +372,7 @@ public class SampleService {
     }
 
     /** 정렬 기준 값을 SQLP_K1… 열로 꺼낸다. 방향 등도 여기서 미리 검사한다. */
-    private static String keyColumns(List<OrderItem> items) {
+    static String keyColumns(List<OrderItem> items) {
         orderClause(items, null);
         List<String> cols = new ArrayList<>();
         for (int i = 0; i < items.size(); i++) {

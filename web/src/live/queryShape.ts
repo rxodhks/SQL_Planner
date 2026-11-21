@@ -5,9 +5,10 @@ import type { TableInfo } from '../api'
 /** 캔버스에 놓일 테이블 자리 하나. */
 export type Slot =
   /** subquery가 있으면 인라인 뷰(FROM 속 서브쿼리). 컬럼은 DB가 실행해 알려 준 것. */
-  | { kind: 'table'; table: TableInfo; alias: string | null; subquery?: string }
+  /** cte가 있으면 WITH로 정의한 이름(subquery는 SELECT * FROM 그 이름) */
+  | { kind: 'table'; table: TableInfo; alias: string | null; subquery?: string; cte?: string }
   /** 인라인 뷰를 썼지만 아직 컬럼을 모른다(실행 중이거나 쓰는 중). closed: 괄호를 닫았는지 */
-  | { kind: 'derived'; sql: string; alias: string | null; closed: boolean }
+  | { kind: 'derived'; sql: string; alias: string | null; closed: boolean; cte?: string }
   /** 이름을 치는 중(어떤 테이블 이름의 앞부분) */
   | { kind: 'typing'; text: string }
   /** 테이블 목록에 없는 이름(dual 같은 시스템 테이블 포함). 미리 볼 수 없다. */
@@ -87,6 +88,11 @@ export type OrderShape = {
 export type GroupShape = {
   keys: string[]
   aggregates: string[]
+  /**
+   * ROLLUP·CUBE·GROUPING SETS를 쓴 GROUP BY면 쓴 그대로의 기준(keys는 그 속의 식들).
+   * 소계·총계 행은 DB가 만든다.
+   */
+  sets: { kind: 'ROLLUP' | 'CUBE' | 'GROUPING SETS'; text: string; groups: number[][] } | null
   having: { text: string; complete: boolean; blocked: string | null } | null
   complete: boolean
   blocked: string | null
@@ -128,7 +134,24 @@ export type OutputShape = {
   joinCall: string | null
   /** 스칼라 서브쿼리를 쓴 항목이 있는지 */
   scalarSubquery: boolean
+  /** 분석 함수(OVER)를 쓴 첫 항목. 값은 전체 데이터에서 DB가 계산한다. */
+  window: WindowShape | null
 }
+
+/** OVER (PARTITION BY … ORDER BY …)로 쓴 분석 함수 하나 */
+export type WindowShape = {
+  label: string
+  /** 함수 이름(ROW_NUMBER, SUM 등, 대문자) */
+  func: string
+  partition: string[]
+  order: OrderItem[]
+  /** ROWS·RANGE 창 범위를 직접 썼는지 */
+  frame: boolean
+  complete: boolean
+}
+
+/** 집합 연산(UNION·INTERSECT·MINUS·EXCEPT)으로 이은 SELECT 하나 */
+export type SetBranch = { sql: string; complete: boolean }
 
 /**
  * 행 개수 제한. count가 null이면 OFFSET만 쓴 것(뒤는 모두 남는다).
@@ -147,7 +170,22 @@ export type QueryShape =
   | DmlShape
   | { state: 'other'; keyword: string }
   | {
+      state: 'setop'
+      /** 앞의 WITH 절(있으면). DB에 보내는 모든 쿼리 앞에 붙인다. */
+      with: string | null
+      branches: SetBranch[]
+      /** 가지 사이의 연산(branches보다 하나 적다). 예: 'UNION ALL', 'MINUS' */
+      ops: string[]
+      /** 문장 전체(마지막 ORDER BY 포함) */
+      whole: string
+      complete: boolean
+      blocked: string | null
+      note: string | null
+    }
+  | {
       state: 'select'
+      /** 앞의 WITH 절(있으면). DB에 보내는 모든 쿼리 앞에 붙인다. */
+      with: string | null
       base: Slot
       /** 조건·식에서 기준 테이블을 부르는 이름 */
       baseCall: string | null
@@ -440,17 +478,25 @@ function subqueryText(doc: string, t: Tok | undefined): string | null {
   return /^\(*\s*(SELECT|WITH)\b/i.test(inner) ? inner : null
 }
 
-/** 인라인 뷰의 컬럼: 서브쿼리 글자 → DB가 알려 준 컬럼 */
+/** 인라인 뷰의 컬럼: subqueryKey(WITH 절, 서브쿼리) → DB가 알려 준 컬럼 */
 export type DerivedColumns = ReadonlyMap<string, TableInfo['columns']>
 const NO_DERIVED: DerivedColumns = new Map()
+
+/** 서브쿼리를 실행한 결과를 찾는 열쇠. 같은 서브쿼리라도 앞의 WITH가 다르면 다른 결과다. */
+export const subqueryKey = (withText: string | null, sql: string) => (withText ? `${withText}\n␞\n${sql}` : sql)
+
+/** FROM을 읽을 때 쓰는 것: 인라인 뷰 컬럼, 앞의 WITH 절, WITH로 정의한 이름들(대문자) */
+type FromCtx = { derived: DerivedColumns; withText: string | null; ctes: ReadonlySet<string> }
+const NO_CTX: FromCtx = { derived: NO_DERIVED, withText: null, ctes: new Set() }
 
 function readTable(
   doc: string,
   ts: Tok[],
   i: number,
   tables: TableInfo[],
-  derived: DerivedColumns = NO_DERIVED,
+  ctx: FromCtx = NO_CTX,
 ): { slot: Slot; next: number; note: string | null; call: string | null } {
+  const derived = ctx.derived
   const t = ts[i]
   if (t?.type === 'parens') {
     let next = i + 1
@@ -465,7 +511,7 @@ function readTable(
     }
     const sql = subqueryText(doc, t)
     if (!sql) return { slot: { kind: 'none' }, next, note: later('FROM 괄호'), call: null }
-    const columns = t.closed ? derived.get(sql) : undefined
+    const columns = t.closed ? derived.get(subqueryKey(ctx.withText, sql)) : undefined
     if (columns) return { slot: { kind: 'table', table: { name: alias ?? '인라인 뷰', columns }, alias, subquery: sql }, next, note: null, call }
     return { slot: { kind: 'derived', sql, alias, closed: t.closed }, next, note: null, call }
   }
@@ -483,6 +529,14 @@ function readTable(
     alias = a.parts[0].text
     call = written(a.parts[0])
     next++
+  }
+  // WITH로 정의한 이름은 테이블보다 먼저 찾는다(같은 이름의 테이블을 가린다).
+  const cte = t.parts.length === 1 ? [...ctx.ctes].find((n) => (last.quoted ? n === last.text : n.toUpperCase() === last.text.toUpperCase())) : undefined
+  if (cte !== undefined) {
+    const sql = `SELECT * FROM ${written(last)}`
+    const columns = derived.get(subqueryKey(ctx.withText, sql))
+    if (columns) return { slot: { kind: 'table', table: { name: last.text, columns }, alias, subquery: sql, cte: last.text }, next, note: null, call }
+    return { slot: { kind: 'derived', sql, alias, closed: true, cte: last.text }, next, note: null, call }
   }
   if (table) return { slot: { kind: 'table', table, alias }, next, note: null, call }
   const partial = tables.some((tb) =>
@@ -598,6 +652,73 @@ function usingCond(names: NamePart[], scope: Scoped[], joined: Scoped): { cond: 
   return { cond: conds.join(' AND '), using, issue: null }
 }
 
+const wordAt = (ts: Tok[], i: number) => {
+  const t = ts[i]
+  return t?.type === 'name' && t.parts.length === 1 ? t.parts[0].text.toUpperCase() : null
+}
+
+/** WITH 이름 [(컬럼…)] AS (SELECT …)[, …]를 읽는다. 아직 다 쓰지 않았으면 null. next는 본문 SELECT 위치. */
+function readWith(ts: Tok[]): { names: string[]; next: number } | null {
+  let k = 1
+  if (wordAt(ts, k) === 'RECURSIVE') k++
+  const names: string[] = []
+  for (;;) {
+    const n = ts[k]
+    if (!isName(n) || n.parts.length !== 1 || n.open) return null
+    let m = k + 1
+    if (ts[m]?.type === 'parens' && wordAt(ts, m + 1) === 'AS') m++
+    if (wordAt(ts, m) !== 'AS') return null
+    const body = ts[m + 1]
+    if (body?.type !== 'parens' || !body.closed) return null
+    names.push(n.parts[0].text)
+    k = m + 2
+    if (isComma(ts[k])) {
+      k++
+      continue
+    }
+    return k < ts.length ? { names, next: k } : null
+  }
+}
+
+const SET_WORDS = new Set(['UNION', 'INTERSECT', 'MINUS', 'EXCEPT'])
+
+/** 맨 바깥의 집합 연산으로 이은 SELECT들. 하나뿐이면 null. */
+function readSetOp(doc: string, ts: Tok[], withText: string | null): QueryShape | null {
+  const cuts: { at: number; op: string; len: number }[] = []
+  for (let i = 0; i < ts.length; i++) {
+    const w = wordAt(ts, i)
+    if (!w || !SET_WORDS.has(w)) continue
+    const next = wordAt(ts, i + 1)
+    const extra = next === 'ALL' || next === 'DISTINCT' ? 1 : 0
+    cuts.push({ at: i, op: extra ? `${w} ${next}` : w, len: 1 + extra })
+  }
+  if (cuts.length === 0) return null
+  const pieces: Tok[][] = []
+  let from = 0
+  for (const c of cuts) {
+    pieces.push(ts.slice(from, c.at))
+    from = c.at + c.len
+  }
+  pieces.push(ts.slice(from))
+  // 마지막 가지 뒤의 ORDER BY·FETCH 등은 전체 결과에 걸린다.
+  const last = pieces[pieces.length - 1]
+  const tail = last.findIndex((_, k) => {
+    const w = wordAt(last, k)
+    return (w === 'ORDER' && wordAt(last, k + 1) === 'BY') || w === 'FETCH' || w === 'OFFSET' || w === 'LIMIT'
+  })
+  if (tail >= 0) pieces[pieces.length - 1] = last.slice(0, tail)
+  const branches: SetBranch[] = pieces.map((p) => {
+    const sql = p.length ? sliceText(doc, p) : ''
+    const fromAt = p.findIndex((_, k) => wordAt(p, k) === 'FROM')
+    const complete = p.length > 0 && wordAt(p, 0) === 'SELECT' && fromAt > 1 && fromAt < p.length - 1 && looksComplete(p)
+    return { sql, complete }
+  })
+  const whole = sliceText(doc, ts)
+  const blocked = blockedWord(whole)
+  const complete = branches.every((b) => b.complete) && looksComplete(ts)
+  return { state: 'setop', with: withText, branches, ops: cuts.map((c) => c.op), whole, complete, blocked, note: null }
+}
+
 /**
  * 지금까지 쓴 SQL에서 커서가 있는 문장의 FROM/JOIN 구조를 읽는다. 쓰다 만 상태도 읽는다.
  * derived: 인라인 뷰(FROM 속 서브쿼리)의 컬럼을 DB가 알려 줬으면 그것.
@@ -605,18 +726,36 @@ function usingCond(names: NamePart[], scope: Scoped[], joined: Scoped): { cond: 
 export function readShape(doc: string, cursor: number, tables: TableInfo[], derived: DerivedColumns = NO_DERIVED): QueryShape {
   const statement = statementAt(doc, cursor)
   if (!statement) return { state: 'empty' }
-  const ts = tokens(doc, statement).filter((t) => !(t.type === 'punct' && t.text === ';'))
+  let ts = tokens(doc, statement).filter((t) => !(t.type === 'punct' && t.text === ';'))
   if (ts.length === 0) return { state: 'empty' }
-  const first = ts[0]
-  const firstWord = first.type === 'name' && first.parts.length === 1 ? first.parts[0].text.toUpperCase() : null
+  let firstWord = wordAt(ts, 0)
+  let withText: string | null = null
+  const ctes = new Set<string>()
+  const noneSelect = (note: string | null): QueryShape => ({
+    state: 'select', with: null, base: { kind: 'none' }, baseCall: null, prior: [], join: null, where: null, order: null,
+    picked: null, group: null, output: null, distinct: false, limit: null, note,
+  })
   if (firstWord === 'WITH') {
-    return { state: 'select', base: { kind: 'none' }, baseCall: null, prior: [], join: null, where: null, order: null, picked: null, group: null, output: null, distinct: false, limit: null, note: later('WITH') }
+    const read = readWith(ts)
+    if (!read) return noneSelect('WITH 이름 AS (SELECT …) 다음에 SELECT를 쓰면 여기에 나타납니다')
+    withText = doc.slice(ts[0].from, ts[read.next - 1].to)
+    for (const n of read.names) ctes.add(n)
+    const blocked = blockedWord(withText)
+    if (blocked) return noneSelect(`데이터를 바꿀 수 있는 단어(${blocked})가 있는 WITH는 입력 중에 미리 실행하지 않습니다`)
+    ts = ts.slice(read.next)
+    firstWord = wordAt(ts, 0)
+    if (firstWord !== 'SELECT') return noneSelect(firstWord ? later(`WITH 뒤의 ${firstWord}`) : 'WITH 다음에 SELECT를 쓰면 여기에 나타납니다')
   }
   if (firstWord === 'INSERT' || firstWord === 'UPDATE' || firstWord === 'DELETE') {
     return readDml(doc, ts, tables, firstWord) ?? { state: 'other', keyword: firstWord }
   }
   if (firstWord !== 'SELECT') return firstWord ? { state: 'other', keyword: firstWord } : { state: 'empty' }
 
+  // UNION·INTERSECT·MINUS·EXCEPT로 이었으면 가지마다 따로, 전체는 쓴 그대로 DB에 묻는다.
+  const setop = readSetOp(doc, ts, withText)
+  if (setop) return setop
+
+  const ctx: FromCtx = { derived, withText, ctes }
   let note: string | null = null
   const noteOnce = (n: string | null) => {
     if (n && !note) note = n
@@ -630,7 +769,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
   }
   if (fromIdx < 0) return { state: 'empty' }
 
-  const baseRead = readTable(doc, ts, fromIdx + 1, tables, derived)
+  const baseRead = readTable(doc, ts, fromIdx + 1, tables, ctx)
   noteOnce(baseRead.note)
   const base = baseRead.slot
   let i = baseRead.next
@@ -652,7 +791,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
       kind = start.kind
       next = start.next
     }
-    const tableRead = readTable(doc, ts, next, tables, derived)
+    const tableRead = readTable(doc, ts, next, tables, ctx)
     noteOnce(tableRead.note)
     i = tableRead.next
     const slot = tableRead.slot
@@ -705,8 +844,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
   let whereCt: Tok[] = []
   let limit: LimitShape | null = null
   let order: OrderShape | null = null
-  let groupRead: { keys: string[]; complete: boolean; text: string } | null = null
-  let groupUnsupported = false
+  let groupRead: { keys: string[]; sets: GroupShape['sets']; complete: boolean; text: string } | null = null
   let having: GroupShape['having'] = null
   const selectItems = readSelectItems(doc, ts.slice(1, fromIdx))
   for (; i < ts.length; i++) {
@@ -743,21 +881,51 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
       i = read.next - 1
       continue
     }
-    if (w === 'GROUP' && word(ts[i + 1]) === 'BY' && !groupRead && !groupUnsupported) {
+    if (w === 'GROUP' && word(ts[i + 1]) === 'BY' && !groupRead) {
       let end = i + 2
       while (end < ts.length && !CLAUSE_END.has(word(ts[end]) ?? '')) end++
       const ct = ts.slice(i + 2, end)
-      const special = ct.map((t) => word(t) ?? plainWord(t)).find((x) => x === 'ROLLUP' || x === 'CUBE' || x === 'GROUPING')
-      if (special) {
-        groupUnsupported = true
-        noteOnce(later(special === 'GROUPING' ? 'GROUPING SETS' : special))
-      } else {
-        const items = ct.length ? splitTop(ct) : []
-        groupRead = {
-          keys: items.filter((it) => it.length > 0).map((it) => sliceText(doc, it)),
-          complete: looksComplete(ct) && items.length > 0 && items.every((it) => it.length > 0),
-          text: sliceText(doc, ct),
+      const items = ct.length ? splitTop(ct) : []
+      // ROLLUP(…)·CUBE(…)·GROUPING SETS(…) 속의 식도 기준(keys)으로 모은다. 소계 행은 DB가 만든다.
+      let kind: 'ROLLUP' | 'CUBE' | 'GROUPING SETS' | null = null
+      const keys: string[] = []
+      const keyOf = (k: string) => {
+        const at = keys.findIndex((x) => x.toUpperCase() === k.toUpperCase())
+        if (at >= 0) return at
+        keys.push(k)
+        return keys.length - 1
+      }
+      // 항목마다 고를 수 있는 묶음들. 전체 묶음은 항목들의 묶음을 하나씩 골라 합친 모든 경우다.
+      const factors: number[][][] = []
+      for (const it of items) {
+        const head = wordAt(it, 0) ?? plainWord(it[0])
+        const k = head === 'ROLLUP' || head === 'CUBE' ? head : head === 'GROUPING' && plainWord(it[1]) === 'SETS' ? 'GROUPING SETS' : null
+        const p = it[it.length - 1]
+        if (k && p?.type === 'parens') {
+          kind ??= k
+          const elems = splitList(parensInner(doc, p)).filter((e) => e !== '')
+          if (k === 'GROUPING SETS') {
+            factors.push(elems.map((e) => (/^\(([\s\S]*)\)$/.test(e) ? splitList(e.slice(1, -1)).filter((x) => x !== '').map(keyOf) : [keyOf(e)])))
+          } else {
+            const idx = elems.map(keyOf)
+            factors.push(k === 'ROLLUP' ? idx.map((_, n) => idx.slice(0, idx.length - n)).concat([[]]) : subsets(idx))
+          }
+        } else if (it.length > 0) {
+          factors.push([[keyOf(sliceText(doc, it))]])
         }
+      }
+      const sets: GroupShape['sets'] = kind
+        ? {
+            kind,
+            text: sliceText(doc, ct),
+            groups: factors.reduce<number[][]>((acc, f) => acc.flatMap((a) => f.map((b) => [...new Set([...a, ...b])])), [[]]),
+          }
+        : null
+      groupRead = {
+        keys,
+        sets,
+        complete: looksComplete(ct) && items.length > 0 && items.every((it) => it.length > 0),
+        text: sliceText(doc, ct),
       }
       i = end - 1
       continue
@@ -785,6 +953,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
   if (groupRead) {
     group = {
       keys: groupRead.keys,
+      sets: groupRead.sets,
       aggregates,
       having,
       complete: groupRead.complete,
@@ -793,8 +962,8 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
       call: baseRead.call,
       joinCall,
     }
-  } else if (!groupUnsupported && aggregates.length > 0) {
-    group = { keys: [], aggregates, having, complete: true, blocked: null, implicit: true, call: baseRead.call, joinCall }
+  } else if (aggregates.length > 0) {
+    group = { keys: [], sets: null, aggregates, having, complete: true, blocked: null, implicit: true, call: baseRead.call, joinCall }
   } else if (having) {
     noteOnce(later('HAVING'))
   }
@@ -838,7 +1007,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
     }
     if (output) output = { ...output, items: output.items.map((it) => ({ ...it, expr: sub(it.expr) })) }
   }
-  return { state: 'select', base, baseCall: baseRead.call, prior, join, where, order, picked, group, output, distinct, limit, note }
+  return { state: 'select', with: withText, base, baseCall: baseRead.call, prior, join, where, order, picked, group, output, distinct, limit, note }
 }
 
 const isInt = (t: Tok | undefined) => t?.type === 'literal' && /^\d+$/.test(t.text)
@@ -1010,11 +1179,15 @@ function readOutput(
   const text = sliceText(doc, listTs)
   const pieces = splitTop(listTs)
   const code = items.map((it) => it.code).join(', ')
-  const unsupported = /\bOVER\s*\(/i.test(code)
-    ? '분석 함수(OVER) 컬럼은 아직 계산해 보여 주지 않습니다'
-    : /\bROWNUM\b/i.test(code)
-      ? 'ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다'
-      : null
+  const unsupported = /\bROWNUM\b/i.test(code) ? 'ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다' : null
+  let window: WindowShape | null = null
+  for (const [n, it] of items.entries()) {
+    const w = readWindow(doc, it.ts)
+    if (w) {
+      window = { ...w, label: out.length === items.length ? out[n].label : (it.alias ?? it.expr) }
+      break
+    }
+  }
   return {
     items: out,
     complete: looksComplete(listTs) && pieces.every((p) => p.length > 0),
@@ -1023,7 +1196,81 @@ function readOutput(
     call: baseCall,
     joinCall,
     scalarSubquery: items.some((it) => it.ts.some((t) => subqueryText(doc, t) !== null)),
+    window,
   }
+}
+
+/** CUBE의 묶음: 모든 부분집합(전체부터, 빈 묶음은 마지막) */
+function subsets(idx: number[]): number[][] {
+  const n = Math.min(idx.length, 6)
+  const out: number[][] = []
+  for (let mask = (1 << n) - 1; mask >= 0; mask--) out.push(idx.filter((_, i) => i < n && mask & (1 << (n - 1 - i))))
+  return out.sort((a, b) => b.length - a.length)
+}
+
+/** 괄호 밖(깊이 0)에서 단어가 시작하는 곳. 문자열 속은 건너뛴다. */
+function topLevelWord(text: string, re: RegExp): number {
+  let depth = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (c === "'" || c === '"') {
+      let j = i + 1
+      while (j < text.length && !(text[j] === c && text[j + 1] !== c)) j += text[j] === c ? 2 : 1
+      i = j
+      continue
+    }
+    if (c === '(') depth++
+    else if (c === ')') depth--
+    else if (depth === 0 && (i === 0 || /\s/.test(text[i - 1]))) {
+      const m = re.exec(text.slice(i))
+      if (m && m.index === 0) return i
+    }
+  }
+  return -1
+}
+
+/** ORDER BY 목록 한 항목: 식 [ASC|DESC] [NULLS FIRST|LAST] */
+function orderItemOf(text: string): OrderItem {
+  let expr = text.trim()
+  let nulls: OrderItem['nulls'] = null
+  let dir: OrderItem['dir'] = null
+  const n = /\s+NULLS\s+(FIRST|LAST)\s*$/i.exec(expr)
+  if (n) {
+    nulls = n[1].toUpperCase() as 'FIRST' | 'LAST'
+    expr = expr.slice(0, n.index)
+  }
+  const d = /\s+(ASC|DESC)\s*$/i.exec(expr)
+  if (d) {
+    dir = d[1].toUpperCase() as 'ASC' | 'DESC'
+    expr = expr.slice(0, d.index)
+  }
+  return { expr: expr.trim(), dir, nulls }
+}
+
+/** SELECT 항목이 분석 함수(이름(…) OVER (…))면 그 창을 읽는다. */
+function readWindow(doc: string, ts: Tok[]): Omit<WindowShape, 'label'> | null {
+  const k = ts.findIndex((t, i) => plainWord(t) === 'OVER' && ts[i + 1]?.type === 'parens' && ts[i - 1]?.type === 'parens')
+  if (k < 0) return null
+  const fn = ts[k - 2]
+  const func = fn && fn.type === 'name' ? fn.parts[fn.parts.length - 1].text.toUpperCase() : '분석 함수'
+  const p = ts[k + 1] as Extract<Tok, { type: 'parens' }>
+  const inner = stripComments(parensInner(doc, p))
+  const partAt = topLevelWord(inner, /PARTITION\s+BY\b/i)
+  const orderAt = topLevelWord(inner, /ORDER\s+BY\b/i)
+  const frameAt = topLevelWord(inner, /(ROWS|RANGE|GROUPS)\b/i)
+  const ends = [partAt, orderAt, frameAt].filter((x) => x >= 0)
+  const until = (from: number) => {
+    const after = ends.filter((x) => x > from)
+    return after.length ? Math.min(...after) : inner.length
+  }
+  const section = (at: number, head: RegExp) => {
+    const m = head.exec(inner.slice(at))
+    return inner.slice(at + (m ? m[0].length : 0), until(at))
+  }
+  const partition = partAt >= 0 ? splitList(section(partAt, /^PARTITION\s+BY/i)) : []
+  const order = orderAt >= 0 ? splitList(section(orderAt, /^ORDER\s+BY/i)).map(orderItemOf) : []
+  const complete = p.closed && looksComplete(ts) && partition.every((x) => x !== '') && order.every((x) => x.expr !== '')
+  return { func, partition: partition.filter((x) => x !== ''), order: order.filter((x) => x.expr !== ''), frame: frameAt >= 0, complete }
 }
 
 /**

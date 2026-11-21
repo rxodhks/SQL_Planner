@@ -135,7 +135,7 @@ export type OrderItem = { expr: string; dir: 'ASC' | 'DESC' | null; nulls: 'FIRS
 
 /** WHERE 판정이나 ORDER BY 순위를 함께 물을 때. alias는 조건에서 테이블을 부르는 이름(쓴 그대로). */
 /** subquery: 테이블 대신 인라인 뷰(FROM 속 서브쿼리)에서 고를 때 그 서브쿼리 */
-export type SampleFilter = { where?: string; alias: string | null; orderBy?: OrderItem[]; select?: string[]; subquery?: string }
+export type SampleFilter = { where?: string; alias: string | null; orderBy?: OrderItem[]; select?: string[]; subquery?: string; with?: string }
 
 /** FROM에 이미 이은 테이블 하나(셋 이상 이을 때 가운데 것들). kind가 CROSS면 on이 없다. */
 export type FromItem = {
@@ -151,6 +151,8 @@ export type FromItem = {
  * on은 짝 조건(쓴 그대로, 테이블은 별칭으로 부른다), cross면 조건 없이 모든 조합.
  */
 export type JoinSampleRequest = {
+  /** 앞의 WITH 절. 서버가 모든 조회 앞에 붙인다. */
+  with?: string
   left: string
   leftSubquery?: string
   leftAlias?: string | null
@@ -186,6 +188,7 @@ export const sampleJoin = (request: JoinSampleRequest) => call<JoinSample>('/api
 
 /** GROUP BY로 묻는 것. 조인이 있으면 right·컬럼·joinKind까지. */
 export type GroupSampleRequest = {
+  with?: string
   left: string
   leftSubquery?: string
   leftAlias?: string | null
@@ -201,13 +204,23 @@ export type GroupSampleRequest = {
   aggregates: string[]
   having?: string
   orderBy?: OrderItem[]
+  /** ROLLUP·CUBE·GROUPING SETS를 펼친 묶음들(groupBy의 위치 번호) */
+  groupingSets?: number[][]
 }
 
 /**
  * 그룹 하나. values는 집계 값(전체 데이터 기준), size는 그룹의 행 수,
  * keep은 HAVING 판정(없으면 null), members는 그 그룹의 대표 행(왼쪽 열 다음 오른쪽 열).
  */
-export type GroupRow = { keys: CellValue[]; values: CellValue[]; size: number; keep: boolean | null; members: CellValue[][] }
+export type GroupRow = {
+  keys: CellValue[]
+  values: CellValue[]
+  size: number
+  keep: boolean | null
+  members: CellValue[][]
+  /** ROLLUP·CUBE·GROUPING SETS: 기준마다 소계로 합쳤는지 */
+  rolled?: boolean[] | null
+}
 
 export type GroupSample = {
   left: { table: string; columns: string[] }
@@ -253,6 +266,7 @@ export const previewDml = (request: DmlPreviewRequest) => call<DmlPreview>('/api
 
 /** 행 개수 제한으로 묻는 것. count가 null이면 OFFSET만. select는 결과 컬럼 식. */
 export type LimitSampleRequest = {
+  with?: string
   left: string
   leftSubquery?: string
   leftAlias?: string | null
@@ -289,4 +303,20 @@ export const sampleLimit = (request: LimitSampleRequest) => call<LimitSample>('/
 /** 서브쿼리를 따로 실행한 결과: 앞쪽 몇 행과 전체 행 수 */
 export type SubquerySample = { columns: string[]; rows: CellValue[][]; total: number }
 
-export const sampleSubquery = (sql: string) => call<SubquerySample>('/api/sample/subquery', 'POST', { sql })
+export const sampleSubquery = (sql: string, withText?: string | null) =>
+  call<SubquerySample>('/api/sample/subquery', 'POST', withText ? { sql, with: withText } : { sql })
+
+/** 집합 연산: 가지마다 앞쪽 행과 그 행이 결과에 남는지(inResult), 전체 결과의 앞쪽 행 */
+export type SetOpRequest = { with?: string; branches: string[]; whole: string }
+export type SetOpBranch = { columns: string[]; rows: CellValue[][]; inResult: boolean[]; total: number }
+export type SetOpSample = { branches: SetOpBranch[]; columns: string[]; rows: CellValue[][]; total: number }
+export const sampleSetOp = (req: SetOpRequest) => call<SetOpSample>('/api/sample/setop', 'POST', req)
+
+/** 분석 함수: FROM 부분은 행 개수 제한 요청과 같다 */
+export type WindowSampleRequest = Omit<LimitSampleRequest, 'count' | 'offset' | 'syntax' | 'orderBy'> & {
+  partitionBy: string[]
+  windowOrder: OrderItem[]
+}
+export type WindowRow = { values: CellValue[]; partition: CellValue[] }
+export type WindowSample = { total: number; partitions: number; rows: WindowRow[] }
+export const sampleWindow = (req: WindowSampleRequest) => call<WindowSample>('/api/sample/window', 'POST', req)

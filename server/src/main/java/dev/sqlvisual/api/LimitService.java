@@ -29,7 +29,7 @@ public class LimitService {
     private static final Set<String> SYNTAX = Set.of("FETCH", "LIMIT", "ROWNUM");
 
     /** count가 null이면 OFFSET만 쓴 것. select는 결과 컬럼 식(*는 화면에서 펼쳐 보낸다). */
-    public record LimitRequest(String left, String leftSubquery, List<FromChain.Item> prior, String right,
+    public record LimitRequest(String with, String left, String leftSubquery, List<FromChain.Item> prior, String right,
                                String rightSubquery, String on, Boolean cross,
                                String leftColumn, String rightColumn, String joinKind,
                                String leftAlias, String rightAlias, String where, List<SampleService.OrderItem> orderBy,
@@ -84,7 +84,7 @@ public class LimitService {
         boolean ordered = req.orderBy() != null && !req.orderBy().isEmpty();
         String order = ordered ? " ORDER BY " + SampleService.orderClause(req.orderBy(), null) : "";
 
-        SqlEngine engine = manager.current();
+        SqlEngine engine = WithPrefixEngine.of(manager.current(), req.with());
         String from = from(engine, req);
         String where = judged ? " WHERE (" + req.where() + "\n)" : "";
         int width = req.select().size();
