@@ -510,6 +510,40 @@ await check('H2: 서브쿼리 — IN은 먼저 실행한 결과, EXISTS는 상�
   expect((await canvas.getByRole('table', { name: '그룹 결과' }).count()) === 0, '스칼라 서브쿼리 속 COUNT를 GROUP BY로 봄')
 })
 
+await check('H2: WITH·MINUS·분석 함수·ROLLUP을 DB가 계산', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('WITH big AS (SELECT * FROM R_ORDERS WHERE ORDER_ID > 5) SELECT * FROM big b JOIN R_CUSTOMERS c ON c.CUSTOMER_ID = b.CUSTOMER_ID')
+  await canvas.getByText('WITH big: WITH에 정의한 쿼리를 DB가 먼저 실행한 결과(전체 5행)를 테이블처럼 씁니다').waitFor({ timeout: 10000 })
+  await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').first().waitFor({ timeout: 10000 })
+  await page.waitForTimeout(600)
+  const withRows = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').allInnerTexts()
+  expect(withRows.length > 0 && withRows.every((r) => Number(r.split('\t')[0]) > 5), [JSON.stringify(withRows), ...sampleLog].join('\n'))
+  await noCanvasError(canvas)
+  await shot('02s-live-with')
+
+  await setSql('SELECT CUSTOMER_ID FROM R_ORDERS MINUS SELECT CUSTOMER_ID FROM R_CUSTOMERS')
+  await canvas.getByText(/MINUS: 첫째 SELECT에서 둘째 SELECT에도 있는 행을 뺍니다\. 흐린 행이 빠지는 행입니다\. 결과 1행/).waitFor({ timeout: 10000 })
+  expect((await canvas.getByRole('table', { name: 'MINUS 결과' }).innerText()).includes('C99'), 'MINUS 결과에 C99가 없음')
+  expect((await canvas.getByRole('table', { name: '1번째 SELECT 결과' }).locator('tbody tr.tone-dim').count()) > 0, '빠지는 행이 흐리지 않음')
+  await shot('02t-live-minus')
+
+  await setSql('SELECT o.ORDER_ID, ROW_NUMBER() OVER (PARTITION BY SUBSTR(o.CUSTOMER_ID, 1, 2) ORDER BY o.ORDER_ID DESC) AS rn FROM R_ORDERS o')
+  await canvas.getByText(/ROW_NUMBER … OVER: 같은 SUBSTR\(o\.CUSTOMER_ID, 1, 2\)끼리\(파티션 2개\)/).waitFor({ timeout: 10000 })
+  await page.waitForTimeout(600)
+  const win = await canvas.getByRole('table', { name: '분석 함수 결과' }).locator('tbody tr').allInnerTexts()
+  // C0 파티션: 9, 8, … 순서로 1, 2, … / C9 파티션: 10이 1
+  const cells = win.map((r) => r.split('\t').map((x) => x.trim()))
+  const ok = cells.length === 10 && cells.some((c) => c[0] === '10' && c[1] === '1') && cells.some((c) => c[0] === '9' && c[1] === '1') && cells.some((c) => c[0] === '1' && c[1] === '9')
+  expect(ok, [JSON.stringify(win), ...sampleLog].join('\n'))
+  await shot('02u-live-window')
+
+  await setSql('SELECT SUBSTR(o.CUSTOMER_ID, 1, 2), COUNT(*) FROM R_ORDERS o GROUP BY ROLLUP(SUBSTR(o.CUSTOMER_ID, 1, 2))')
+  await canvas.getByText(/ROLLUP: 앞 기준부터 차례로 하나씩 빼며 소계를 내고 마지막에 총계를 DB가 전체 데이터로 계산했습니다\. 결과 3행/).waitFor({ timeout: 10000 })
+  const total = canvas.getByRole('table', { name: '그룹 결과' }).locator('tbody tr.tone-total')
+  expect((await total.innerText()).includes('총계') && (await total.innerText()).includes('10'), [await total.innerText(), ...sampleLog].join('\n'))
+  await shot('02v-live-rollup')
+})
+
 await check('H2: INSERT·UPDATE·DELETE는 입력 중 바뀔 행만 미리 보여 주고 데이터는 그대로', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql("DELETE FROM R_ORDERS WHERE CUSTOMER_ID = 'C99'")
@@ -666,6 +700,16 @@ await check('DuckDB: USING과 인라인 뷰도 DuckDB가 판정', async () => {
   const rows = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').allInnerTexts()
   expect(rows.length > 0 && rows.every((r) => r.includes('500')), [JSON.stringify(rows), ...sampleLog].join('\n'))
   await noCanvasError(canvas)
+})
+
+await check('DuckDB: EXCEPT와 GROUPING SETS도 DuckDB가 계산', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT grp FROM sales EXCEPT SELECT grp FROM sales WHERE grp = 0')
+  await canvas.getByText(/EXCEPT: 첫째 SELECT에서 둘째 SELECT에도 있는 행을 뺍니다\. 흐린 행이 빠지는 행입니다\. 결과 2행/).waitFor({ timeout: 15000 })
+  await setSql('SELECT grp, COUNT(*) FROM sales GROUP BY GROUPING SETS ((grp), ())')
+  await canvas.getByText(/GROUPING SETS: 적은 묶음마다 따로 집계를 DB가 전체 데이터로 계산했습니다\. 결과 4행/).waitFor({ timeout: 15000 })
+  const total = await canvas.getByRole('table', { name: '그룹 결과' }).locator('tbody tr.tone-total').innerText()
+  expect(total.includes('1500'), [total, ...sampleLog].join('\n'))
 })
 
 // ── 3. 실제 오라클 ────────────────────────────────────────────────
@@ -837,6 +881,30 @@ await check('오라클: NATURAL JOIN·세 테이블 조인·IN 서브쿼리·인
   expect(view.length === 3 && view[0].includes('C01') && view[0].includes('83000'), [JSON.stringify(view), ...sampleLog].join('\n'))
   await noCanvasError(canvas)
   await shot('05h-oracle-inline-view')
+})
+
+await check('오라클: WITH·RANK OVER·UNION ALL·CUBE를 오라클이 계산', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('WITH t AS (SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id) SELECT t.customer_id, RANK() OVER (ORDER BY t.total DESC) AS rk FROM t')
+  await canvas.getByText('WITH t: WITH에 정의한 쿼리를 DB가 먼저 실행한 결과(전체 3행)를 테이블처럼 씁니다').waitFor({ timeout: 15000 })
+  await canvas.getByText(/RANK … OVER: 전체 행을 하나의 파티션으로 t\.total DESC 순서로 순위를 매깁니다/).waitFor({ timeout: 15000 })
+  await page.waitForTimeout(600)
+  const rank = await canvas.getByRole('table', { name: '분석 함수 결과' }).locator('tbody tr').allInnerTexts()
+  expect(rank.length === 3 && rank[0].includes('C01') && rank[0].trim().endsWith('1'), [JSON.stringify(rank), ...sampleLog].join('\n'))
+  await noCanvasError(canvas)
+  await shot('05i-oracle-with-window')
+
+  await setSql('SELECT customer_id FROM orders UNION ALL SELECT customer_id FROM customers')
+  const line = canvas.getByText(/UNION ALL: 두 SELECT의 행을 그대로 이어 붙입니다\. 결과 \d+행 = 4 \+ \d+/)
+  await line.waitFor({ timeout: 15000 })
+  const m = /결과 (\d+)행 = 4 \+ (\d+)/.exec(await line.innerText())
+  expect(m && Number(m[1]) === 4 + Number(m[2]), await line.innerText())
+
+  await setSql('SELECT c.city, COUNT(*) FROM orders o JOIN customers c ON o.customer_id = c.customer_id GROUP BY CUBE(c.city)')
+  await canvas.getByText(/CUBE: 기준의 모든 조합마다 소계를 DB가 전체 데이터로 계산했습니다/).waitFor({ timeout: 15000 })
+  const total = await canvas.getByRole('table', { name: '그룹 결과' }).locator('tbody tr.tone-total').innerText()
+  expect(total.includes('총계') && total.includes('3'), [total, ...sampleLog].join('\n'))
+  await shot('05j-oracle-cube')
 })
 
 await check('PL/SQL: 익명 블록의 DBMS_OUTPUT 출력이 결과 아래에 보임', async () => {

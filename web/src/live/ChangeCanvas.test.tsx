@@ -1145,6 +1145,26 @@ describe('ChangeCanvas: 분석 함수', () => {
   })
 })
 
+describe('ChangeCanvas: 분석 함수 설명', () => {
+  const base = {
+    items: [{ expr: 'SUM(o.ORDER_ID) OVER (PARTITION BY o.CUSTOMER_ID)', label: 'total', computed: true }],
+    complete: true,
+    blocked: null,
+    unsupported: null,
+    call: 'o',
+    joinCall: null,
+  }
+  const windowed = ready({ total: 3, partitions: 2, rows: [{ values: [5], partition: ['C01'] }] })
+  it('정렬 방향을 함께 쓰고, 집계는 값을 계산한다고 쓴다', () => {
+    const output = { ...base, window: { label: 'total', func: 'SUM', partition: ['o.CUSTOMER_ID'], order: [], frame: false, complete: true } }
+    show(select(table(ORDERS, 'o'), null, null, null, { output }), { ...none, base: ready(ordersSample), windowed })
+    expect(screen.getByText(/SUM 값을 파티션 전체로 계산합니다/)).toBeInTheDocument()
+    const ranked = { ...base, window: { label: 'r', func: 'RANK', partition: [], order: [{ expr: 'o.ORDER_ID', dir: 'DESC' as const, nulls: 'LAST' as const }], frame: false, complete: true } }
+    show(select(table(ORDERS, 'o'), null, null, null, { output: ranked }), { ...none, base: ready(ordersSample), windowed })
+    expect(screen.getByText(/전체 행을 하나의 파티션으로 o\.ORDER_ID DESC NULLS LAST 순서로 순위를 매깁니다/)).toBeInTheDocument()
+  })
+})
+
 describe('ChangeCanvas: ROLLUP과 WITH', () => {
   it('소계·총계 행을 표시한다', () => {
     const group: GroupShape = {

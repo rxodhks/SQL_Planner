@@ -568,9 +568,11 @@ function setopBody(shape: SetOpShape, load: Samples['setop']) {
 }
 
 /** 분석 함수가 하는 일 */
-function windowText(w: { func: string; partition: string[]; order: { expr: string }[]; frame: boolean }, data: WindowSample): string {
+function windowText(w: { func: string; partition: string[]; order: { expr: string; dir: string | null; nulls: string | null }[]; frame: boolean }, data: WindowSample): string {
   const part = w.partition.length ? `같은 ${w.partition.join(', ')}끼리(파티션 ${data.partitions}개)` : '전체 행을 하나의 파티션으로'
-  const ord = w.order.length ? ` ${w.order.map((o) => o.expr).join(', ')} 순서로` : ''
+  const ord = w.order.length
+    ? ` ${w.order.map((o) => [o.expr, o.dir, o.nulls ? `NULLS ${o.nulls}` : null].filter(Boolean).join(' ')).join(', ')} 순서로`
+    : ''
   const what: Record<string, string> = {
     ROW_NUMBER: '1부터 번호를 매깁니다',
     RANK: '순위를 매깁니다(같은 값은 같은 순위, 다음 순위는 건너뜀)',
@@ -584,7 +586,9 @@ function windowText(w: { func: string; partition: string[]; order: { expr: strin
     CUME_DIST: '누적 분포를 계산합니다',
   }
   const agg = ['SUM', 'AVG', 'COUNT', 'MIN', 'MAX'].includes(w.func)
-  const body = what[w.func] ?? (agg ? (w.order.length || w.frame ? `${w.func}를 창 범위까지 누적해 계산합니다` : `${w.func}를 파티션 전체로 계산합니다`) : `${w.func}를 계산합니다`)
+  const body =
+    what[w.func] ??
+    (agg ? (w.order.length || w.frame ? `${w.func} 값을 창 범위까지 누적해 계산합니다` : `${w.func} 값을 파티션 전체로 계산합니다`) : `${w.func} 값을 계산합니다`)
   return `${w.func} … OVER: ${part}${ord} ${body}. GROUP BY와 달리 행이 줄지 않습니다. 값은 전체 ${data.total}행으로 DB가 계산했습니다`
 }
 
