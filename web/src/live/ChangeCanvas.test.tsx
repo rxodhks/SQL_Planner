@@ -589,4 +589,19 @@ describe('ChangeCanvas 데이터 변경 미리보기', () => {
       unmount()
     }
   })
+
+  it('문장 종류가 바뀌면 표를 통째로 바꿔 이전 행이 섞이지 않는다', () => {
+    const { rerender } = show(
+      dml({ kind: 'UPDATE', sets: [{ column: 'CUSTOMER_ID', expr: "'X'" }] }),
+      preview({ kind: 'UPDATE', before: [['1001', 'C01']], after: [['1001', 'X']], changed: ['CUSTOMER_ID'], total: 1 }),
+    )
+    rerender(
+      <ChangeCanvas
+        shape={dml({ kind: 'INSERT', where: null, values: [['9', "'C9'"]] })}
+        samples={preview({ kind: 'INSERT', after: [['9', 'C9']], total: 1 })}
+        connected
+      />,
+    )
+    expect(rowsOf('ORDERS 추가될 행').map(cells)).toEqual([['9', 'C9']])
+  })
 })

@@ -402,7 +402,7 @@ function dmlBody(shape: DmlShape, load: Samples['preview']) {
     <>
       <div className="live-stage">
         <AnimatePresence mode="popLayout">
-          {view && <Table key={`dml-${view.name}`} view={view} label={`${view.name} ${words.label}`} title={<>{title(view.name, view.alias)} <span className="alias">{words.label}</span></>} />}
+          {view && <Table key={`dml-${shape.kind}-${view.name}`} view={view} label={`${view.name} ${words.label}`} title={<>{title(view.name, view.alias)} <span className="alias">{words.label}</span></>} />}
           {slot.kind === 'table' && !view && <SlotBox key="dml-wait" title={`${slot.table.name} ${words.label}`} />}
           {slot.kind === 'waiting' && <SlotBox key="dml-table-wait" title="테이블 이름 입력 대기" />}
           {slot.kind === 'typing' && <SlotBox key="dml-typing" title="테이블 이름 입력 중" text={slot.text} />}
