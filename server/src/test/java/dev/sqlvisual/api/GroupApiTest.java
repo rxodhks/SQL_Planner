@@ -180,9 +180,9 @@ class GroupApiTest {
         call("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],\"having\":\"s.NEXTVAL > 0\"}")
                 .andExpect(status().isBadRequest());
         call("{\"left\":\"S_ORDERS\",\"right\":\"S_CUSTOMERS\",\"leftColumn\":\"CUSTOMER_ID\",\"rightColumn\":\"CUSTOMER_ID\","
-                + "\"joinKind\":\"CROSS\",\"groupBy\":[\"1\"],\"aggregates\":[]}")
+                + "\"joinKind\":\"SIDEWAYS\",\"groupBy\":[\"1\"],\"aggregates\":[]}")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error").value("조인 종류는 INNER, LEFT, RIGHT, FULL 중 하나여야 합니다"));
+                .andExpect(jsonPath("$.error").value("조인 종류는 INNER, LEFT, RIGHT, FULL, CROSS 중 하나여야 합니다"));
         call("{" + ORDERS + ",\"groupBy\":[],\"aggregates\":[]}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error").value("GROUP BY 기준이나 집계 함수가 필요합니다"));

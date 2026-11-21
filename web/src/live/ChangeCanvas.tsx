@@ -962,6 +962,8 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   const awaitCombined = awaiting && !!join
 
   const linkRows = Math.max(left?.rows.length ?? 0, right?.rows.length ?? 0)
+  // 셀프 조인처럼 같은 이름의 테이블이 둘이면 별칭으로 구분한다.
+  const sameNames = !!left && !!right && left.name === right.name
   return (
     <>
       <div className="live-stage">
@@ -970,7 +972,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
             <Table
               key={chained ? 'chain' : `base-${left.name}`}
               view={left}
-              label={chained ? `${left.name} 앞에서 이은 결과` : `${left.name} 대표 행`}
+              label={chained ? `${left.name} 앞에서 이은 결과` : `${sameNames && left.alias ? `${left.name} ${left.alias}` : left.name} 대표 행`}
               title={chained ? <>{left.name} <span className="alias">앞에서 이은 결과</span></> : title(left.name, left.alias)}
               awaiting={awaitBase}
             />
@@ -988,7 +990,12 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           {join && rightSlot?.kind === 'unknown' && <SlotBox key="join-unknown" title="테이블 목록에 없는 이름" text={rightSlot.text} />}
           {join && derivedBox(rightSlot, 'join-derived')}
           {join && right && (
-            <Table key={`join-${right.name}`} view={right} label={`${right.name} 대표 행`} title={title(right.name, right.alias)} />
+            <Table
+              key={`join-${right.name}`}
+              view={right}
+              label={`${sameNames && right.alias ? `${right.name} ${right.alias}` : right.name} 대표 행`}
+              title={title(right.name, right.alias)}
+            />
           )}
 
           {join && combined && (

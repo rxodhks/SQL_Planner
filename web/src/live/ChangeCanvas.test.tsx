@@ -945,6 +945,9 @@ describe('ChangeCanvas: JOIN 종류', () => {
   it('같은 테이블을 두 번 부르면 셀프 조인이라고 알린다', () => {
     show(select(table(ORDERS, 'a'), { kind: 'INNER', table: table(ORDERS, 'b'), on: null, cond: 'a.CUSTOMER_ID = b.CUSTOMER_ID', issue: null }), all)
     expect(screen.getByText('셀프 조인: ORDERS을(를) a, b(으)로 여러 번 불러 서로 잇습니다')).toBeInTheDocument()
+    // 같은 테이블 두 개는 별칭으로 구분한다.
+    expect(screen.getByRole('table', { name: 'ORDERS a 대표 행' })).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: 'ORDERS b 대표 행' })).toBeInTheDocument()
   })
 
   it('셋 이상: 앞에서 이은 결과가 왼쪽에 놓인다', () => {

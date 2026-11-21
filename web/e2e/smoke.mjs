@@ -443,6 +443,70 @@ await check('H2: FETCH FIRST·OFFSET·ROWNUM은 실제 결과 순서에서 남�
   await shot('02n-live-rownum')
 })
 
+/** 캔버스 상태 줄에 '확인할 수 없습니다' 같은 오류가 없는지 */
+async function noCanvasError(canvas) {
+  const status = await canvas.locator('.live-status').innerText()
+  expect(!/확인할 수 없습니다|계산할 수 없습니다|실행할 수 없습니다/.test(status), [status, ...sampleLog].join('\n'))
+}
+
+await check('H2: CROSS JOIN·USING·AND 조건·셀프 조인·세 테이블 조인을 DB가 짝지음', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT * FROM R_ORDERS o CROSS JOIN R_CUSTOMERS c')
+  await canvas.getByText(/CROSS JOIN: 조건 없이 왼쪽의 모든 행이/).waitFor({ timeout: 10000 })
+  await canvas.getByRole('table', { name: '합쳐진 테이블 CROSS JOIN 결과' }).locator('tbody tr').nth(4).waitFor({ timeout: 10000 })
+  await shot('02o-live-cross')
+
+  await setSql('SELECT * FROM R_ORDERS o LEFT JOIN R_CUSTOMERS c USING (CUSTOMER_ID)')
+  await canvas.getByText(/USING \(CUSTOMER_ID\): 두 쪽의 CUSTOMER_ID 값이 같은 행끼리/).waitFor({ timeout: 10000 })
+  const using = await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).innerText()
+  expect(using.includes('C99') && using.includes('NULL'), [using, ...sampleLog].join('\n'))
+
+  await setSql('SELECT * FROM R_ORDERS o JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID AND o.ORDER_ID > 5')
+  await canvas.getByText('ON 조건을 DB가 행 쌍마다 판정해 짝을 정했습니다').waitFor({ timeout: 10000 })
+  const and = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').allInnerTexts()
+  expect(and.length > 0 && and.every((r) => Number(r.split('\t')[0]) > 5), [JSON.stringify(and), ...sampleLog].join('\n'))
+  await noCanvasError(canvas)
+
+  await setSql('SELECT * FROM R_ORDERS o JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID JOIN R_ORDERS p ON p.ORDER_ID = o.ORDER_ID + 1')
+  await canvas.getByText('앞에서 이은 결과(R_ORDERS ⋈ R_CUSTOMERS)에 R_ORDERS을(를) INNER JOIN으로 잇습니다').waitFor({ timeout: 10000 })
+  await canvas.getByText(/셀프 조인: R_ORDERS을\(를\) o, p\(으\)로/).waitFor()
+  const left = canvas.getByRole('table', { name: 'R_ORDERS ⋈ R_CUSTOMERS 앞에서 이은 결과' })
+  expect((await left.locator('thead th').count()) === 4, '앞에서 이은 결과의 컬럼이 4개가 아님')
+  const chain = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').allInnerTexts()
+  const ok = chain.length > 0 && chain.every((r) => {
+    const c = r.split('\t').map((x) => x.trim())
+    return Number(c[4]) === Number(c[0]) + 1
+  })
+  expect(ok, [JSON.stringify(chain), ...sampleLog].join('\n'))
+  await noCanvasError(canvas)
+  await shot('02p-live-three-tables')
+})
+
+await check('H2: 서브쿼리 — IN은 먼저 실행한 결과, EXISTS는 상관 안내, 인라인 뷰는 테이블처럼, 스칼라는 행마다', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql("SELECT * FROM R_ORDERS o WHERE o.CUSTOMER_ID IN (SELECT c.CUSTOMER_ID FROM R_CUSTOMERS c WHERE c.NAME IN ('a', 'b'))")
+  await canvas.getByText('IN (서브쿼리): DB가 서브쿼리를 먼저 실행한 결과 2행 중 하나와 같은 값을 가진 행만 남습니다').waitFor({ timeout: 10000 })
+  expect((await canvas.getByRole('table', { name: 'IN 서브쿼리 결과' }).locator('tbody tr').count()) === 2, 'IN 서브쿼리 결과가 2행이 아님')
+  await canvas.getByText('대표 행 5개 중 3개가 조건에 맞지 않아 빠졌습니다').waitFor({ timeout: 10000 })
+  await shot('02q-live-in-subquery')
+
+  await setSql('SELECT * FROM R_CUSTOMERS c WHERE NOT EXISTS (SELECT 1 FROM R_ORDERS o WHERE o.CUSTOMER_ID = c.CUSTOMER_ID)')
+  await canvas.getByText(/상관 서브쿼리\(NOT EXISTS\): 바깥 행마다/).waitFor({ timeout: 10000 })
+  await canvas.getByText('대표 행 중 조건에 맞는 행이 없습니다').waitFor({ timeout: 10000 })
+
+  await setSql('SELECT * FROM (SELECT CUSTOMER_ID, COUNT(*) AS N FROM R_ORDERS GROUP BY CUSTOMER_ID) v JOIN R_CUSTOMERS c ON c.CUSTOMER_ID = v.CUSTOMER_ID')
+  await canvas.getByText('인라인 뷰: FROM 속 서브쿼리를 DB가 먼저 실행한 결과(전체 10행)를 테이블처럼 씁니다').waitFor({ timeout: 10000 })
+  await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').first().waitFor({ timeout: 10000 })
+  await noCanvasError(canvas)
+  await shot('02r-live-inline-view')
+
+  await setSql('SELECT c.NAME, (SELECT COUNT(*) FROM R_ORDERS o WHERE o.CUSTOMER_ID = c.CUSTOMER_ID) AS cnt FROM R_CUSTOMERS c')
+  await canvas.getByText(/스칼라 서브쿼리는 행마다 DB가 실행해 값 하나를 돌려줍니다/).waitFor({ timeout: 10000 })
+  const scalar = await canvas.getByRole('table', { name: 'SELECT 결과' }).locator('tbody tr').allInnerTexts()
+  expect(scalar.length === 5 && scalar.every((r) => r.trim().endsWith('1')), [JSON.stringify(scalar), ...sampleLog].join('\n'))
+  expect((await canvas.getByRole('table', { name: '그룹 결과' }).count()) === 0, '스칼라 서브쿼리 속 COUNT를 GROUP BY로 봄')
+})
+
 await check('H2: INSERT·UPDATE·DELETE는 입력 중 바뀔 행만 미리 보여 주고 데이터는 그대로', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql("DELETE FROM R_ORDERS WHERE CUSTOMER_ID = 'C99'")
@@ -590,6 +654,16 @@ await check('DuckDB: LIMIT도 DB가 센 남는 행 수로', async () => {
   expect(first.includes('1500') && first.includes('2250'), [first, ...sampleLog].join('\n'))
 })
 
+await check('DuckDB: USING과 인라인 뷰도 DuckDB가 판정', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT * FROM sales s JOIN (SELECT grp, COUNT(*) AS n FROM sales GROUP BY grp) g USING (grp)')
+  await canvas.getByText('인라인 뷰: FROM 속 서브쿼리를 DB가 먼저 실행한 결과(전체 3행)를 테이블처럼 씁니다').waitFor({ timeout: 15000 })
+  await canvas.getByText(/USING \(grp\): 두 쪽의 grp 값이 같은 행끼리/).waitFor({ timeout: 15000 })
+  const rows = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').allInnerTexts()
+  expect(rows.length > 0 && rows.every((r) => r.includes('500')), [JSON.stringify(rows), ...sampleLog].join('\n'))
+  await noCanvasError(canvas)
+})
+
 // ── 3. 실제 오라클 ────────────────────────────────────────────────
 await check('틀린 비밀번호 → ORA-01017, 창 유지, 이전 엔진 유지', async () => {
   const dialog = await switchEngine(/^오라클/, async (d) => {
@@ -729,6 +803,35 @@ await check('오라클: NVL 계산 컬럼, DISTINCT, FETCH FIRST, ROWNUM을 오�
   await canvas.getByText('ROWNUM: WHERE를 통과한 행에 읽은 순서대로 번호를 붙여 2행만 남깁니다').waitFor({ timeout: 15000 })
   const sorted = await canvas.getByRole('table', { name: 'ROWNUM 뒤 ORDER BY 결과' }).locator('tbody tr').count()
   expect(sorted === 2, `정렬 결과 ${sorted}행`)
+})
+
+await check('오라클: NATURAL JOIN·세 테이블 조인·IN 서브쿼리·인라인 뷰를 오라클이 판정', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT * FROM orders NATURAL JOIN customers')
+  await canvas.getByText(/NATURAL JOIN: 이름이 같은 컬럼\(CUSTOMER_ID\)끼리/).waitFor({ timeout: 15000 })
+  await canvas.getByRole('table', { name: '합쳐진 테이블 NATURAL INNER JOIN 결과' }).locator('tbody tr').first().waitFor({ timeout: 15000 })
+  await noCanvasError(canvas)
+
+  await setSql('SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id LEFT JOIN orders p ON p.customer_id = c.customer_id AND p.order_id <> o.order_id')
+  await canvas.getByText('앞에서 이은 결과(ORDERS ⋈ CUSTOMERS)에 ORDERS을(를) LEFT JOIN으로 잇습니다').waitFor({ timeout: 15000 })
+  const chain = await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).locator('tbody tr').allInnerTexts()
+  // 서울(C01) 주문 두 건은 서로 짝, 부산(C02) 주문은 짝 없이 NULL
+  expect(chain.length >= 3 && chain.some((r) => r.includes('부산') && r.includes('NULL')), [JSON.stringify(chain), ...sampleLog].join('\n'))
+  await noCanvasError(canvas)
+  await shot('05g-oracle-three-tables')
+
+  await setSql("SELECT * FROM orders o WHERE o.customer_id IN (SELECT customer_id FROM customers WHERE city = '서울')")
+  await canvas.getByText('IN (서브쿼리): DB가 서브쿼리를 먼저 실행한 결과 1행 중 하나와 같은 값을 가진 행만 남습니다').waitFor({ timeout: 15000 })
+  await canvas.getByText('대표 행 4개 중 2개가 조건에 맞지 않아 빠졌습니다').waitFor({ timeout: 15000 })
+
+  await setSql('SELECT v.customer_id, v.total FROM (SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id) v ORDER BY v.total DESC')
+  await canvas.getByText('인라인 뷰: FROM 속 서브쿼리를 DB가 먼저 실행한 결과(전체 3행)를 테이블처럼 씁니다').waitFor({ timeout: 15000 })
+  await canvas.getByText(/대표 행을 ORDER BY v\.total DESC 순서로 놓았습니다/).waitFor({ timeout: 15000 })
+  await page.waitForTimeout(600)
+  const view = await canvas.getByRole('table', { name: '인라인 뷰 대표 행' }).locator('tbody tr').allInnerTexts()
+  expect(view.length === 3 && view[0].includes('C01') && view[0].includes('83000'), [JSON.stringify(view), ...sampleLog].join('\n'))
+  await noCanvasError(canvas)
+  await shot('05h-oracle-inline-view')
 })
 
 await check('PL/SQL: 익명 블록의 DBMS_OUTPUT 출력이 결과 아래에 보임', async () => {
