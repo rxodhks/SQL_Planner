@@ -50,3 +50,29 @@ describe('미완성 안내가 없다', () => {
     }
   })
 })
+
+describe('SELECT로 시작하지 않는 조회 문장', () => {
+  it('PIVOT·VALUES·FROM으로 시작하는 문장, 괄호로 감싼 SELECT도 최종 결과를 실행한다', () => {
+    for (const sql of [
+      'PIVOT (SELECT grp, amount FROM sales) ON grp USING SUM(amount)',
+      'UNPIVOT sales ON amount INTO NAME k VALUE v',
+      'VALUES (1, 2), (3, 4)',
+      'FROM orders SELECT order_id',
+      '(SELECT order_id FROM orders)',
+    ]) {
+      const s = readShape(sql, sql.length, tables)
+      expect(s.state, sql).toBe('query')
+      expect(s.state === 'query' && s.result, sql).toEqual({ sql, complete: true, blocked: null })
+    }
+  })
+
+  it('WITH 뒤에 와도, 쓰는 중이면 기다린다', () => {
+    const s = readShape('WITH t AS (SELECT 1 a FROM dual) VALUES (1)', 99, tables)
+    expect(s.state === 'query' && s.with).toBe('WITH t AS (SELECT 1 a FROM dual)')
+    expect(s.state === 'query' && s.result?.sql).toBe('VALUES (1)')
+    for (const sql of ['VALUES (1,', 'PIVOT (SELECT grp FROM sales) ON', 'FROM orders WHERE']) {
+      const r = readShape(sql, sql.length, tables)
+      expect(r.state === 'query' && r.result?.complete, sql).toBe(false)
+    }
+  })
+})

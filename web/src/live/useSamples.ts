@@ -173,6 +173,7 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
     const setop: SetOpRequest = { ...(shape.with ? { with: shape.with } : {}), branches: shape.branches.map((b) => b.sql), whole: shape.whole }
     return { setop: { key: `${version}␟setop␟${JSON.stringify(setop)}`, kind: 'setop', setop } }
   }
+  if (shape.state === 'query') return { result: resultOf(shape.result, shape.with) }
   if (shape.state !== 'select') return {}
   const out: Wanted = { result: resultOf(shape.result, shape.with) }
   const withPart = shape.with ? { with: shape.with } : {}

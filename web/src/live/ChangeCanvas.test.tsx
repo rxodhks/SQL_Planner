@@ -1230,3 +1230,16 @@ describe('ChangeCanvas: 최종 결과', () => {
     expect(screen.getByText('SQL 오류: ORA-00904: "NOPE": invalid identifier')).toBeInTheDocument()
   })
 })
+
+describe('ChangeCanvas: SELECT로 시작하지 않는 조회', () => {
+  const q = (complete = true) => ({ state: 'query', keyword: 'PIVOT', with: null, result: { sql: 'PIVOT t ON g USING SUM(a)', complete, blocked: null } }) as QueryShape
+  it('최종 결과 표가 바뀌고 틀리면 SQL 오류', () => {
+    show(q(), { ...none, result: ready({ columns: ['0', '1'], rows: [[3, 4]], total: 1 }) })
+    expect(within(screen.getByRole('table', { name: '최종 결과' })).getAllByRole('row')).toHaveLength(2)
+    expect(screen.getByText('PIVOT: DB가 문장 전체를 실행한 결과입니다. 전체 1행')).toBeInTheDocument()
+    show(q(), { ...none, result: { status: 'error', error: 'Parser Error' } })
+    expect(screen.getByText('SQL 오류: Parser Error')).toBeInTheDocument()
+    show(q(false), none)
+    expect(screen.getByText('PIVOT 문장을 마저 쓰면 DB가 실행한 결과가 여기에 나타납니다')).toBeInTheDocument()
+  })
+})

@@ -175,6 +175,8 @@ export type QueryShape =
   | { state: 'empty' }
   | DmlShape
   | { state: 'other'; keyword: string }
+  /** SELECT로 시작하지 않는 조회(PIVOT·VALUES·FROM으로 시작·괄호로 감싼 SELECT): 최종 결과만 DB에 묻는다. */
+  | { state: 'query'; keyword: string; with: string | null; result: ResultShape }
   | {
       state: 'setop'
       /** 앞의 WITH 절(있으면). DB에 보내는 모든 쿼리 앞에 붙인다. */
@@ -691,6 +693,24 @@ function readWith(ts: Tok[]): { names: string[]; next: number } | null {
 }
 
 /** 문장 전체를 최종 결과로 실행할 수 있는지. FROM 뒤에 무언가 있어야 하고 끝이 쓰는 중이 아니어야 한다. */
+/** SELECT 말고도 행을 돌려주는 조회의 첫 단어 */
+const QUERY_STARTS = new Set(['VALUES', 'PIVOT', 'UNPIVOT', 'FROM'])
+const QUERY_PENDING = new Set(['ON', 'USING', 'INTO', 'NAME', 'VALUE', 'IN', 'FOR', 'PIVOT', 'UNPIVOT', 'VALUES', 'FROM', 'SELECT', 'BY', 'AS', 'JOIN'])
+
+/** PIVOT·VALUES·FROM으로 시작하거나 괄호로 감싼 SELECT면 최종 결과를 묻는 모양. 아니면 null. */
+function readQuery(doc: string, ts: Tok[], withText: string | null): QueryShape | null {
+  const first = ts[0]
+  const w = wordAt(ts, 0)
+  const paren = !!first && first.type === 'parens' && subqueryText(doc, first) !== null
+  if (!paren && !(w && QUERY_STARTS.has(w))) return null
+  const sql = sliceText(doc, ts)
+  const last = ts[ts.length - 1]
+  const lastWord = last ? (word(last) ?? plainWord(last)) : null
+  const complete = (ts.length > 1 || (paren && first.type === 'parens' && first.closed)) && looksComplete(ts) &&
+    !(lastWord && (CLAUSE_END.has(lastWord) || QUERY_PENDING.has(lastWord)))
+  return { state: 'query', keyword: paren ? 'SELECT' : (w as string), with: withText, result: { sql, complete, blocked: blockedWord(sql) } }
+}
+
 function readResult(doc: string, ts: Tok[]): ResultShape {
   const sql = sliceText(doc, ts)
   const fromAt = ts.findIndex((_, k) => wordAt(ts, k) === 'FROM')
@@ -779,7 +799,13 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
     if (blocked) return noneSelect(`데이터를 바꿀 수 있는 단어(${blocked})가 있는 WITH는 입력 중에 미리 실행하지 않습니다`)
     ts = ts.slice(read.next)
     firstWord = wordAt(ts, 0)
-    if (firstWord !== 'SELECT') return noneSelect(firstWord ? later(`WITH 뒤의 ${firstWord}`) : 'WITH 다음에 SELECT를 쓰면 여기에 나타납니다')
+    const q = readQuery(doc, ts, withText)
+    if (q) return q
+    if (firstWord !== 'SELECT') return noneSelect(firstWord ? `WITH 뒤에는 SELECT 같은 조회가 와야 합니다(${firstWord}는 DB가 오류를 냅니다)` : 'WITH 다음에 SELECT를 쓰면 여기에 나타납니다')
+  }
+  if (!withText) {
+    const q = readQuery(doc, ts, null)
+    if (q) return q
   }
   if (firstWord === 'INSERT' || firstWord === 'UPDATE' || firstWord === 'DELETE') {
     return readDml(doc, ts, tables, firstWord) ?? { state: 'other', keyword: firstWord }

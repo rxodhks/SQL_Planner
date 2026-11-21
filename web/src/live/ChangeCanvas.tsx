@@ -506,6 +506,49 @@ function setopText(ops: string[], data: SetOpSample): string {
   }
 }
 
+type ReadQueryShape = Extract<QueryShape, { state: 'query' }>
+
+/** SELECT로 시작하지 않는 조회: DB가 문장 전체를 실행한 결과 표가 입력할 때마다 바뀐다. */
+function queryBody(shape: ReadQueryShape, load: Samples['result']) {
+  const data = load.status === 'ready' ? load.data : null
+  let status: { text: string; tone: 'wait' | 'error' | 'info' }
+  if (shape.result.blocked) {
+    status = { text: `데이터를 바꿀 수 있는 단어(${shape.result.blocked})가 있어 미리 실행하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+  } else if (!shape.result.complete) {
+    status = { text: `${shape.keyword} 문장을 마저 쓰면 DB가 실행한 결과가 여기에 나타납니다`, tone: 'wait' }
+  } else if (load.status === 'error') {
+    status = { text: `SQL 오류: ${load.error}`, tone: 'error' }
+  } else if (data) {
+    status = { text: `${shape.keyword}: DB가 문장 전체를 실행한 결과입니다. 전체 ${data.total}행`, tone: 'info' }
+  } else {
+    status = { text: 'DB가 실행하는 중', tone: 'wait' }
+  }
+  return (
+    <>
+      <div className="live-stage">
+        <AnimatePresence mode="popLayout">
+          {data && (
+            <Table
+              key="final"
+              view={{ columns: data.columns, rows: keyed(data.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), 'f'), keyColumn: -1, busy: false, error: null, pick: null }}
+              label="최종 결과"
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  최종 결과 <span className="alias">전체 {data.total}행{data.rows.length < data.total ? ` 중 앞의 ${data.rows.length}행` : ''}</span>
+                </span>
+              }
+            />
+          )}
+        </AnimatePresence>
+      </div>
+      <div className="live-status" aria-live="polite">
+        <p className={status.tone === 'error' ? 'live-error' : status.tone === 'wait' ? 'live-wait' : 'live-info'}>{status.text}</p>
+      </div>
+    </>
+  )
+}
+
 function setopBody(shape: SetOpShape, load: Samples['setop']) {
   const label = [...new Set(shape.ops)].join('·')
   let status: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
@@ -672,6 +715,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     return <Hint>{shape.keyword} 문장은 실행 버튼을 눌러야 반영됩니다. 입력 중에는 SELECT만 미리 보여 줍니다</Hint>
   }
   if (shape.state === 'setop') return setopBody(shape, samples.setop)
+  if (shape.state === 'query') return queryBody(shape, samples.result)
   const subKey = (sql: string) => subqueryKey(shape.with, sql)
   const join = shape.join
   const on = join?.on ?? null

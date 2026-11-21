@@ -48,7 +48,7 @@ final class FromChain {
     }
 
     static final Set<String> KINDS = Set.of("INNER", "LEFT", "RIGHT", "FULL", "CROSS");
-    private static final Pattern STARTS_LIKE_QUERY = Pattern.compile("^\\s*\\(*\\s*(SELECT|WITH)\\b",
+    private static final Pattern STARTS_LIKE_QUERY = Pattern.compile("^\\s*\\(*\\s*(SELECT|WITH|VALUES|PIVOT|UNPIVOT|FROM)\\b",
             Pattern.CASE_INSENSITIVE);
 
     private FromChain() {
@@ -115,7 +115,7 @@ final class FromChain {
         }
         WhereGuard.check(sql);
         if (!STARTS_LIKE_QUERY.matcher(WhereGuard.codeOnly(sql)).find()) {
-            throw new SqlEngineException("서브쿼리는 SELECT나 WITH로 시작해야 합니다");
+            throw new SqlEngineException("서브쿼리는 SELECT, WITH, VALUES 같은 조회여야 합니다");
         }
         return sql;
     }
