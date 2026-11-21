@@ -463,6 +463,8 @@ await check('H2: CROSS JOIN·USING·AND 조건·셀프 조인·세 테이블 조
 
   await setSql('SELECT * FROM R_ORDERS o JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID AND o.ORDER_ID > 5')
   await canvas.getByText('ON 조건을 DB가 행 쌍마다 판정해 짝을 정했습니다').waitFor({ timeout: 10000 })
+  // 앞 조인의 행이 사라지는 움직임이 끝난 뒤 읽는다.
+  await page.waitForTimeout(600)
   const and = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').allInnerTexts()
   expect(and.length > 0 && and.every((r) => Number(r.split('\t')[0]) > 5), [JSON.stringify(and), ...sampleLog].join('\n'))
   await noCanvasError(canvas)
@@ -470,6 +472,7 @@ await check('H2: CROSS JOIN·USING·AND 조건·셀프 조인·세 테이블 조
   await setSql('SELECT * FROM R_ORDERS o JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID JOIN R_ORDERS p ON p.ORDER_ID = o.ORDER_ID + 1')
   await canvas.getByText('앞에서 이은 결과(R_ORDERS ⋈ R_CUSTOMERS)에 R_ORDERS을(를) INNER JOIN으로 잇습니다').waitFor({ timeout: 10000 })
   await canvas.getByText(/셀프 조인: R_ORDERS을\(를\) o, p\(으\)로/).waitFor()
+  await page.waitForTimeout(600)
   const left = canvas.getByRole('table', { name: 'R_ORDERS ⋈ R_CUSTOMERS 앞에서 이은 결과' })
   expect((await left.locator('thead th').count()) === 4, '앞에서 이은 결과의 컬럼이 4개가 아님')
   const chain = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').allInnerTexts()
@@ -659,6 +662,7 @@ await check('DuckDB: USING과 인라인 뷰도 DuckDB가 판정', async () => {
   await setSql('SELECT * FROM sales s JOIN (SELECT grp, COUNT(*) AS n FROM sales GROUP BY grp) g USING (grp)')
   await canvas.getByText('인라인 뷰: FROM 속 서브쿼리를 DB가 먼저 실행한 결과(전체 3행)를 테이블처럼 씁니다').waitFor({ timeout: 15000 })
   await canvas.getByText(/USING \(grp\): 두 쪽의 grp 값이 같은 행끼리/).waitFor({ timeout: 15000 })
+  await page.waitForTimeout(600)
   const rows = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').allInnerTexts()
   expect(rows.length > 0 && rows.every((r) => r.includes('500')), [JSON.stringify(rows), ...sampleLog].join('\n'))
   await noCanvasError(canvas)
@@ -814,6 +818,7 @@ await check('오라클: NATURAL JOIN·세 테이블 조인·IN 서브쿼리·인
 
   await setSql('SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id LEFT JOIN orders p ON p.customer_id = c.customer_id AND p.order_id <> o.order_id')
   await canvas.getByText('앞에서 이은 결과(ORDERS ⋈ CUSTOMERS)에 ORDERS을(를) LEFT JOIN으로 잇습니다').waitFor({ timeout: 15000 })
+  await page.waitForTimeout(600)
   const chain = await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).locator('tbody tr').allInnerTexts()
   // 서울(C01) 주문 두 건은 서로 짝, 부산(C02) 주문은 짝 없이 NULL
   expect(chain.length >= 3 && chain.some((r) => r.includes('부산') && r.includes('NULL')), [JSON.stringify(chain), ...sampleLog].join('\n'))
