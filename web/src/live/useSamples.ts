@@ -273,6 +273,8 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       count: lim.count,
       offset: lim.offset,
       syntax: lim.syntax,
+      ...(lim.percent ? { percent: true } : {}),
+      ...(lim.ties ? { ties: true } : {}),
     }
     out.limited = { key: `${version}␟limit␟${JSON.stringify(limit)}`, kind: 'limit', limit }
   } else if (!lim && sel && selReady && !sel.unsupported && sel.window && sel.window.complete && rowsSettled) {

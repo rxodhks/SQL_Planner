@@ -674,11 +674,21 @@ describe('readShape: 행 개수 제한', () => {
     expect(limit('SELECT * FROM orders LIMIT')?.complete).toBe(false)
   })
 
-  it('PERCENT와 WITH TIES는 아직 안내만', () => {
+  it('PERCENT와 WITH TIES도 행 개수 제한으로 읽는다', () => {
     const p = base('SELECT * FROM orders ORDER BY amount FETCH FIRST 10 PERCENT ROWS ONLY')
-    expect(p.limit).toBeNull()
-    expect(p.note).toBe('FETCH … PERCENT: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
-    expect(base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS WITH TIES').note).toBe('FETCH … WITH TIES: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+    expect(p.limit).toEqual({ count: 10, offset: 0, syntax: 'FETCH', complete: true, issue: null, percent: true })
+    expect(p.note).toBeNull()
+    const t = base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS WITH TIES')
+    expect(t.limit).toEqual({ count: 3, offset: 0, syntax: 'FETCH', complete: true, issue: null, ties: true })
+    expect(base('SELECT * FROM orders ORDER BY amount FETCH FIRST 10 PERCENT').limit?.complete).toBe(false)
+    expect(base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS WITH').limit?.complete).toBe(false)
+  })
+
+  it('PIVOT·UNPIVOT은 무엇을 펼치는지 읽는다', () => {
+    const p = base("SELECT * FROM orders PIVOT (SUM(amount) FOR customer_id IN ('C1' AS c1, 'C2' AS c2))")
+    expect(p.pivot).toEqual({ kind: 'PIVOT', aggregate: 'SUM(amount)', column: 'customer_id', values: "'C1' AS c1, 'C2' AS c2" })
+    const u = base('SELECT * FROM orders UNPIVOT (v FOR k IN (amount, order_id))')
+    expect(u.pivot).toEqual({ kind: 'UNPIVOT', aggregate: 'v', column: 'k', values: 'amount, order_id' })
   })
 
   it('WHERE의 ROWNUM 조건은 행 개수 제한으로 읽고 WHERE에서 뺀다', () => {

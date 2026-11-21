@@ -100,6 +100,30 @@ class LimitApiTest {
     }
 
     @Test
+    void fetchPercentKeepsTheShareTheDatabaseCounts() throws Exception {
+        String body = call("{\"left\":\"L_ORDERS\",\"select\":[\"ORDER_NO\"],"
+                + "\"orderBy\":[{\"expr\":\"AMOUNT\"}],\"count\":30,\"offset\":0,\"syntax\":\"FETCH\",\"percent\":true}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(7))
+                .andExpect(jsonPath("$.resultCount").value(3))
+                .andReturn().getResponse().getContentAsString();
+        List<Map<String, Object>> rows = rows(body);
+        assertThat(states(rows)).containsExactly("kept", "kept", "kept", "cut", "cut");
+        assertThat(firstValues(rows)).containsExactly(2, 4, 1, 5, 3);
+    }
+
+    @Test
+    void fetchWithTiesKeepsRowsTiedWithTheLastOne() throws Exception {
+        String body = call("{\"left\":\"L_ORDERS\",\"select\":[\"ORDER_NO\"],"
+                + "\"orderBy\":[{\"expr\":\"COALESCE(CUSTOMER_ID, 'ZZ')\"}],\"count\":1,\"offset\":0,\"syntax\":\"FETCH\",\"ties\":true}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.resultCount").value(2))
+                .andReturn().getResponse().getContentAsString();
+        List<Map<String, Object>> rows = rows(body);
+        assertThat(states(rows)).startsWith("kept", "kept", "cut");
+    }
+
+    @Test
     void offsetRowsAreSkippedBeforeTheKeptOnes() throws Exception {
         String body = call("{\"left\":\"L_ORDERS\",\"select\":[\"ORDER_NO\"],"
                 + "\"orderBy\":[{\"expr\":\"ORDER_NO\"}],\"count\":2,\"offset\":3,\"syntax\":\"FETCH\"}")

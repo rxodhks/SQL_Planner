@@ -1,7 +1,7 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
 import type { CellValue, GroupSample, JoinSample, LimitSample, SetOpSample, SubquerySample, TableSample, WindowSample } from '../api'
 import { whereExample } from '../sqlBuilders'
-import { joinReady, subqueryKey, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
+import { joinReady, subqueryKey, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type PivotShape, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
 import type { Load, Samples } from './useSamples'
 import './ChangeCanvas.css'
 
@@ -221,8 +221,23 @@ function limitRows(data: LimitSample, width: number): Omit<RowView, 'key'>[] {
   return out
 }
 
+/** PIVOT·UNPIVOT 설명. 펼치기 전은 위의 테이블, 펼친 뒤는 최종 결과 표다. */
+function pivotText(p: PivotShape): string {
+  if (p.kind === 'PIVOT') {
+    return `PIVOT: ${p.column} 값(${p.values})마다 컬럼을 하나씩 만들고 ${p.aggregate}로 채웁니다. 위 표가 펼치기 전, 최종 결과가 펼친 뒤입니다`
+  }
+  return `UNPIVOT: 컬럼 ${p.values}를 행으로 세워, 컬럼 이름은 ${p.column}에, 값은 ${p.aggregate}에 담습니다. 위 표가 세우기 전, 최종 결과가 세운 뒤입니다`
+}
+
 function limitText(limit: LimitShape, data: LimitSample): string {
   const s = limit.syntax
+  if (limit.percent) {
+    const skip = data.offset > 0 ? `앞의 ${data.offset}행을 건너뛰고 ` : ''
+    return `FETCH ${limit.count} PERCENT: 전체 ${data.total}행의 ${limit.count}%를 올림한 ${skip}${data.resultCount}행만 남고 나머지는 잘립니다`
+  }
+  if (limit.ties) {
+    return `FETCH … WITH TIES: 앞의 ${limit.count}행에 더해 마지막 행과 ORDER BY 값이 같은 행까지 ${data.resultCount}행이 남습니다`
+  }
   if (s === 'ROWNUM') return `ROWNUM: WHERE를 통과한 행에 읽은 순서대로 번호를 붙여 ${data.resultCount}행만 남깁니다`
   if (data.offset > 0) {
     return limit.count === null
@@ -1472,6 +1487,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           </p>
         ))}
         {pickStatus && <p className="live-info">{pickStatus}</p>}
+        {shape.pivot && <p className="live-info">{pivotText(shape.pivot)}</p>}
         {shape.note && <p className="live-note">{shape.note}</p>}
       </div>
     </>

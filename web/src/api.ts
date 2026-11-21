@@ -290,6 +290,10 @@ export type LimitSampleRequest = {
   count: number | null
   offset: number
   syntax: 'FETCH' | 'LIMIT' | 'ROWNUM'
+  /** FETCH FIRST n PERCENT */
+  percent?: boolean
+  /** FETCH … WITH TIES */
+  ties?: boolean
 }
 
 /** pos: 결과 순서의 위치(0부터). skipped: OFFSET으로 건너뜀, kept: 남음, cut: 잘림 */

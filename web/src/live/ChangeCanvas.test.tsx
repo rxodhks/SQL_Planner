@@ -844,6 +844,13 @@ describe('ChangeCanvas 행 개수 제한', () => {
     expect(screen.getByText('FETCH: 전체 7행 중 앞의 2행만 남고 나머지는 잘립니다')).toBeInTheDocument()
   })
 
+  it('PERCENT는 비율로 센 행 수, WITH TIES는 같은 값까지 남는 행 수', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { output, order, limit: lim({ count: 30, percent: true }) }), { ...none, base: ready(ordersSample), limited: ready(sample({ count: 30, resultCount: 3 })) })
+    expect(screen.getByText('FETCH 30 PERCENT: 전체 7행의 30%를 올림한 3행만 남고 나머지는 잘립니다')).toBeInTheDocument()
+    show(select(table(ORDERS, 'o'), null, null, null, { output, order, limit: lim({ count: 1, ties: true }) }), { ...none, base: ready(ordersSample), limited: ready(sample({ count: 1, resultCount: 2 })) })
+    expect(screen.getByText('FETCH … WITH TIES: 앞의 1행에 더해 마지막 행과 ORDER BY 값이 같은 행까지 2행이 남습니다')).toBeInTheDocument()
+  })
+
   it('OFFSET으로 건너뛴 행과 사이에서 생략한 행을 표시한다', () => {
     const data = sample({
       offset: 1,
@@ -1278,5 +1285,14 @@ describe('ChangeCanvas: 계층 쿼리', () => {
     expect(screen.getByText('CONNECT BY 조건을 마저 쓰면 계층을 펼칩니다')).toBeInTheDocument()
     show(shape(), { ...none, base: ready(ordersSample), hierarchy: { status: 'error', error: 'ORA-01436: CONNECT BY loop in user data' } })
     expect(screen.getByText('계층 쿼리 오류: ORA-01436: CONNECT BY loop in user data')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: PIVOT', () => {
+  it('펼치기 전 표와 무엇을 펼치는지', () => {
+    show({ ...select(table(ORDERS, 'o')), pivot: { kind: 'PIVOT', aggregate: 'SUM(amount)', column: 'customer_id', values: "'C1' AS c1, 'C2' AS c2" } } as QueryShape, { ...none, base: ready(ordersSample) })
+    expect(screen.getByText("PIVOT: customer_id 값('C1' AS c1, 'C2' AS c2)마다 컬럼을 하나씩 만들고 SUM(amount)로 채웁니다. 위 표가 펼치기 전, 최종 결과가 펼친 뒤입니다")).toBeInTheDocument()
+    show({ ...select(table(ORDERS, 'o')), pivot: { kind: 'UNPIVOT', aggregate: 'v', column: 'k', values: 'amount, order_id' } } as QueryShape, { ...none, base: ready(ordersSample) })
+    expect(screen.getByText('UNPIVOT: 컬럼 amount, order_id를 행으로 세워, 컬럼 이름은 k에, 값은 v에 담습니다. 위 표가 세우기 전, 최종 결과가 세운 뒤입니다')).toBeInTheDocument()
   })
 })

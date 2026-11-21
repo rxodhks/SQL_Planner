@@ -182,7 +182,14 @@ export type LimitShape = {
   syntax: 'FETCH' | 'LIMIT' | 'ROWNUM'
   complete: boolean
   issue: string | null
+  /** FETCH FIRST n PERCENT: count는 비율(%) */
+  percent?: boolean
+  /** FETCH … WITH TIES: n번째 행과 정렬 값이 같은 행까지 남긴다 */
+  ties?: boolean
 }
+
+/** FROM 뒤 PIVOT (집계 FOR 컬럼 IN (값…)) 또는 UNPIVOT (값 컬럼 FOR 이름 컬럼 IN (컬럼…)) */
+export type PivotShape = { kind: 'PIVOT' | 'UNPIVOT'; aggregate: string; column: string; values: string }
 
 export type QueryShape =
   | { state: 'empty' }
@@ -224,6 +231,7 @@ export type QueryShape =
       distinct: boolean
       /** START WITH·CONNECT BY로 쓴 계층 쿼리 */
       hierarchy?: HierarchyShape | null
+      pivot?: PivotShape | null
       limit: LimitShape | null
       note: string | null
     }
@@ -531,7 +539,7 @@ function readTable(
     let alias: string | null = null
     let call: string | null = null
     const a = ts[next]
-    if (isName(a) && a.parts.length === 1 && !a.open) {
+    if (isName(a) && a.parts.length === 1 && !a.open && !TABLE_NOT_ALIAS.has(plainWord(a) ?? '')) {
       alias = a.parts[0].text
       call = written(a.parts[0])
       next++
@@ -552,7 +560,7 @@ function readTable(
   let call = written(last)
   if (word(ts[next]) === 'AS') next++
   const a = ts[next]
-  if (isName(a) && a.parts.length === 1 && !a.open) {
+  if (isName(a) && a.parts.length === 1 && !a.open && !TABLE_NOT_ALIAS.has(plainWord(a) ?? '')) {
     alias = a.parts[0].text
     call = written(a.parts[0])
     next++
@@ -999,6 +1007,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
   let startCt: Tok[] | null = null
   let connectCt: Tok[] | null = null
   let nocycle = false
+  let pivot: PivotShape | null = null
   const selectItems = readSelectItems(doc, ts.slice(1, fromIdx))
   for (; i < ts.length; i++) {
     if (readJoinStart(ts, i)) {
@@ -1098,6 +1107,18 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
       while (end < ts.length && !ORDER_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
       order = readOrder(doc, ts.slice(i + 2, end), selectItems, baseRead.call, joinCall)
       i = end - 1
+      continue
+    }
+    const pw = plainWord(ts[i])
+    if ((pw === 'PIVOT' || pw === 'UNPIVOT') && !pivot) {
+      let k = i + 1
+      if (plainWord(ts[k]) === 'INCLUDE' || plainWord(ts[k]) === 'EXCLUDE') k += 2
+      const p = ts[k]
+      if (p?.type === 'parens' && p.closed) {
+        const m = /^\s*([\s\S]*?)\s+FOR\s+([\s\S]+?)\s+IN\s*\(([\s\S]*)\)\s*$/i.exec(stripComments(parensInner(doc, p)))
+        if (m) pivot = { kind: pw, aggregate: m[1].trim(), column: m[2].trim(), values: m[3].trim() }
+      }
+      i = k
       continue
     }
     if ((w === 'START' && word(ts[i + 1]) === 'WITH') || (w === 'CONNECT' && word(ts[i + 1]) === 'BY')) {
@@ -1201,7 +1222,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
     if (output) output = { ...output, items: output.items.map((it) => ({ ...it, expr: sub(it.expr) })) }
   }
   const result = readResult(doc, ts)
-  return { state: 'select', with: withText, result, base, baseCall: baseRead.call, prior, join, where, order, picked, group, output, distinct, limit, note, hierarchy }
+  return { state: 'select', with: withText, result, base, baseCall: baseRead.call, prior, join, where, order, picked, group, output, distinct, limit, note, hierarchy, pivot }
 }
 
 const isInt = (t: Tok | undefined) => t?.type === 'literal' && /^\d+$/.test(t.text)
@@ -1257,13 +1278,20 @@ function readLimit(ts: Tok[], start: number): { limit: LimitShape; unsupported: 
     limit.count = Number((ts[i] as { text: string }).text)
     i++
   }
-  if (plainWord(ts[i]) === 'PERCENT') return out('FETCH … PERCENT')
+  if (plainWord(ts[i]) === 'PERCENT') {
+    limit.percent = true
+    i++
+  }
   if (!rowsWord()) return incomplete()
   if (plainWord(ts[i]) === 'ONLY') {
     i++
     return out()
   }
-  if (word(ts[i]) === 'WITH' && plainWord(ts[i + 1]) === 'TIES') return out('FETCH … WITH TIES')
+  if (word(ts[i]) === 'WITH' && plainWord(ts[i + 1]) === 'TIES') {
+    limit.ties = true
+    i += 2
+    return out()
+  }
   return incomplete()
 }
 
@@ -1318,6 +1346,9 @@ function readRownum(doc: string, ct: Tok[]): { limit: LimitShape; rest: string |
   if (!limit) return 'unsupported'
   return { limit, rest: rest.length ? rest.map((r) => sliceText(doc, r)).join(' AND ') : null }
 }
+
+/** 테이블 뒤에 와도 별칭이 아닌 단어(뒤에 붙는 절) */
+const TABLE_NOT_ALIAS = new Set(['PIVOT', 'UNPIVOT', 'MATCH_RECOGNIZE', 'SAMPLE', 'TABLESAMPLE', 'CONNECT', 'START', 'MODEL', 'PARTITION'])
 
 /** 따옴표가 필요 없는 이름(대문자로 시작하는 보통 이름)인지 */
 const plainIdent = (name: string) => /^[A-Z][A-Z0-9_$#]*$/.test(name)
