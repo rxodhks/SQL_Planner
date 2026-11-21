@@ -1,0 +1,51 @@
+.confirm-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  background: rgba(8, 9, 12, 0.6);
+}
+
+.confirm-run {
+  width: min(520px, calc(100vw - 32px));
+  padding: 18px 20px;
+  border: 1px solid #7a3b3b;
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+}
+
+.confirm-run h2 {
+  margin: 0 0 10px;
+  font-size: 15px;
+  color: #f0a3a3;
+}
+
+.confirm-run ul {
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+  font: 12px/1.7 var(--font-mono);
+  color: var(--text);
+}
+
+.confirm-run .where {
+  color: var(--text-muted);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.btn.danger {
+  border-color: #b04a4a;
+  background: #8c2f2f;
+  color: #fff;
+}
+
+.btn.danger:hover {
+  background: #a53939;
+}

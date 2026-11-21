@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  previewDml,
   sampleGroup,
   sampleJoin,
   sampleTable,
+  type DmlPreview,
+  type DmlPreviewRequest,
   type GroupSample,
   type GroupSampleRequest,
   type JoinSample,
@@ -31,17 +34,35 @@ export type Samples = {
   join: Load<JoinSample>
   filtered: Load<TableSample | JoinSample>
   grouped: Load<GroupSample>
+  /** INSERT·UPDATE·DELETE로 바뀔 행(실행하지 않고 조회로 물은 것) */
+  preview: Load<DmlPreview>
 }
 
 type Request =
   | { key: string; kind: 'table'; table: string; filter?: SampleFilter }
   | { key: string; kind: 'join'; join: JoinSampleRequest }
   | { key: string; kind: 'group'; group: GroupSampleRequest }
+  | { key: string; kind: 'dml'; dml: DmlPreviewRequest }
 
 /** 지금 화면에 필요한 요청들. 키에 version을 넣어 데이터가 바뀌면 새로 묻는다. */
-type Wanted = { base?: Request; right?: Request; join?: Request; filtered?: Request; grouped?: Request }
+type Wanted = { base?: Request; right?: Request; join?: Request; filtered?: Request; grouped?: Request; preview?: Request }
 
 function requestsFor(shape: QueryShape, version: number): Wanted {
+  if (shape.state === 'dml') {
+    // 끝까지 썼고 위험한 단어가 없을 때만. 실행하지 않고 같은 조건의 조회로 묻는다.
+    if (!shape.complete || shape.blocked || shape.table.kind !== 'table') return {}
+    const dml: DmlPreviewRequest = {
+      kind: shape.kind,
+      table: shape.table.table.name,
+      alias: shape.call,
+      ...(shape.where ? { where: shape.where.text } : {}),
+      ...(shape.kind === 'UPDATE' ? { sets: shape.sets } : {}),
+      ...(shape.kind === 'INSERT' && shape.columns.length > 0 ? { columns: shape.columns } : {}),
+      ...(shape.kind === 'INSERT' && shape.select ? { select: shape.select } : {}),
+      ...(shape.kind === 'INSERT' && !shape.select ? { values: shape.values } : {}),
+    }
+    return { preview: { key: `${version}␟dml␟${JSON.stringify(dml)}`, kind: 'dml', dml } }
+  }
   if (shape.state !== 'select') return {}
   const out: Wanted = {}
   const table = (name: string): Request => ({ key: `${version}␟table␟${name}`, kind: 'table', table: name })
@@ -120,10 +141,10 @@ const LOADING = { status: 'loading' } as const
  * 늦게 온 옛 응답은 자기 키에만 저장되므로 지금 화면을 덮지 않는다.
  */
 export function useSamples(shape: QueryShape, enabled: boolean, version: number): Samples {
-  const [cache, setCache] = useState<ReadonlyMap<string, Load<TableSample | JoinSample | GroupSample>>>(() => new Map())
+  const [cache, setCache] = useState<ReadonlyMap<string, Load<TableSample | JoinSample | GroupSample | DmlPreview>>>(() => new Map())
   const inflight = useRef(new Set<string>())
   const wanted = requestsFor(shape, version)
-  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped].filter((r): r is Request => !!r)
+  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview].filter((r): r is Request => !!r)
   const missing = keys.filter((r) => !cache.has(r.key))
   const missingSignature = missing.map((r) => r.key).join('\n')
 
@@ -133,10 +154,12 @@ export function useSamples(shape: QueryShape, enabled: boolean, version: number)
       for (const r of missing) {
         if (inflight.current.has(r.key)) continue
         inflight.current.add(r.key)
-        const promise: Promise<TableSample | JoinSample | GroupSample> =
+        const promise: Promise<TableSample | JoinSample | GroupSample | DmlPreview> =
           r.kind === 'join'
             ? sampleJoin(r.join)
-            : r.kind === 'group'
+            : r.kind === 'dml'
+              ? previewDml(r.dml)
+              : r.kind === 'group'
               ? sampleGroup(r.group)
               : r.filter
                 ? sampleTable(r.table, r.filter)
@@ -171,5 +194,6 @@ export function useSamples(shape: QueryShape, enabled: boolean, version: number)
     join: read<JoinSample>(wanted.join),
     filtered: read<TableSample | JoinSample>(wanted.filtered),
     grouped: read<GroupSample>(wanted.grouped),
+    preview: read<DmlPreview>(wanted.preview),
   }
 }

@@ -150,7 +150,7 @@ describe('readShape: 문장과 주석', () => {
   })
 
   it('SELECT가 아닌 문장', () => {
-    expect(read('INSERT INTO orders VALUES (1)')).toEqual({ state: 'other', keyword: 'INSERT' })
+    expect(read('INSERT INTO orders VALUES (1)').state).toBe('dml')
     expect(read('  create table x (a number)')).toEqual({ state: 'other', keyword: 'CREATE' })
   })
 })
@@ -511,5 +511,90 @@ describe('readShape: GROUP BY', () => {
     expect(
       group('SELECT c.name, COUNT(*) FROM orders o JOIN customers c ON o.customer_id = c.customer_id GROUP BY c.name'),
     ).toMatchObject({ keys: ['c.name'], call: 'o', joinCall: 'c' })
+  })
+})
+
+describe('readShape: 데이터 변경(INSERT·UPDATE·DELETE)', () => {
+  const dml = (sql: string) => {
+    const s = read(sql)
+    if (s.state !== 'dml') throw new Error(`dml이 아님: ${s.state}`)
+    return s
+  }
+
+  it('DELETE: 테이블, 별칭, 조건', () => {
+    expect(dml('DELETE FROM orders o WHERE o.amount > 100')).toEqual({
+      state: 'dml',
+      kind: 'DELETE',
+      table: { kind: 'table', table: ORDERS, alias: 'o' },
+      call: 'o',
+      where: { text: 'o.amount > 100', complete: true, blocked: null },
+      sets: [],
+      columns: [],
+      values: [],
+      select: null,
+      complete: true,
+      blocked: null,
+    })
+    expect(dml('DELETE orders')).toMatchObject({ table: { kind: 'table', table: ORDERS, alias: null }, call: 'orders', where: null, complete: true })
+  })
+
+  it('DELETE: 조건을 쓰는 중이면 완성되지 않음', () => {
+    expect(dml('DELETE FROM orders WHERE amount >').complete).toBe(false)
+    expect(dml('DELETE FROM ord').table).toEqual({ kind: 'typing', text: 'ord' })
+    expect(dml('DELETE FROM ord').complete).toBe(false)
+  })
+
+  it('UPDATE: SET 항목을 컬럼과 식으로 나눈다', () => {
+    const s = dml("UPDATE orders o SET amount = o.amount * 2, customer_id = NVL(customer_id, 'C00') WHERE o.order_id = 1")
+    expect(s.sets).toEqual([
+      { column: 'amount', expr: 'o.amount * 2' },
+      { column: 'customer_id', expr: "NVL(customer_id, 'C00')" },
+    ])
+    expect(s.where?.text).toBe('o.order_id = 1')
+    expect(s.call).toBe('o')
+    expect(s.complete).toBe(true)
+  })
+
+  it('UPDATE: SET을 쓰는 중이면 완성되지 않음', () => {
+    expect(dml('UPDATE orders SET').complete).toBe(false)
+    expect(dml('UPDATE orders SET amount =').complete).toBe(false)
+    expect(dml('UPDATE orders SET amount = 1,').complete).toBe(false)
+    expect(dml('UPDATE orders SET amount 1').complete).toBe(false)
+  })
+
+  it('INSERT VALUES: 컬럼 목록과 여러 행의 값', () => {
+    const s = dml("INSERT INTO orders (order_id, customer_id) VALUES (1, 'C01'), (2, NVL(NULL, 'C,2'))")
+    expect(s.columns).toEqual(['order_id', 'customer_id'])
+    expect(s.values).toEqual([
+      ['1', "'C01'"],
+      ['2', "NVL(NULL, 'C,2')"],
+    ])
+    expect(s.complete).toBe(true)
+    expect(dml("INSERT INTO orders VALUES (1, 'C01', 3)").columns).toEqual([])
+  })
+
+  it('INSERT: 괄호를 닫지 않았거나 값이 비면 완성되지 않음', () => {
+    expect(dml('INSERT INTO orders VALUES (1, ').complete).toBe(false)
+    expect(dml('INSERT INTO orders VALUES (1, )').complete).toBe(false)
+    expect(dml('INSERT INTO orders VALUES').complete).toBe(false)
+    expect(dml('INSERT INTO orders (order_id').complete).toBe(false)
+  })
+
+  it('INSERT SELECT', () => {
+    const s = dml('INSERT INTO orders (order_id, customer_id) SELECT order_id + 100, customer_id FROM orders WHERE amount > 1')
+    expect(s.select).toBe('SELECT order_id + 100, customer_id FROM orders WHERE amount > 1')
+    expect(s.complete).toBe(true)
+    expect(dml('INSERT INTO orders SELECT * FROM orders WHERE').complete).toBe(false)
+  })
+
+  it('식 속의 위험한 단어는 막는다(문장 첫 단어는 상관없다)', () => {
+    expect(dml('UPDATE orders SET order_id = seq.NEXTVAL').blocked).toBe('NEXTVAL')
+    expect(dml('DELETE FROM orders WHERE order_id IN (SELECT order_id FROM orders)').blocked).toBeNull()
+    expect(dml("INSERT INTO orders VALUES (DBMS_RANDOM.VALUE, 'a', 1)").blocked).toBe('DBMS_RANDOM')
+  })
+
+  it('MERGE와 INSERT ALL은 아직 미리 보여 주지 않는다', () => {
+    expect(read('MERGE INTO orders o USING customers c ON (1 = 1)')).toEqual({ state: 'other', keyword: 'MERGE' })
+    expect(read('INSERT ALL INTO orders VALUES (1, 2, 3) SELECT * FROM dual')).toEqual({ state: 'other', keyword: 'INSERT' })
   })
 })

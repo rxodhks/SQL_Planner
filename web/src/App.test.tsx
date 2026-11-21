@@ -197,6 +197,63 @@ describe('App statements and scripts', () => {
   })
 })
 
+describe('App confirms statements that cannot be taken back', () => {
+  async function connectedWith(doc: string) {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    render(<App />)
+    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc }, selection: { anchor: doc.length }, userEvent: 'input.type' })
+    })
+  }
+  const tools = () => within(screen.getByRole('toolbar', { name: '쿼리 실행' }))
+  const ok = { columns: [], rows: [], truncated: false, updateCount: 3, elapsedMs: 1 }
+
+  it('asks before a DELETE without WHERE and does nothing when cancelled', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue(ok)
+    await connectedWith('DELETE FROM orders')
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    const dialog = screen.getByRole('alertdialog', { name: '실행 확인' })
+    expect(dialog).toHaveTextContent('DELETE FROM orders: WHERE가 없어 모든 행이 지워집니다')
+    expect(within(dialog).getByRole('button', { name: '취소' })).toHaveFocus()
+    await userEvent.click(within(dialog).getByRole('button', { name: '취소' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(api.runQuery).not.toHaveBeenCalled()
+    expect(screen.getByText('실행을 취소했습니다')).toBeInTheDocument()
+  })
+
+  it('runs it after confirming', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue(ok)
+    await connectedWith('DELETE FROM orders')
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    await userEvent.click(within(screen.getByRole('alertdialog', { name: '실행 확인' })).getByRole('button', { name: '그래도 실행' }))
+    expect(api.runQuery).toHaveBeenCalledWith('DELETE FROM orders')
+  })
+
+  it('asks once for a script, listing every risky statement, and Escape cancels', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue(ok)
+    await connectedWith('DROP TABLE a;\nSELECT 1 FROM dual;\nTRUNCATE TABLE b;')
+    await userEvent.click(tools().getByRole('button', { name: '스크립트 실행' }))
+    const dialog = screen.getByRole('alertdialog', { name: '실행 확인' })
+    expect(within(dialog).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      '1줄 DROP TABLE a: 지운 것은 롤백으로 되돌릴 수 없습니다',
+      '3줄 TRUNCATE TABLE b: 모든 행이 지워지며 롤백으로 되돌릴 수 없습니다',
+    ])
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(api.runQuery).not.toHaveBeenCalled()
+  })
+
+  it('does not ask for a DELETE with a condition', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue(ok)
+    await connectedWith('DELETE FROM orders WHERE order_id = 1')
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(api.runQuery).toHaveBeenCalledWith('DELETE FROM orders WHERE order_id = 1')
+  })
+})
+
 describe('App run without a connection', () => {
   it('tells the user to connect first when Ctrl+Enter is pressed', async () => {
     render(<App />)

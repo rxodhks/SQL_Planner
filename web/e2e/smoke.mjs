@@ -383,6 +383,44 @@ await check('H2: GROUP BY를 쓰면 같은 값끼리 모이고 그룹마다 한 
   await canvas.getByText('집계 함수만 있어 모든 행(10행)이 한 행으로 접힙니다').waitFor({ timeout: 10000 })
 })
 
+await check('H2: INSERT·UPDATE·DELETE는 입력 중 바뀔 행만 미리 보여 주고 데이터는 그대로', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql("DELETE FROM R_ORDERS WHERE CUSTOMER_ID = 'C99'")
+  await canvas.getByText('1행이 삭제됩니다. 실행 버튼을 눌러야 실제로 반영됩니다').waitFor({ timeout: 10000 })
+  const del = await canvas.getByRole('table', { name: 'R_ORDERS 지워질 행' }).locator('tbody tr').allInnerTexts()
+  expect(del.length === 1 && del[0].includes('10'), JSON.stringify(del))
+  await shot('02j-preview-delete')
+
+  await setSql("UPDATE R_ORDERS o SET CUSTOMER_ID = 'X' || o.CUSTOMER_ID WHERE o.ORDER_ID <= 2")
+  await canvas.getByText('2행이 바뀝니다. 실행 버튼을 눌러야 실제로 반영됩니다').waitFor({ timeout: 10000 })
+  const changed = await canvas.getByRole('table', { name: 'R_ORDERS 바뀔 행' }).locator('td.changed').allInnerTexts()
+  expect(changed.includes('C01 → XC01') && changed.includes('C02 → XC02'), JSON.stringify(changed))
+  await shot('02k-preview-update')
+
+  await setSql('INSERT INTO R_ORDERS (ORDER_ID) VALUES (11), (12)')
+  await canvas.getByText('2행이 추가됩니다. 실행 버튼을 눌러야 실제로 반영됩니다').waitFor({ timeout: 10000 })
+  const added = await canvas.getByRole('table', { name: 'R_ORDERS 추가될 행' }).locator('tbody tr').allInnerTexts()
+  expect(added.length === 2 && added.every((r) => r.includes('기본값')), JSON.stringify(added))
+
+  await run('SELECT COUNT(*) AS N, MIN(CUSTOMER_ID) AS FIRST_ID FROM R_ORDERS')
+  const r = await cellTexts(0)
+  expect(r[1] === '10' && r[2] === 'C01', `미리보기 뒤 데이터: ${r.join('|')}`)
+})
+
+await check('H2: WHERE 없는 DELETE는 실행 전에 묻고, 취소하면 아무것도 바뀌지 않음', async () => {
+  await setSql('DELETE FROM R_ORDERS')
+  await tools.getByRole('button', { name: '실행', exact: true }).click()
+  const dialog = page.getByRole('alertdialog', { name: '실행 확인' })
+  await dialog.waitFor({ timeout: 5000 })
+  const text = await dialog.innerText()
+  expect(text.includes('WHERE가 없어 모든 행이 지워집니다'), text)
+  await shot('02l-confirm-delete')
+  await dialog.getByRole('button', { name: '취소' }).click()
+  await resultPanel.getByText('실행을 취소했습니다').waitFor({ timeout: 5000 })
+  await run('SELECT COUNT(*) AS N FROM R_ORDERS')
+  expect((await cellTexts(0))[1] === '10', '취소했는데 행이 지워짐')
+})
+
 await check('H2: 데이터를 바꿀 수 있는 조건은 입력 중에 실행하지 않음', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('SELECT * FROM R_ORDERS o WHERE o.ORDER_ID IN (SELECT ORDER_ID FROM FINAL TABLE (DELETE FROM R_ORDERS))')
@@ -474,6 +512,14 @@ await check('DuckDB: UTF-8 CSV 가져와 집계', async () => {
   await run('SELECT region, sum(amount) AS total FROM region_sales GROUP BY region ORDER BY total DESC')
   const r = await cellTexts(0)
   expect(r.join('|') === '1|부산|20' || r.join('|') === '1|서울|15', `집계: ${r.join('|')}`)
+})
+
+await check('DuckDB: INSERT 미리보기(한 행짜리 테이블 없이 값 계산)', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('INSERT INTO sales VALUES (2001, 2001 % 3, 2001 * 1.5)')
+  await canvas.getByText('1행이 추가됩니다. 실행 버튼을 눌러야 실제로 반영됩니다').waitFor({ timeout: 10000 })
+  const row = await canvas.locator('table[aria-label$="추가될 행"] tbody tr').first().innerText()
+  expect(row.includes('2001') && row.includes('3001.5'), row)
 })
 
 // ── 3. 실제 오라클 ────────────────────────────────────────────────
@@ -571,6 +617,17 @@ await check('오라클: 조인 + GROUP BY + ORDER BY 2 — 그룹 결과는 전�
   const combined = await canvas.getByRole('table', { name: '합쳐진 테이블 LEFT JOIN 결과' }).locator('tbody tr.grp-0').count()
   expect(combined === 2, `서울 그룹 대표 행 ${combined}개`)
   await shot('05d-oracle-group')
+})
+
+await check('오라클: UPDATE 미리보기 — 오라클 함수로 새 값을 계산, 데이터는 그대로', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql("UPDATE orders o SET amount = ROUND(o.amount * 1.1) WHERE o.customer_id = 'C01'")
+  await canvas.getByText('2행이 바뀝니다. 실행 버튼을 눌러야 실제로 반영됩니다').waitFor({ timeout: 15000 })
+  const changed = await canvas.locator('table[aria-label$="바뀔 행"] td.changed').allInnerTexts()
+  expect(changed.some((c) => c === '52000 → 57200') && changed.some((c) => c === '31000 → 34100'), JSON.stringify(changed))
+  await shot('05e-oracle-preview-update')
+  await run("SELECT amount FROM orders WHERE order_id = 1001")
+  expect((await cellTexts(0))[1] === '52000', '미리보기가 데이터를 바꿈')
 })
 
 await check('오라클: ORDER BY 순서도 DB가 정함(NULL은 오라클 기본대로 뒤)', async () => {

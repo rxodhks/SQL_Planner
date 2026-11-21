@@ -1,7 +1,7 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
 import type { CellValue, GroupSample, JoinSample, TableSample } from '../api'
 import { whereExample } from '../sqlBuilders'
-import type { JoinKind, Picked, QueryShape, Slot } from './queryShape'
+import type { DmlShape, JoinKind, Picked, QueryShape, Slot } from './queryShape'
 import type { Load, Samples } from './useSamples'
 import './ChangeCanvas.css'
 
@@ -10,9 +10,10 @@ const NAME_H = 26
 const ROW_H = 26
 const LINK_W = 56
 
-type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null'
-/** group: GROUP BY에서 속한 그룹 번호(색), dropped: HAVING에서 빠지는 그룹 */
-type RowView = { key: string; cells: CellValue[]; tone: Tone; group?: number; dropped?: boolean }
+/** delete·change·insert: 데이터 변경 미리보기(빨강·노랑·초록) */
+type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null' | 'delete' | 'change' | 'insert'
+/** group: GROUP BY에서 속한 그룹 번호(색), dropped: HAVING에서 빠지는 그룹, cellClass: 칸마다 덧붙일 클래스 */
+type RowView = { key: string; cells: CellValue[]; tone: Tone; group?: number; dropped?: boolean; cellClass?: (string | undefined)[] }
 type TableView = {
   name: string
   alias: string | null
@@ -38,7 +39,7 @@ const show = (v: CellValue) => (v === null ? 'NULL' : String(v))
 const nulls = (n: number): CellValue[] => Array.from({ length: n }, () => null)
 
 /** 같은 값의 행이 여러 번 나와도 키가 겹치지 않게 순번을 붙인다. */
-function keyed(rows: { cells: CellValue[]; tone: Tone; group?: number; dropped?: boolean }[], prefix: string): RowView[] {
+function keyed(rows: Omit<RowView, 'key'>[], prefix: string): RowView[] {
   const seen = new Map<string, number>()
   return rows.map((r) => {
     const base = `${prefix}${JSON.stringify(r.cells)}`
@@ -224,7 +225,7 @@ function Table({
                 {r.cells.map((v, i) => (
                   <td
                     key={i}
-                    className={[v === null ? 'null' : '', i === view.keyColumn ? 'key' : '', pickClass(view.pick, i) ?? ''].join(' ').trim() || undefined}
+                    className={[v === null ? 'null' : '', i === view.keyColumn ? 'key' : '', pickClass(view.pick, i) ?? '', r.cellClass?.[i] ?? ''].join(' ').trim() || undefined}
                     title={show(v)}
                   >
                     {show(v)}
@@ -339,8 +340,85 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
   )
 }
 
+const DML_WORDS = {
+  DELETE: { label: '지워질 행', tone: 'delete', verb: '삭제됩니다' },
+  UPDATE: { label: '바뀔 행', tone: 'change', verb: '바뀝니다' },
+  INSERT: { label: '추가될 행', tone: 'insert', verb: '추가됩니다' },
+} as const
+
+/**
+ * INSERT·UPDATE·DELETE 미리보기. 실행하지 않고 같은 조건의 조회로 물은 결과로
+ * 지워질 행(빨강), 바뀔 행(노랑, 칸에 전 → 후), 추가될 행(초록, 값 없는 칸은 기본값)을 보여 준다.
+ */
+function dmlBody(shape: DmlShape, load: Samples['preview']) {
+  const words = DML_WORDS[shape.kind]
+  const slot = shape.table
+  let view: TableView | null = null
+  let status: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
+  if (slot.kind === 'table') {
+    if (shape.blocked) {
+      status = { text: `데이터를 바꿀 수 있는 식(${shape.blocked})이 있어 미리 보여 주지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+    } else if (!shape.complete) {
+      status = { text: '바뀔 행을 보려면 문장을 마저 쓰세요', tone: 'wait' }
+    } else if (load.status === 'error') {
+      status = { text: `미리보기를 아직 만들 수 없습니다: ${load.error}`, tone: 'info' }
+    } else if (load.status === 'ready') {
+      const p = load.data
+      const rows: Omit<RowView, 'key'>[] =
+        shape.kind === 'DELETE'
+          ? p.before.map((cells) => ({ cells, tone: 'delete' as Tone }))
+          : shape.kind === 'UPDATE'
+            ? p.after.map((after, r) => {
+                const before = p.before[r] ?? []
+                const changed = p.columns.map((c) => p.changed.includes(c))
+                return {
+                  cells: after.map((v, i) => (changed[i] ? `${show(before[i] ?? null)} → ${show(v)}` : v)),
+                  tone: 'change' as Tone,
+                  cellClass: changed.map((c) => (c ? 'changed' : undefined)),
+                }
+              })
+            : p.after.map((cells) => {
+                const omitted = p.columns.map((c) => p.omitted.includes(c))
+                return {
+                  cells: cells.map((v, i) => (omitted[i] ? '기본값' : v)),
+                  tone: 'insert' as Tone,
+                  cellClass: omitted.map((o) => (o ? 'default' : undefined)),
+                }
+              })
+      view = { name: slot.table.name, alias: slot.alias, columns: p.columns, rows: keyed(rows, 'd'), keyColumn: -1, busy: false, error: null }
+      const shown = rows.length < p.total ? ` (그중 ${rows.length}행을 보여 줍니다)` : ''
+      const run = '실행 버튼을 눌러야 실제로 반영됩니다'
+      status =
+        p.total === 0
+          ? { text: '조건에 맞는 행이 없어 바뀌는 것이 없습니다', tone: 'info' }
+          : p.whole
+            ? { text: `WHERE가 없어 모든 행(${p.total}행)이 ${words.verb}. ${run}${shown}`, tone: 'error' }
+            : { text: `${p.total}행이 ${words.verb}. ${run}${shown}`, tone: 'info' }
+    } else {
+      status = { text: '바뀔 행을 찾는 중', tone: 'wait' }
+    }
+  }
+  return (
+    <>
+      <div className="live-stage">
+        <AnimatePresence mode="popLayout">
+          {view && <Table key={`dml-${view.name}`} view={view} label={`${view.name} ${words.label}`} title={<>{title(view.name, view.alias)} <span className="alias">{words.label}</span></>} />}
+          {slot.kind === 'table' && !view && <SlotBox key="dml-wait" title={`${slot.table.name} ${words.label}`} />}
+          {slot.kind === 'waiting' && <SlotBox key="dml-table-wait" title="테이블 이름 입력 대기" />}
+          {slot.kind === 'typing' && <SlotBox key="dml-typing" title="테이블 이름 입력 중" text={slot.text} />}
+          {slot.kind === 'unknown' && <SlotBox key="dml-unknown" title="테이블 목록에 없는 이름" text={slot.text} />}
+        </AnimatePresence>
+      </div>
+      <div className="live-status" aria-live="polite">
+        {status && <p className={status.tone === 'error' ? 'live-error' : status.tone === 'wait' ? 'live-wait' : 'live-info'}>{status.text}</p>}
+      </div>
+    </>
+  )
+}
+
 function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   if (shape.state === 'empty') return <Hint>FROM 뒤에 테이블 이름을 쓰면 여기에 나타납니다</Hint>
+  if (shape.state === 'dml') return dmlBody(shape, samples.preview)
   if (shape.state === 'other') {
     return <Hint>{shape.keyword} 문장은 실행 버튼을 눌러야 반영됩니다. 입력 중에는 SELECT만 미리 보여 줍니다</Hint>
   }

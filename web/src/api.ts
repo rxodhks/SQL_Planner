@@ -194,3 +194,34 @@ export type GroupSample = {
 }
 
 export const sampleGroup = (request: GroupSampleRequest) => call<GroupSample>('/api/sample/group', 'POST', request)
+
+/** 데이터 변경 미리보기로 묻는 것. INSERT는 values 또는 select. */
+export type DmlPreviewRequest = {
+  kind: 'INSERT' | 'UPDATE' | 'DELETE'
+  table: string
+  alias?: string | null
+  where?: string
+  sets?: { column: string; expr: string }[]
+  columns?: string[]
+  values?: string[][]
+  select?: string
+}
+
+/**
+ * before: 지금 행(DELETE·UPDATE), after: 바뀐 뒤 행(UPDATE는 before와 같은 순서, INSERT는 새 행).
+ * changed: UPDATE가 바꾸는 컬럼, omitted: INSERT에서 값을 주지 않은 컬럼(기본값).
+ * total: 바뀌는 전체 행 수, whole: 조건 없이 모든 행에 적용되는지.
+ */
+export type DmlPreview = {
+  kind: string
+  table: string
+  columns: string[]
+  before: CellValue[][]
+  after: CellValue[][]
+  changed: string[]
+  omitted: string[]
+  total: number
+  whole: boolean
+}
+
+export const previewDml = (request: DmlPreviewRequest) => call<DmlPreview>('/api/preview/dml', 'POST', request)

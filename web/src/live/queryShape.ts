@@ -65,8 +65,28 @@ export type GroupShape = {
   joinCall: string | null
 }
 
+/**
+ * INSERT·UPDATE·DELETE. 입력 중에는 실행하지 않고 바뀔 행만 미리 본다.
+ * call은 조건·식에서 테이블을 부르는 이름, columns는 INSERT의 컬럼 목록(쓴 그대로),
+ * values는 VALUES의 행마다 식, select는 INSERT … SELECT의 SELECT.
+ */
+export type DmlShape = {
+  state: 'dml'
+  kind: 'INSERT' | 'UPDATE' | 'DELETE'
+  table: Slot
+  call: string | null
+  where: { text: string; complete: boolean; blocked: string | null } | null
+  sets: { column: string; expr: string }[]
+  columns: string[]
+  values: string[][]
+  select: string | null
+  complete: boolean
+  blocked: string | null
+}
+
 export type QueryShape =
   | { state: 'empty' }
+  | DmlShape
   | { state: 'other'; keyword: string }
   | {
       state: 'select'
@@ -99,6 +119,7 @@ const RESERVED = new Set([
   'SELECT', 'FROM', 'WHERE', 'GROUP', 'BY', 'HAVING', 'ORDER', 'UNION', 'MINUS', 'INTERSECT', 'EXCEPT',
   'LEFT', 'RIGHT', 'FULL', 'INNER', 'OUTER', 'CROSS', 'NATURAL', 'JOIN', 'ON', 'USING', 'AS', 'AND', 'OR',
   'NOT', 'FETCH', 'LIMIT', 'OFFSET', 'CONNECT', 'START', 'WITH', 'DISTINCT', 'WINDOW', 'QUALIFY', 'FOR',
+  'SET', 'VALUES', 'INTO', 'RETURNING',
 ])
 
 /** 행 집합을 바꾸는 절. 아직 시각화하지 않으므로 안내한다. */
@@ -460,6 +481,9 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[]): Que
   const first = ts[0]
   const firstWord = first.type === 'name' && first.parts.length === 1 ? first.parts[0].text.toUpperCase() : null
   if (firstWord === 'WITH') return { state: 'select', base: { kind: 'none' }, join: null, where: null, order: null, picked: null, group: null, note: later('WITH') }
+  if (firstWord === 'INSERT' || firstWord === 'UPDATE' || firstWord === 'DELETE') {
+    return readDml(doc, ts, tables, firstWord) ?? { state: 'other', keyword: firstWord }
+  }
   if (firstWord !== 'SELECT') return firstWord ? { state: 'other', keyword: firstWord } : { state: 'empty' }
 
   let note: string | null = null
@@ -755,4 +779,133 @@ function readOrder(doc: string, ct: Tok[], select: SelectItem[], call: string | 
     items.push({ expr, dir, nulls })
   }
   return { text, items, complete: complete && items.length > 0, blocked: blockedWord(text), issue, call, joinCall }
+}
+
+/** 괄호 안을 맨 바깥 쉼표로 나눈다(문자열·안쪽 괄호 속 쉼표는 그대로). */
+function splitList(inner: string): string[] {
+  const out: string[] = []
+  let depth = 0
+  let cur = ''
+  for (let i = 0; i < inner.length; i++) {
+    const c = inner[i]
+    if (c === "'" || c === '"') {
+      let j = i + 1
+      while (j < inner.length && !(inner[j] === c && inner[j + 1] !== c)) j += inner[j] === c ? 2 : 1
+      cur += inner.slice(i, j + 1)
+      i = j
+      continue
+    }
+    if (c === '(') depth++
+    if (c === ')') depth--
+    if (c === ',' && depth === 0) {
+      out.push(cur.trim())
+      cur = ''
+      continue
+    }
+    cur += c
+  }
+  out.push(cur.trim())
+  return out
+}
+
+const parensInner = (doc: string, t: Tok) => doc.slice(t.from + 1, (t as { closed: boolean }).closed ? t.to - 1 : t.to)
+
+/** INSERT·UPDATE·DELETE를 읽는다. INSERT ALL처럼 아직 미리 보여 주지 않는 모양이면 null. */
+function readDml(doc: string, ts: Tok[], tables: TableInfo[], kind: DmlShape['kind']): DmlShape | null {
+  let i = 1
+  if (kind === 'INSERT') {
+    if (word(ts[1]) !== 'INTO') return null
+    i = 2
+  } else if (kind === 'DELETE' && word(ts[1]) === 'FROM') {
+    i = 2
+  }
+  const tableRead = readTable(ts, i, tables)
+  i = tableRead.next
+  const shape: DmlShape = {
+    state: 'dml',
+    kind,
+    table: tableRead.slot,
+    call: tableRead.call,
+    where: null,
+    sets: [],
+    columns: [],
+    values: [],
+    select: null,
+    complete: tableRead.slot.kind === 'table',
+    blocked: null,
+  }
+  const pieces: string[] = []
+  const readWhere = () => {
+    if (word(ts[i]) !== 'WHERE') return
+    let end = i + 1
+    while (end < ts.length && word(ts[end]) !== 'RETURNING') end++
+    const ct = ts.slice(i + 1, end)
+    const text = sliceText(doc, ct)
+    shape.where = { text, complete: looksComplete(ct), blocked: blockedWord(text) }
+    if (!shape.where.complete) shape.complete = false
+    pieces.push(text)
+    i = end
+  }
+  if (kind === 'DELETE') {
+    readWhere()
+  } else if (kind === 'UPDATE') {
+    if (word(ts[i]) !== 'SET') {
+      shape.complete = false
+    } else {
+      let end = i + 1
+      while (end < ts.length && word(ts[end]) !== 'WHERE' && word(ts[end]) !== 'RETURNING') end++
+      const items = splitTop(ts.slice(i + 1, end))
+      for (const it of items) {
+        const eq = it.findIndex((t) => t.type === 'op' && t.text === '=')
+        const col = it[0]
+        const exprToks = eq >= 0 ? it.slice(eq + 1) : []
+        if (eq !== 1 || !col || col.type !== 'name' || col.open || !looksComplete(exprToks)) {
+          shape.complete = false
+          continue
+        }
+        const expr = sliceText(doc, exprToks)
+        shape.sets.push({ column: col.parts[col.parts.length - 1].text, expr })
+        pieces.push(expr)
+      }
+      if (shape.sets.length === 0) shape.complete = false
+      i = end
+      readWhere()
+    }
+  } else {
+    if (ts[i]?.type === 'parens') {
+      const t = ts[i]
+      shape.columns = splitList(parensInner(doc, t))
+      if (!(t as { closed: boolean }).closed || shape.columns.some((c) => c === '')) shape.complete = false
+      i++
+    }
+    if (word(ts[i]) === 'VALUES') {
+      i++
+      let expectRow = true
+      for (; i < ts.length; i++) {
+        const t = ts[i]
+        if (t.type === 'parens' && expectRow) {
+          const row = splitList(parensInner(doc, t))
+          if (!(t as { closed: boolean }).closed || row.some((v) => v === '')) shape.complete = false
+          shape.values.push(row)
+          pieces.push(...row)
+          expectRow = false
+        } else if (isComma(t) && !expectRow) {
+          expectRow = true
+        } else {
+          break
+        }
+      }
+      if (shape.values.length === 0 || expectRow) shape.complete = false
+    } else if (word(ts[i]) === 'SELECT') {
+      const rest = ts.slice(i)
+      shape.select = sliceText(doc, rest)
+      if (!looksComplete(rest) || !rest.some((t) => word(t) === 'FROM')) shape.complete = false
+      pieces.push(shape.select)
+    } else {
+      shape.complete = false
+    }
+  }
+  shape.blocked = pieces.map(blockedWord).find((b) => b !== null) ?? null
+  if (shape.where?.blocked) shape.blocked ??= shape.where.blocked
+  return shape
 }

@@ -1,8 +1,8 @@
 import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import type { GroupSample, JoinSample, TableInfo, TableSample } from '../api'
+import type { DmlPreview, GroupSample, JoinSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
-import type { GroupShape, JoinKind, JoinShape, OrderShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
+import type { DmlShape, GroupShape, JoinKind, JoinShape, OrderShape, Picked, QueryShape, Slot, WhereShape } from './queryShape'
 import type { Load, Samples } from './useSamples'
 
 const t = (name: string, ...cols: string[]): TableInfo => ({ name, columns: cols.map((c) => ({ name: c, type: 'VARCHAR' })) })
@@ -52,8 +52,8 @@ const select = (
 const joined = (kind: JoinKind): QueryShape =>
   select(table(ORDERS, 'o'), { kind, table: table(CUSTOMERS, 'c'), on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null })
 
-const none: Samples = { base: idle, right: idle, join: idle, filtered: idle, grouped: idle }
-const all: Samples = { base: ready(ordersSample), right: ready(customersSample), join: ready(joinSample), filtered: idle, grouped: idle }
+const none: Samples = { base: idle, right: idle, join: idle, filtered: idle, grouped: idle, preview: idle }
+const all: Samples = { base: ready(ordersSample), right: ready(customersSample), join: ready(joinSample), filtered: idle, grouped: idle, preview: idle }
 
 const show = (shape: QueryShape, samples: Samples = none, connected = true) =>
   render(<ChangeCanvas shape={shape} samples={samples} connected={connected} />)
@@ -508,5 +508,85 @@ describe('ChangeCanvas GROUP BY', () => {
     show(select(table(ORDERS, 'o'), null, null, where, { group: g() }), { ...withGroup(ready(grouped)), filtered: ready({ ...ordersSample, keep: [false, true, true] }) })
     expect(screen.getByText('WHERE 조건에 맞는 행만 그룹으로 모았습니다')).toBeInTheDocument()
     expect(screen.queryByText(/조건에 맞지 않아 빠졌습니다/)).not.toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas 데이터 변경 미리보기', () => {
+  const dml = (extra: Partial<DmlShape> = {}): DmlShape => ({
+    state: 'dml',
+    kind: 'DELETE',
+    table: table(ORDERS, 'o'),
+    call: 'o',
+    where: { text: "o.CUSTOMER_ID = 'C99'", complete: true, blocked: null },
+    sets: [],
+    columns: [],
+    values: [],
+    select: null,
+    complete: true,
+    blocked: null,
+    ...extra,
+  })
+  const preview = (p: Partial<DmlPreview>): Samples => ({
+    ...none,
+    preview: ready({ kind: 'DELETE', table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'], before: [], after: [], changed: [], omitted: [], total: 0, whole: false, ...p }),
+  })
+  const run = '실행 버튼을 눌러야 실제로 반영됩니다'
+
+  it('DELETE: 지워질 행을 빨갛게', () => {
+    show(dml(), preview({ before: [['1003', 'C99']], total: 1 }))
+    const rows = rowsOf('ORDERS 지워질 행')
+    expect(rows.map(cells)).toEqual([['1003', 'C99']])
+    expect(rows[0].className).toContain('tone-delete')
+    expect(screen.getByText(`1행이 삭제됩니다. ${run}`)).toBeInTheDocument()
+  })
+
+  it('조건 없는 DELETE는 모든 행이라고 경고한다', () => {
+    show(dml({ where: null }), preview({ before: [['1001', 'C01']], total: 40, whole: true }))
+    const warn = screen.getByText(`WHERE가 없어 모든 행(40행)이 삭제됩니다. ${run} (그중 1행을 보여 줍니다)`)
+    expect(warn.className).toBe('live-error')
+  })
+
+  it('UPDATE: 바뀌는 칸에 전 → 후를 노랗게', () => {
+    show(
+      dml({ kind: 'UPDATE', sets: [{ column: 'CUSTOMER_ID', expr: "'C01'" }] }),
+      preview({ kind: 'UPDATE', before: [['1003', 'C99']], after: [['1003', 'C01']], changed: ['CUSTOMER_ID'], total: 1 }),
+    )
+    const row = rowsOf('ORDERS 바뀔 행')[0]
+    expect(row.className).toContain('tone-change')
+    const [, changed] = within(row).getAllByRole('cell')
+    expect(changed.textContent).toBe('C99 → C01')
+    expect(changed.className).toContain('changed')
+    expect(screen.getByText(`1행이 바뀝니다. ${run}`)).toBeInTheDocument()
+  })
+
+  it('INSERT: 들어갈 행을 초록으로, 값을 주지 않은 칸은 기본값', () => {
+    show(
+      dml({ kind: 'INSERT', where: null, columns: ['ORDER_ID'], values: [['1005']] }),
+      preview({ kind: 'INSERT', after: [['1005', null]], omitted: ['CUSTOMER_ID'], total: 1 }),
+    )
+    const row = rowsOf('ORDERS 추가될 행')[0]
+    expect(row.className).toContain('tone-insert')
+    expect(cells(row)).toEqual(['1005', '기본값'])
+    expect(screen.getByText(`1행이 추가됩니다. ${run}`)).toBeInTheDocument()
+  })
+
+  it('바뀌는 행이 없으면 그렇게 알린다', () => {
+    show(dml(), preview({ total: 0 }))
+    expect(screen.getByText('조건에 맞는 행이 없어 바뀌는 것이 없습니다')).toBeInTheDocument()
+  })
+
+  it('쓰는 중·막힌 단어·찾는 중·오류·없는 테이블', () => {
+    const cases: [DmlShape, Samples, string][] = [
+      [dml({ complete: false }), none, '바뀔 행을 보려면 문장을 마저 쓰세요'],
+      [dml({ blocked: 'NEXTVAL' }), none, '데이터를 바꿀 수 있는 식(NEXTVAL)이 있어 미리 보여 주지 않습니다. 실행 버튼으로 확인하세요'],
+      [dml(), { ...none, preview: { status: 'loading' } }, '바뀔 행을 찾는 중'],
+      [dml(), { ...none, preview: { status: 'error', error: 'Column "X" not found' } }, '미리보기를 아직 만들 수 없습니다: Column "X" not found'],
+      [dml({ table: { kind: 'unknown', text: 'ordrs' }, complete: false }), none, '테이블 목록에 없는 이름'],
+    ]
+    for (const [shape, samples, text] of cases) {
+      const { unmount } = show(shape, samples)
+      expect(screen.getByText(text)).toBeInTheDocument()
+      unmount()
+    }
   })
 })

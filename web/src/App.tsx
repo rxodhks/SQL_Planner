@@ -21,7 +21,8 @@ import TableList from './components/TableList'
 import ConnectionDialog from './components/ConnectionDialog'
 import ResultGrid, { type ResultState, type Step, type StepOutcome } from './components/ResultGrid'
 import SqlEditor, { runTarget, type RunTarget, type SqlEditorHandle } from './components/SqlEditor'
-import { failedToCompile, sourceLine, splitScript, toRunnable } from './script'
+import { dangerOf, failedToCompile, sourceLine, splitScript, toRunnable } from './script'
+import ConfirmRun, { type Risk } from './components/ConfirmRun'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import { useSavedLayout } from './layoutStorage'
 import ChangeCanvas from './live/ChangeCanvas'
@@ -40,7 +41,9 @@ export default function App() {
   const centerLayout = useSavedLayout('sqlp-center')
   const [selection, setSelection] = useState({ from: 0, to: 0 })
   const [result, setResult] = useState<ResultState>({ kind: 'idle' })
-  const running = result.kind === 'running' || (result.kind === 'script' && result.running)
+  /** 실행 전 확인 창. resolve(true)면 실행한다. */
+  const [confirm, setConfirm] = useState<{ items: Risk[]; resolve: (run: boolean) => void } | null>(null)
+  const running = result.kind === 'running' || (result.kind === 'script' && result.running) || confirm !== null
   const [tables, setTables] = useState<TableInfo[] | null>(null)
   const [tablesError, setTablesError] = useState<string | null>(null)
   const [importState, setImportState] = useState<ImportState | null>(null)
@@ -139,6 +142,21 @@ export default function App() {
     const firstLine = sqlText.slice(0, target.offset).split('\n').length
     const pieces = splitScript(target.text).map((p) => ({ ...p, line: firstLine + p.line - 1 }))
     if (pieces.length === 0) return
+    // 되돌릴 수 없거나 모든 행을 바꾸는 문장은 한 번 묻는다(스크립트는 모아서 한 번).
+    const risks: Risk[] = []
+    for (const p of pieces) {
+      const job = toRunnable(p)
+      const danger = 'sql' in job ? dangerOf(job.sql) : null
+      if (danger) risks.push({ line: p.line, text: danger })
+    }
+    if (risks.length > 0) {
+      const go = await new Promise<boolean>((resolve) => setConfirm({ items: risks, resolve }))
+      setConfirm(null)
+      if (!go) {
+        setResult({ kind: 'note', note: '실행을 취소했습니다' })
+        return
+      }
+    }
     const once = async (p: (typeof pieces)[number]): Promise<StepOutcome> => {
       const job = toRunnable(p)
       if ('note' in job) return { kind: 'note', note: job.note }
@@ -391,6 +409,8 @@ export default function App() {
       )}
 
       {dragging && <div className="drop-hint">CSV를 놓으면 테이블로 가져옵니다</div>}
+
+      {confirm && <ConfirmRun items={confirm.items} onAnswer={confirm.resolve} />}
 
       <ConnectionDialog
         open={dialogOpen}

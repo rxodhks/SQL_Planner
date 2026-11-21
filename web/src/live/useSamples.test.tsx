@@ -2,7 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import type { TableInfo } from '../api'
-import type { GroupShape, OrderShape, QueryShape } from './queryShape'
+import type { DmlShape, GroupShape, OrderShape, QueryShape } from './queryShape'
 import { useSamples, SAMPLE_DELAY_MS } from './useSamples'
 
 vi.mock('../api')
@@ -363,5 +363,58 @@ describe('useSamples', () => {
     expect(vi.mocked(api.sampleTable).mock.calls.every((c) => c.length === 1)).toBe(true)
     expect(result.current.filtered.status).toBe('idle')
     expect(api.sampleGroup).toHaveBeenCalledWith(expect.objectContaining({ orderBy: [{ expr: 'COUNT(*)', dir: 'DESC', nulls: null }] }))
+  })
+
+  const dmlShape = (extra: Partial<DmlShape> = {}): DmlShape => ({
+    state: 'dml',
+    kind: 'UPDATE',
+    table: { kind: 'table', table: ORDERS, alias: 'o' },
+    call: 'o',
+    where: { text: 'o.ORDER_ID = 1', complete: true, blocked: null },
+    sets: [{ column: 'CUSTOMER_ID', expr: "'C99'" }],
+    columns: [],
+    values: [],
+    select: null,
+    complete: true,
+    blocked: null,
+    ...extra,
+  })
+  const emptyPreview = { kind: 'UPDATE', table: 'ORDERS', columns: [], before: [], after: [], changed: [], omitted: [], total: 0, whole: false }
+
+  it('previews a data change once the statement looks finished, without running it', async () => {
+    vi.mocked(api.previewDml).mockResolvedValue(emptyPreview)
+    const { result, rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), { initialProps: { shape: dmlShape({ complete: false }) as QueryShape } })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.previewDml).not.toHaveBeenCalled()
+    expect(result.current.preview.status).toBe('idle')
+    rerender({ shape: dmlShape() })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.previewDml).toHaveBeenCalledWith({
+      kind: 'UPDATE',
+      table: 'ORDERS',
+      alias: 'o',
+      where: 'o.ORDER_ID = 1',
+      sets: [{ column: 'CUSTOMER_ID', expr: "'C99'" }],
+    })
+    expect(result.current.preview).toEqual({ status: 'ready', data: emptyPreview })
+    expect(api.runQuery).not.toHaveBeenCalled()
+  })
+
+  it('sends INSERT values or its SELECT, and never a blocked change', async () => {
+    vi.mocked(api.previewDml).mockResolvedValue(emptyPreview)
+    renderHook(() =>
+      useSamples(dmlShape({ kind: 'INSERT', where: null, sets: [], columns: ['ORDER_ID'], values: [['1'], ['2']] }), true, 0),
+    )
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.previewDml).toHaveBeenCalledWith({ kind: 'INSERT', table: 'ORDERS', alias: 'o', columns: ['ORDER_ID'], values: [['1'], ['2']] })
+    vi.mocked(api.previewDml).mockClear()
+    const { result } = renderHook(() => useSamples(dmlShape({ blocked: 'NEXTVAL' }), true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.previewDml).not.toHaveBeenCalled()
+    expect(result.current.preview.status).toBe('idle')
   })
 })
