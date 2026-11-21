@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   previewDml,
   sampleGroup,
   sampleJoin,
   sampleLimit,
+  sampleSubquery,
   sampleTable,
   type DmlPreview,
+  type FromItem,
   type DmlPreviewRequest,
   type GroupSample,
   type GroupSampleRequest,
@@ -14,9 +16,10 @@ import {
   type LimitSample,
   type LimitSampleRequest,
   type SampleFilter,
+  type SubquerySample,
   type TableSample,
 } from '../api'
-import type { GroupShape, QueryShape } from './queryShape'
+import { joinReady, type GroupShape, type JoinShape, type QueryShape, type Slot } from './queryShape'
 
 /** 입력이 이만큼 멈추면 값을 물어본다. 테이블이 나타나는 것은 기다리지 않는다. */
 export const SAMPLE_DELAY_MS = 150
@@ -43,6 +46,10 @@ export type Samples = {
   projected: Load<TableSample | JoinSample>
   /** 행 개수 제한이 있을 때: 실제 결과 순서에서 잘리는 곳 근처의 행 */
   limited: Load<LimitSample>
+  /** 셋 이상 이을 때 마지막 조인의 조건을 쓰는 중이면: 그 앞까지 이은 결과(왼쪽에 놓을 것) */
+  chain: Load<JoinSample>
+  /** 서브쿼리를 따로 실행한 결과(인라인 뷰, WHERE의 IN·EXISTS 등). 서브쿼리 글자로 찾는다. */
+  subqueries: ReadonlyMap<string, Load<SubquerySample>>
 }
 
 type Request =
@@ -62,6 +69,60 @@ type Wanted = {
   preview?: Request
   projected?: Request
   limited?: Request
+  chain?: Request
+}
+
+type TableSlot = Extract<Slot, { kind: 'table' }>
+type Select = Extract<QueryShape, { state: 'select' }>
+
+/** 테이블 대표 행 요청. 인라인 뷰면 서브쿼리를 함께 보낸다. */
+function tableRequest(version: number, slot: TableSlot, call: string | null): Request {
+  if (!slot.subquery) return { key: `${version}␟table␟${slot.table.name}`, kind: 'table', table: slot.table.name }
+  const filter: SampleFilter = { alias: call, subquery: slot.subquery }
+  return { key: `${version}␟table␟${slot.table.name}␟${JSON.stringify(filter)}`, kind: 'table', table: slot.table.name, filter }
+}
+
+const fromItem = (j: JoinShape): FromItem => {
+  const slot = j.table as TableSlot
+  return {
+    table: slot.table.name,
+    ...(slot.subquery ? { subquery: slot.subquery } : {}),
+    alias: j.call,
+    kind: j.cross ? 'CROSS' : j.kind,
+    ...(j.cross ? {} : { on: j.cond! }),
+  }
+}
+
+/**
+ * 기준 테이블에 joins를 차례로 이은 조인 요청. 마지막 조인이 오른쪽, 그 앞은 prior.
+ * 모두 짝을 정할 수 있을 때만(아니면 null).
+ */
+function joinRequest(shape: Select, joins: JoinShape[]): JoinSampleRequest | null {
+  const base = shape.base
+  if (base.kind !== 'table' || joins.length === 0 || !joins.every(joinReady)) return null
+  const last = joins[joins.length - 1]
+  const right = last.table as TableSlot
+  const prior = joins.slice(0, -1)
+  return {
+    left: base.table.name,
+    ...(base.subquery ? { leftSubquery: base.subquery } : {}),
+    leftAlias: shape.baseCall,
+    ...(prior.length > 0 ? { prior: prior.map(fromItem) } : {}),
+    right: right.table.name,
+    ...(right.subquery ? { rightSubquery: right.subquery } : {}),
+    rightAlias: last.call,
+    ...(last.cross ? { cross: true } : { on: last.cond! }),
+  }
+}
+
+/** GROUP BY·행 개수 제한 요청의 FROM 부분(조인이 있으면 이은 것 모두) */
+function fromPart(shape: Select, join: JoinSampleRequest | null, alias: string | null) {
+  const base = shape.base as TableSlot
+  if (!join || !shape.join) {
+    return { left: base.table.name, ...(base.subquery ? { leftSubquery: base.subquery } : {}), leftAlias: alias }
+  }
+  const { where: _w, orderBy: _o, select: _s, ...rest } = join
+  return { ...rest, joinKind: shape.join.kind }
 }
 
 function requestsFor(shape: QueryShape, version: number): Wanted {
@@ -82,18 +143,22 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
   }
   if (shape.state !== 'select') return {}
   const out: Wanted = {}
-  const table = (name: string): Request => ({ key: `${version}␟table␟${name}`, kind: 'table', table: name })
-  if (shape.base.kind === 'table') out.base = table(shape.base.table.name)
+  const base = shape.base
+  if (base.kind === 'table') out.base = tableRequest(version, base, shape.baseCall)
   const j = shape.join
+  const joins = [...shape.prior, ...(j ? [j] : [])]
+  const joinReq = joinRequest(shape, joins)
   if (j && j.table.kind === 'table') {
-    out.right = table(j.table.table.name)
-    if (j.on && shape.base.kind === 'table') {
-      const join = { left: shape.base.table.name, right: j.table.table.name, leftColumn: j.on.left, rightColumn: j.on.right }
-      out.join = { key: `${version}␟join␟${JSON.stringify(join)}`, kind: 'join', join }
-    }
+    out.right = tableRequest(version, j.table, j.call)
+    if (joinReq) out.join = { key: `${version}␟join␟${JSON.stringify(joinReq)}`, kind: 'join', join: joinReq }
+  }
+  // 셋 이상 이을 때 마지막 조건을 쓰는 중이면 그 앞까지 이은 결과를 왼쪽에 놓는다.
+  if (shape.prior.length > 0 && !joinReq) {
+    const chain = joinRequest(shape, shape.prior)
+    if (chain) out.chain = { key: `${version}␟join␟${JSON.stringify(chain)}`, kind: 'join', join: chain }
   }
   // WHERE·ORDER BY: 완성된 것 같고 막히지 않은 것만 DB에 판정을 묻는다. 둘 중 끝난 것만 보낸다.
-  // JOIN이 있으면 ON까지 완성돼야 한다.
+  // JOIN이 있으면 조건까지 완성돼야 한다.
   const w = shape.where
   const whereReady = !!w && w.complete && !w.blocked && !w.unsupported && !!w.text
   const o = shape.order
@@ -101,19 +166,23 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
   // GROUP BY·DISTINCT가 있으면 ORDER BY는 그룹(중복을 뺀 행)의 순서다. 대표 행의 순위로는 묻지 않는다.
   // ROWNUM은 ORDER BY보다 먼저 자르므로 대표 행은 읽은 순서 그대로 둔다.
   const orderRows = orderReady && !shape.group && !shape.distinct && shape.limit?.syntax !== 'ROWNUM'
-  if ((whereReady || orderRows) && shape.base.kind === 'table') {
+  if ((whereReady || orderRows) && base.kind === 'table') {
     const call = (whereReady ? w!.baseCall : null) ?? o?.call ?? null
-    const joinCall = (whereReady ? w!.joinCall : null) ?? o?.joinCall ?? null
     if (!j) {
-      const filter = { ...(whereReady ? { where: w!.text } : {}), alias: call, ...(orderRows ? { orderBy: o!.items } : {}) }
+      const filter = {
+        ...(whereReady ? { where: w!.text } : {}),
+        alias: call,
+        ...(orderRows ? { orderBy: o!.items } : {}),
+        ...(base.subquery ? { subquery: base.subquery } : {}),
+      }
       out.filtered = {
-        key: `${version}␟table␟${shape.base.table.name}␟${JSON.stringify(filter)}`,
+        key: `${version}␟table␟${base.table.name}␟${JSON.stringify(filter)}`,
         kind: 'table',
-        table: shape.base.table.name,
+        table: base.table.name,
         filter,
       }
-    } else if (out.join?.kind === 'join') {
-      const join = { ...out.join.join, ...(whereReady ? { where: w!.text } : {}), leftAlias: call, rightAlias: joinCall, ...(orderRows ? { orderBy: o!.items } : {}) }
+    } else if (joinReq) {
+      const join = { ...joinReq, ...(whereReady ? { where: w!.text } : {}), ...(orderRows ? { orderBy: o!.items } : {}) }
       out.filtered = { key: `${version}␟join␟${JSON.stringify(join)}`, kind: 'join', join }
     }
   }
@@ -127,47 +196,28 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       ? { keys: sel.items.map((i) => i.expr), aggregates: [], having: null, complete: true, blocked: null, implicit: false, call: sel.call, joinCall: sel.joinCall }
       : null)
   const whereWaiting = !!w && (!w.complete || !!w.blocked || !!w.unsupported)
-  if (g && g.complete && !g.blocked && !whereWaiting && shape.base.kind === 'table') {
+  if (g && g.complete && !g.blocked && !whereWaiting && base.kind === 'table' && (!j || joinReq)) {
     const call = g.call ?? (whereReady ? w!.baseCall : null) ?? null
     const having = g.having && g.having.complete && !g.having.blocked && g.having.text ? g.having.text : null
-    let group: GroupSampleRequest | null = null
-    const common = {
+    const group: GroupSampleRequest = {
+      ...fromPart(shape, joinReq, call),
       ...(whereReady ? { where: w!.text } : {}),
       groupBy: g.keys,
       aggregates: g.aggregates,
       ...(having ? { having } : {}),
       ...(orderReady ? { orderBy: o!.items } : {}),
     }
-    if (!j) {
-      group = { left: shape.base.table.name, leftAlias: call, ...common }
-    } else if (out.join?.kind === 'join') {
-      group = {
-        left: shape.base.table.name,
-        right: out.join.join.right,
-        leftColumn: out.join.join.leftColumn,
-        rightColumn: out.join.join.rightColumn,
-        joinKind: j.kind,
-        leftAlias: call,
-        rightAlias: g.joinCall ?? (whereReady ? w!.joinCall : null) ?? null,
-        ...common,
-      }
-    }
-    if (group) out.grouped = { key: `${version}␟group␟${JSON.stringify(group)}`, kind: 'group', group }
+    out.grouped = { key: `${version}␟group␟${JSON.stringify(group)}`, kind: 'group', group }
   }
 
-  // 결과 쪽(계산 컬럼, 행 개수 제한): WHERE·ORDER BY를 쓰는 중이면 끝날 때까지 기다린다. JOIN은 ON까지.
-  const joinReady = !j || out.join?.kind === 'join'
-  const rowsSettled = !whereWaiting && shape.base.kind === 'table' && joinReady && !shape.group && !shape.distinct
+  // 결과 쪽(계산 컬럼, 행 개수 제한): WHERE·ORDER BY를 쓰는 중이면 끝날 때까지 기다린다. JOIN은 조건까지.
+  const joinDone = !j || !!joinReq
+  const rowsSettled = !whereWaiting && base.kind === 'table' && joinDone && !shape.group && !shape.distinct
   const select = sel ? sel.items.map((i) => i.expr) : []
   const lim = shape.limit
-  if (lim && lim.complete && sel && selReady && rowsSettled && (!o || orderReady) && shape.base.kind === 'table') {
-    const joinReq = out.join?.kind === 'join' ? out.join.join : null
+  if (lim && lim.complete && sel && selReady && rowsSettled && (!o || orderReady) && base.kind === 'table') {
     const limit: LimitSampleRequest = {
-      left: shape.base.table.name,
-      leftAlias: sel.call,
-      ...(j && joinReq
-        ? { right: joinReq.right, leftColumn: joinReq.leftColumn, rightColumn: joinReq.rightColumn, joinKind: j.kind, rightAlias: sel.joinCall }
-        : {}),
+      ...fromPart(shape, joinReq, sel.call),
       ...(whereReady ? { where: w!.text } : {}),
       ...(orderReady ? { orderBy: o!.items } : {}),
       select,
@@ -176,21 +226,25 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       syntax: lim.syntax,
     }
     out.limited = { key: `${version}␟limit␟${JSON.stringify(limit)}`, kind: 'limit', limit }
-  } else if (!lim && sel && selReady && !sel.unsupported && sel.items.some((i) => i.computed) && rowsSettled && shape.base.kind === 'table') {
+  } else if (!lim && sel && selReady && !sel.unsupported && sel.items.some((i) => i.computed) && rowsSettled && base.kind === 'table') {
     if (!j) {
-      const filter: SampleFilter = { ...(whereReady ? { where: w!.text } : {}), alias: sel.call, ...(orderRows ? { orderBy: o!.items } : {}), select }
+      const filter: SampleFilter = {
+        ...(whereReady ? { where: w!.text } : {}),
+        alias: sel.call,
+        ...(orderRows ? { orderBy: o!.items } : {}),
+        select,
+        ...(base.subquery ? { subquery: base.subquery } : {}),
+      }
       out.projected = {
-        key: `${version}␟table␟${shape.base.table.name}␟${JSON.stringify(filter)}`,
+        key: `${version}␟table␟${base.table.name}␟${JSON.stringify(filter)}`,
         kind: 'table',
-        table: shape.base.table.name,
+        table: base.table.name,
         filter,
       }
-    } else if (out.join?.kind === 'join') {
+    } else if (joinReq) {
       const join: JoinSampleRequest = {
-        ...out.join.join,
+        ...joinReq,
         ...(whereReady ? { where: w!.text } : {}),
-        leftAlias: sel.call,
-        rightAlias: sel.joinCall,
         ...(orderRows ? { orderBy: o!.items } : {}),
         select,
       }
@@ -208,11 +262,16 @@ const LOADING = { status: 'loading' } as const
  * 입력이 SAMPLE_DELAY_MS 멈춘 뒤 아직 없는 것만 묻고, 받은 것은 키별로 기억한다.
  * 늦게 온 옛 응답은 자기 키에만 저장되므로 지금 화면을 덮지 않는다.
  */
-export function useSamples(shape: QueryShape, enabled: boolean, version: number): Samples {
+export function useSamples(
+  shape: QueryShape,
+  enabled: boolean,
+  version: number,
+  subqueries: ReadonlyMap<string, Load<SubquerySample>> = NO_SUBQUERIES,
+): Samples {
   const [cache, setCache] = useState<ReadonlyMap<string, Load<TableSample | JoinSample | GroupSample | DmlPreview | LimitSample>>>(() => new Map())
   const inflight = useRef(new Set<string>())
   const wanted = requestsFor(shape, version)
-  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited].filter(
+  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain].filter(
     (r): r is Request => !!r,
   )
   const missing = keys.filter((r) => !cache.has(r.key))
@@ -269,5 +328,78 @@ export function useSamples(shape: QueryShape, enabled: boolean, version: number)
     preview: read<DmlPreview>(wanted.preview),
     projected: read<TableSample | JoinSample>(wanted.projected),
     limited: read<LimitSample>(wanted.limited),
+    chain: read<JoinSample>(wanted.chain),
+    subqueries,
   }
+}
+
+const NO_SUBQUERIES: ReadonlyMap<string, Load<SubquerySample>> = new Map()
+
+/**
+ * 서브쿼리를 따로 실행해 본다(인라인 뷰의 컬럼, WHERE의 IN·EXISTS 결과).
+ * useSamples와 같이 입력이 멈춘 뒤에 묻고, 받은 것은 서브쿼리 글자별로 기억한다.
+ */
+export function useSubqueries(sqls: string[], enabled: boolean, version: number): ReadonlyMap<string, Load<SubquerySample>> {
+  const [cache, setCache] = useState<ReadonlyMap<string, Load<SubquerySample>>>(() => new Map())
+  const inflight = useRef(new Set<string>())
+  const key = (sql: string) => `${version}␟${sql}`
+  const unique = [...new Set(sqls)]
+  const missing = unique.filter((sql) => !cache.has(key(sql)))
+  const missingSignature = missing.join('\n␞\n')
+
+  useEffect(() => {
+    if (!enabled || missing.length === 0) return
+    const timer = setTimeout(() => {
+      for (const sql of missing) {
+        const k = key(sql)
+        if (inflight.current.has(k)) continue
+        inflight.current.add(k)
+        sampleSubquery(sql)
+          .then((data) => setCache((prev) => new Map(prev).set(k, { status: 'ready', data })))
+          .catch((e: unknown) =>
+            setCache((prev) => new Map(prev).set(k, { status: 'error', error: e instanceof Error ? e.message : String(e) })),
+          )
+          .finally(() => inflight.current.delete(k))
+      }
+    }, SAMPLE_DELAY_MS)
+    return () => clearTimeout(timer)
+    // missing의 내용은 missingSignature로 대신 비교한다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, missingSignature, version])
+
+  useEffect(() => {
+    setCache((prev) => {
+      const prefix = `${version}␟`
+      const kept = [...prev].filter(([k]) => k.startsWith(prefix))
+      return kept.length === prev.size ? prev : new Map(kept)
+    })
+  }, [version])
+
+  const signature = unique.join('\n␞\n')
+  return useMemo(() => {
+    const out = new Map<string, Load<SubquerySample>>()
+    if (!enabled) return out
+    for (const sql of signature ? signature.split('\n␞\n') : []) out.set(sql, cache.get(`${version}␟${sql}`) ?? LOADING)
+    return out
+  }, [cache, signature, enabled, version])
+}
+
+/** 따로 실행해 볼 서브쿼리: 컬럼을 모르는 인라인 뷰, WHERE 속 상관 없는 서브쿼리 */
+export function subqueriesToRun(shape: QueryShape): string[] {
+  if (shape.state !== 'select') return []
+  const out: string[] = []
+  const slots = [shape.base, ...shape.prior.map((j) => j.table), ...(shape.join ? [shape.join.table] : [])]
+  for (const s of slots) if (s.kind === 'derived' && s.closed) out.push(s.sql)
+  for (const s of slots) if (s.kind === 'table' && s.subquery) out.push(s.subquery)
+  for (const q of shape.where?.subqueries ?? []) if (!q.correlated) out.push(q.sql)
+  return out.slice(0, 6)
+}
+
+/** 실행해 본 인라인 뷰의 컬럼(readShape에 넘긴다) */
+export function derivedColumns(results: ReadonlyMap<string, Load<SubquerySample>>): ReadonlyMap<string, { name: string; type: string }[]> {
+  const out = new Map<string, { name: string; type: string }[]>()
+  for (const [sql, load] of results) {
+    if (load.status === 'ready') out.set(sql, load.data.columns.map((name) => ({ name, type: '' })))
+  }
+  return out
 }

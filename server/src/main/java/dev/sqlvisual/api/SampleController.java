@@ -12,13 +12,23 @@ public class SampleController {
 
     /** where·alias·orderBy는 선택. where가 있으면 통과 여부(keep), orderBy가 있으면 순위(rank)를 함께 준다. */
     /** select는 선택. 있으면 행마다 SELECT 식의 값(values)을 함께 준다. */
-    public record TableRequest(String table, String where, String alias, List<SampleService.OrderItem> orderBy,
-                               List<String> select) {
+    /** subquery가 있으면 테이블 대신 그 서브쿼리(인라인 뷰)에서 고른다. */
+    public record TableRequest(String table, String subquery, String where, String alias,
+                               List<SampleService.OrderItem> orderBy, List<String> select) {
     }
 
-    public record JoinRequest(String left, String right, String leftColumn, String rightColumn,
-                              String where, String leftAlias, String rightAlias,
+    /**
+     * 조인. 왼쪽은 left(또는 leftSubquery)와 그 뒤에 이미 이은 prior, 오른쪽은 이번에 잇는 right(또는 rightSubquery).
+     * on은 사용자가 쓴 ON 조건(USING·NATURAL은 화면에서 같은 뜻의 조건으로 바꿔 보낸다), cross면 조건 없이 모든 짝.
+     * on·cross가 없으면 leftColumn = rightColumn.
+     */
+    public record JoinRequest(String left, String leftSubquery, String leftAlias, List<FromChain.Item> prior,
+                              String right, String rightSubquery, String rightAlias, String on, Boolean cross,
+                              String leftColumn, String rightColumn, String where,
                               List<SampleService.OrderItem> orderBy, List<String> select) {
+    }
+
+    public record SubqueryRequest(String sql) {
     }
 
     private final SampleService service;
@@ -53,12 +63,21 @@ public class SampleController {
 
     @PostMapping("/api/sample/table")
     public SampleService.TableSample table(@RequestBody TableRequest request) {
-        return service.table(request.table(), request.where(), request.alias(), request.orderBy(), request.select());
+        return service.table(request.table(), request.subquery(), request.where(), request.alias(), request.orderBy(),
+                request.select());
+    }
+
+    /** 서브쿼리를 따로 실행한 결과(앞쪽 몇 행과 전체 행 수). IN·EXISTS 서브쿼리와 인라인 뷰를 보여 줄 때 쓴다. */
+    @PostMapping("/api/sample/subquery")
+    public SampleService.SubquerySample subquery(@RequestBody SubqueryRequest request) {
+        return service.subquery(request.sql());
     }
 
     @PostMapping("/api/sample/join")
     public SampleService.JoinSample join(@RequestBody JoinRequest request) {
-        return service.join(request.left(), request.right(), request.leftColumn(), request.rightColumn(),
-                request.where(), request.leftAlias(), request.rightAlias(), request.orderBy(), request.select());
+        return service.join(new SampleService.JoinSpec(request.left(), request.leftSubquery(), request.leftAlias(),
+                request.prior(), request.right(), request.rightSubquery(), request.rightAlias(), request.on(),
+                Boolean.TRUE.equals(request.cross()), request.leftColumn(), request.rightColumn(), request.where(),
+                request.orderBy(), request.select()));
     }
 }

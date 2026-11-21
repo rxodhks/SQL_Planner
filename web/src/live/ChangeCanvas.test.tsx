@@ -33,28 +33,41 @@ const joinSample: JoinSample = {
 }
 
 const table = (tbl: TableInfo, alias: string | null = null): Slot => ({ kind: 'table', table: tbl, alias })
+/** 테스트에서 쓰는 조인: 쓰지 않은 필드는 단순한 ON 조인의 기본값 */
+type JoinLike = Pick<JoinShape, 'kind' | 'table' | 'on' | 'issue'> & Partial<JoinShape>
+const joinOf = (j: JoinLike): JoinShape => ({
+  how: 'ON',
+  call: j.table.kind === 'table' ? (j.table.alias ?? j.table.table.name) : null,
+  cond: j.on ? `o.${j.on.left} = c.${j.on.right}` : null,
+  cross: false,
+  using: [],
+  ...j,
+})
 const select = (
   base: Slot,
-  join: JoinShape | null = null,
+  join: JoinLike | null = null,
   note: string | null = null,
-  where: WhereShape | null = null,
+  where: (Omit<WhereShape, 'subqueries'> & Partial<WhereShape>) | null = null,
   more: {
     order?: OrderShape | null
     picked?: Picked | null
     group?: GroupShape | null
-    output?: OutputShape | null
+    output?: (Omit<OutputShape, 'scalarSubquery'> & Partial<OutputShape>) | null
     distinct?: boolean
     limit?: LimitShape | null
+    prior?: JoinLike[]
   } = {},
 ): QueryShape => ({
   state: 'select',
   base,
-  join,
-  where,
+  baseCall: base.kind === 'table' ? (base.alias ?? base.table.name) : null,
+  prior: (more.prior ?? []).map(joinOf),
+  join: join ? joinOf(join) : null,
+  where: where ? { subqueries: [], ...where } : null,
   order: more.order ?? null,
   picked: more.picked ?? null,
   group: more.group ?? null,
-  output: more.output ?? null,
+  output: more.output ? { scalarSubquery: false, ...more.output } : null,
   distinct: more.distinct ?? false,
   limit: more.limit ?? null,
   note,
@@ -62,7 +75,18 @@ const select = (
 const joined = (kind: JoinKind): QueryShape =>
   select(table(ORDERS, 'o'), { kind, table: table(CUSTOMERS, 'c'), on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null })
 
-const none: Samples = { base: idle, right: idle, join: idle, filtered: idle, grouped: idle, preview: idle, projected: idle, limited: idle }
+const none: Samples = {
+  base: idle,
+  right: idle,
+  join: idle,
+  filtered: idle,
+  grouped: idle,
+  preview: idle,
+  projected: idle,
+  limited: idle,
+  chain: idle,
+  subqueries: new Map(),
+}
 const all: Samples = {
   base: ready(ordersSample),
   right: ready(customersSample),
@@ -72,6 +96,8 @@ const all: Samples = {
   preview: idle,
   projected: idle,
   limited: idle,
+  chain: idle,
+  subqueries: new Map(),
 }
 
 const show = (shape: QueryShape, samples: Samples = none, connected = true) =>
@@ -244,6 +270,7 @@ describe('ChangeCanvas WHERE', () => {
     unsupported: null,
     baseCall: 'o',
     joinCall: null,
+    subqueries: [],
     ...extra,
   })
   const filtered = (keep: boolean[]): Load<TableSample> => ready({ ...ordersSample, keep })
@@ -403,7 +430,7 @@ describe('ChangeCanvas ORDER BY', () => {
   })
 
   it('WHERE와 함께면 남은 행만 순서대로', () => {
-    const where: WhereShape = { text: 'o.ORDER_ID > 1001', complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: null }
+    const where: WhereShape = { text: 'o.ORDER_ID > 1001', complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: null, subqueries: [] }
     show(select(table(ORDERS, 'o'), null, null, where, { order: o() }), withOrder(ready({ ...ordersSample, keep: [false, true, true], rank: [2, 1, 0] })))
     expect(rowsOf('ORDERS 대표 행').map((r) => cells(r)[0])).toEqual(['1003', '1002'])
     expect(screen.getByText('대표 행 3개 중 1개가 조건에 맞지 않아 빠졌습니다')).toBeInTheDocument()
@@ -524,7 +551,7 @@ describe('ChangeCanvas GROUP BY', () => {
   })
 
   it('WHERE와 함께면 조건에 맞는 행만 모았다고 알린다', () => {
-    const where: WhereShape = { text: 'o.ORDER_ID > 1', complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: null }
+    const where: WhereShape = { text: 'o.ORDER_ID > 1', complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: null, subqueries: [] }
     show(select(table(ORDERS, 'o'), null, null, where, { group: g() }), { ...withGroup(ready(grouped)), filtered: ready({ ...ordersSample, keep: [false, true, true] }) })
     expect(screen.getByText('WHERE 조건에 맞는 행만 그룹으로 모았습니다')).toBeInTheDocument()
     expect(screen.queryByText(/조건에 맞지 않아 빠졌습니다/)).not.toBeInTheDocument()
@@ -634,6 +661,7 @@ describe('ChangeCanvas SELECT 결과(계산 컬럼)', () => {
     unsupported: null,
     call: 'o',
     joinCall: null,
+    scalarSubquery: false,
     ...more,
   })
   const calc = out([
@@ -717,6 +745,7 @@ describe('ChangeCanvas DISTINCT', () => {
     unsupported: null,
     call: 'o',
     joinCall: null,
+    scalarSubquery: false,
   }
   const groups: GroupSample = {
     left: { table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'] },
@@ -763,6 +792,7 @@ describe('ChangeCanvas 행 개수 제한', () => {
     unsupported: null,
     call: 'o',
     joinCall: null,
+    scalarSubquery: false,
   }
   const lim = (extra: Partial<LimitShape> = {}): LimitShape => ({ count: 2, offset: 0, syntax: 'FETCH', complete: true, issue: null, ...extra })
   const order: OrderShape = { text: 'o.ORDER_ID DESC', items: [{ expr: 'o.ORDER_ID', dir: 'DESC', nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null }
@@ -869,9 +899,141 @@ describe('ChangeCanvas WHERE의 ROWNUM', () => {
       unsupported: 'ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다',
       baseCall: 'o',
       joinCall: null,
+      subqueries: [],
     }
     show(select(table(ORDERS, 'o'), null, null, where), { ...none, base: ready(ordersSample) })
     expect(screen.getByText('ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다')).toBeInTheDocument()
     expect(screen.queryByText('조건에 맞는 행을 고르는 중')).toBeNull()
   })
 })
+
+describe('ChangeCanvas: JOIN 종류', () => {
+  it('CROSS JOIN은 모든 조합이라고 알리고 결과 이름도 CROSS JOIN', () => {
+    show(select(table(ORDERS, 'o'), { kind: 'INNER', how: 'CROSS', table: table(CUSTOMERS, 'c'), on: null, cond: null, cross: true, issue: null }), all)
+    expect(screen.getByRole('table', { name: '합쳐진 테이블 CROSS JOIN 결과' })).toBeInTheDocument()
+    expect(screen.getByText(/CROSS JOIN: 조건 없이 왼쪽의 모든 행이/)).toBeInTheDocument()
+    expect(screen.queryByText('ON 조건 입력 대기')).toBeNull()
+  })
+
+  it('AND로 이은 조건은 DB가 판정했다고 알린다', () => {
+    show(select(table(ORDERS, 'o'), { kind: 'INNER', table: table(CUSTOMERS, 'c'), on: null, cond: "o.CUSTOMER_ID = c.CUSTOMER_ID AND c.NAME = 'a'", issue: null }), all)
+    expect(screen.getByText('ON 조건을 DB가 행 쌍마다 판정해 짝을 정했습니다')).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' })).toBeInTheDocument()
+  })
+
+  it('USING은 합쳐지는 컬럼을 알린다', () => {
+    show(
+      select(table(ORDERS, 'o'), {
+        kind: 'LEFT',
+        how: 'USING',
+        table: table(CUSTOMERS, 'c'),
+        on: null,
+        cond: 'o.CUSTOMER_ID = c.CUSTOMER_ID',
+        using: [{ name: 'CUSTOMER_ID', expr: 'COALESCE(o.CUSTOMER_ID, c.CUSTOMER_ID)' }],
+        issue: null,
+      }),
+      all,
+    )
+    expect(screen.getByText(/USING \(CUSTOMER_ID\): 두 쪽의 CUSTOMER_ID 값이 같은 행끼리/)).toBeInTheDocument()
+  })
+
+  it('USING을 쓰는 중이면 USING 대기', () => {
+    show(select(table(ORDERS, 'o'), { kind: 'INNER', how: 'USING', table: table(CUSTOMERS, 'c'), on: null, issue: null }), { ...none, base: ready(ordersSample), right: ready(customersSample) })
+    expect(screen.getByText('USING (컬럼) 입력 대기')).toBeInTheDocument()
+  })
+
+  it('같은 테이블을 두 번 부르면 셀프 조인이라고 알린다', () => {
+    show(select(table(ORDERS, 'a'), { kind: 'INNER', table: table(ORDERS, 'b'), on: null, cond: 'a.CUSTOMER_ID = b.CUSTOMER_ID', issue: null }), all)
+    expect(screen.getByText('셀프 조인: ORDERS을(를) a, b(으)로 여러 번 불러 서로 잇습니다')).toBeInTheDocument()
+  })
+
+  it('셋 이상: 앞에서 이은 결과가 왼쪽에 놓인다', () => {
+    const ITEMS = t('ITEMS', 'ORDER_ID', 'ITEM')
+    const chain: JoinSample = {
+      left: { table: 'ORDERS ⋈ CUSTOMERS', columns: ['ORDER_ID', 'CUSTOMER_ID', 'CUSTOMER_ID', 'NAME'] },
+      right: { table: 'ITEMS', columns: ['ORDER_ID', 'ITEM'] },
+      matched: [{ left: [1001, 'C01', 'C01', '김하늘'], right: [1001, 'pen'] }],
+      leftOnly: [[1002, 'C02', 'C02', '이도윤']],
+      rightOnly: [],
+    }
+    const first: JoinLike = { kind: 'INNER', table: table(CUSTOMERS, 'c'), on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null }
+    const shape = select(table(ORDERS, 'o'), { kind: 'INNER', table: table(ITEMS, 'i'), on: { left: 'ORDER_ID', right: 'ORDER_ID' }, cond: 'i.ORDER_ID = o.ORDER_ID', issue: null }, null, null, { prior: [first] })
+    show(shape, { ...none, right: ready({ table: 'ITEMS', columns: ['ORDER_ID', 'ITEM'], rows: [[1001, 'pen']] }), join: ready(chain) })
+    const left = screen.getByRole('table', { name: 'ORDERS ⋈ CUSTOMERS 앞에서 이은 결과' })
+    expect(within(left).getAllByRole('row')).toHaveLength(3)
+    expect(screen.getByText('앞에서 이은 결과(ORDERS ⋈ CUSTOMERS)에 ITEMS을(를) INNER JOIN으로 잇습니다')).toBeInTheDocument()
+    expect(screen.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' })).toBeInTheDocument()
+  })
+
+  it('셋 이상에서 마지막 조건을 쓰는 중이면 앞 조인의 결과를 왼쪽에 둔다', () => {
+    const ITEMS = t('ITEMS', 'ORDER_ID', 'ITEM')
+    const first: JoinLike = { kind: 'INNER', table: table(CUSTOMERS, 'c'), on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null }
+    const shape = select(table(ORDERS, 'o'), { kind: 'INNER', table: table(ITEMS, 'i'), on: null, issue: null }, null, null, { prior: [first] })
+    show(shape, { ...none, chain: ready(joinSample), right: ready({ table: 'ITEMS', columns: ['ORDER_ID', 'ITEM'], rows: [[1001, 'pen']] }) })
+    const left = screen.getByRole('table', { name: 'ORDERS ⋈ CUSTOMERS 앞에서 이은 결과' })
+    // INNER: 짝 있는 두 행만
+    expect(within(left).getAllByRole('row')).toHaveLength(3)
+    expect(screen.getByText('ON 조건 입력 대기')).toBeInTheDocument()
+  })
+})
+
+describe('ChangeCanvas: 인라인 뷰와 서브쿼리', () => {
+  it('인라인 뷰를 실행하는 동안 자리를 보여 주고, 실행하면 테이블처럼 그린다', () => {
+    const sql = 'SELECT CUSTOMER_ID, COUNT(*) AS N FROM orders GROUP BY CUSTOMER_ID'
+    show(select({ kind: 'derived', sql, alias: 'v', closed: true }), { ...none, subqueries: new Map([[sql, { status: 'loading' }]]) })
+    expect(screen.getByText('인라인 뷰 실행 중')).toBeInTheDocument()
+    const view: Slot = { kind: 'table', table: { name: 'v', columns: [{ name: 'CUSTOMER_ID', type: '' }, { name: 'N', type: '' }] }, alias: 'v', subquery: sql }
+    show(select(view), {
+      ...none,
+      base: ready({ table: 'v', columns: ['CUSTOMER_ID', 'N'], rows: [['C01', 2]] }),
+      subqueries: new Map([[sql, ready({ columns: ['CUSTOMER_ID', 'N'], rows: [['C01', 2]], total: 3 })]]),
+    })
+    expect(screen.getByRole('table', { name: '인라인 뷰 대표 행' })).toBeInTheDocument()
+    expect(screen.getByText('인라인 뷰: FROM 속 서브쿼리를 DB가 먼저 실행한 결과(전체 3행)를 테이블처럼 씁니다')).toBeInTheDocument()
+  })
+
+  it('실행할 수 없는 인라인 뷰는 이유를 보인다', () => {
+    const sql = 'SELECT nope FROM orders'
+    show(select({ kind: 'derived', sql, alias: 'v', closed: true }), { ...none, subqueries: new Map([[sql, { status: 'error', error: 'Column "NOPE" not found' }]]) })
+    expect(screen.getByText('인라인 뷰를 실행할 수 없습니다: Column "NOPE" not found')).toBeInTheDocument()
+  })
+
+  it('IN 서브쿼리는 DB가 먼저 실행한 결과를 보여 준다', () => {
+    const sql = 'SELECT CUSTOMER_ID FROM customers'
+    const where: WhereShape = {
+      text: `o.CUSTOMER_ID IN (${sql})`,
+      complete: true,
+      blocked: null,
+      unsupported: null,
+      baseCall: 'o',
+      joinCall: null,
+      subqueries: [{ sql, role: 'IN', correlated: false }],
+    }
+    show(select(table(ORDERS, 'o'), null, null, where), {
+      ...none,
+      base: ready(ordersSample),
+      filtered: ready({ ...ordersSample, keep: [true, true, false] }),
+      subqueries: new Map([[sql, ready({ columns: ['CUSTOMER_ID'], rows: [['C01'], ['C02']], total: 2 })]]),
+    })
+    const box = screen.getByRole('table', { name: 'IN 서브쿼리 결과' })
+    expect(within(box).getAllByRole('row')).toHaveLength(3)
+    expect(screen.getByText('IN (서브쿼리): DB가 서브쿼리를 먼저 실행한 결과 2행 중 하나와 같은 값을 가진 행만 남습니다')).toBeInTheDocument()
+    expect(screen.getByText('대표 행 3개 중 1개가 조건에 맞지 않아 빠졌습니다')).toBeInTheDocument()
+  })
+
+  it('상관 서브쿼리는 따로 실행하지 않고 행마다 다시 실행한다고 알린다', () => {
+    const where: WhereShape = {
+      text: 'EXISTS (SELECT 1 FROM customers c WHERE c.CUSTOMER_ID = o.CUSTOMER_ID)',
+      complete: true,
+      blocked: null,
+      unsupported: null,
+      baseCall: 'o',
+      joinCall: null,
+      subqueries: [{ sql: 'SELECT 1 FROM customers c WHERE c.CUSTOMER_ID = o.CUSTOMER_ID', role: 'EXISTS', correlated: true }],
+    }
+    show(select(table(ORDERS, 'o'), null, null, where), { ...none, base: ready(ordersSample) })
+    expect(screen.getByText(/상관 서브쿼리\(EXISTS\): 바깥 행마다 그 행의 값을 넣어 다시 실행합니다/)).toBeInTheDocument()
+    expect(screen.queryByRole('table', { name: /서브쿼리 결과/ })).toBeNull()
+  })
+})
+

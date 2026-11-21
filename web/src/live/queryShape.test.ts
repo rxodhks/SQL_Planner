@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TableInfo } from '../api'
-import { readShape, type QueryShape } from './queryShape'
+import { joinReady, readShape, type QueryShape } from './queryShape'
 
 const t = (name: string, ...cols: string[]): TableInfo => ({ name, columns: cols.map((c) => ({ name: c, type: 'VARCHAR' })) })
 const ORDERS = t('ORDERS', 'ORDER_ID', 'CUSTOMER_ID', 'AMOUNT')
@@ -43,7 +43,7 @@ describe('readShape: 입력 상태표', () => {
   it('LEFT JOIN만 쓰면 조인할 테이블 자리가 열린다', () => {
     const s = base('SELECT * FROM orders o LEFT JOIN')
     expect(s.base).toEqual({ kind: 'table', table: ORDERS, alias: 'o' })
-    expect(s.join).toEqual({ kind: 'LEFT', table: { kind: 'waiting' }, on: null, issue: null })
+    expect(s.join).toMatchObject({ kind: 'LEFT', how: 'ON', table: { kind: 'waiting' }, on: null, cond: null, issue: null })
   })
 
   it('LEFT만 쓴 상태는 아직 조인이 아니다', () => {
@@ -52,7 +52,7 @@ describe('readShape: 입력 상태표', () => {
 
   it('LEFT JOIN customers → 조인 테이블이 들어오고 ON을 기다린다', () => {
     const s = base('SELECT * FROM orders o LEFT JOIN customers c')
-    expect(s.join).toEqual({ kind: 'LEFT', table: { kind: 'table', table: CUSTOMERS, alias: 'c' }, on: null, issue: null })
+    expect(s.join).toMatchObject({ kind: 'LEFT', table: { kind: 'table', table: CUSTOMERS, alias: 'c' }, call: 'c', on: null, cond: null, issue: null })
   })
 
   it('ON 조건이 완성되면 양쪽 컬럼을 실제 이름으로 준다', () => {
@@ -156,43 +156,6 @@ describe('readShape: 문장과 주석', () => {
 })
 
 describe('readShape: 아직 시각화하지 않는 부분', () => {
-  it('FROM 서브쿼리', () => {
-    const s = base('SELECT * FROM (SELECT * FROM orders) q')
-    expect(s.base).toEqual({ kind: 'none' })
-    expect(s.note).toBe('서브쿼리 부분은 아직 시각화하지 않습니다')
-  })
-
-  it('쉼표 조인은 기준 테이블까지만', () => {
-    const s = base('SELECT * FROM orders o, customers c')
-    expect(s.base).toMatchObject({ table: ORDERS })
-    expect(s.join).toBeNull()
-    expect(s.note).toBe('쉼표로 잇는 조인 부분은 아직 시각화하지 않습니다')
-  })
-
-  it('두 번째 JOIN부터는 안내만', () => {
-    const s = base('SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id JOIN sales s ON s.id = o.order_id')
-    expect(s.join?.on).toEqual({ left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' })
-    expect(s.note).toBe('두 번째 JOIN 부분은 아직 시각화하지 않습니다')
-  })
-
-  it('AND나 = 아닌 조건', () => {
-    const and = base('SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id AND c.name = \'a\'')
-    expect(and.join?.on).toBeNull()
-    expect(and.note).toBe('여러 조건이나 = 아닌 조건 부분은 아직 시각화하지 않습니다')
-    const gt = base('SELECT * FROM orders o JOIN customers c ON o.amount > c.customer_id')
-    expect(gt.join?.on).toBeNull()
-    expect(gt.note).toBe('여러 조건이나 = 아닌 조건 부분은 아직 시각화하지 않습니다')
-  })
-
-  it('USING과 CROSS JOIN', () => {
-    const using = base('SELECT * FROM orders JOIN customers USING (customer_id)')
-    expect(using.join?.on).toBeNull()
-    expect(using.note).toBe('USING 부분은 아직 시각화하지 않습니다')
-    const cross = base('SELECT * FROM orders CROSS JOIN customers')
-    expect(cross.join).toBeNull()
-    expect(cross.note).toBe('CROSS JOIN 부분은 아직 시각화하지 않습니다')
-  })
-
   it('GROUP BY 없이 쓴 HAVING은 안내하되 조인은 그대로', () => {
     const s = base('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id HAVING COUNT(*) > 1')
     expect(s.join?.on).toEqual({ left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' })
@@ -247,7 +210,7 @@ describe('readShape: WHERE', () => {
   })
 
   it('WHERE만 쓰면 조건 대기', () => {
-    expect(where('SELECT * FROM orders o WHERE')).toEqual({ text: '', complete: false, blocked: null, unsupported: null, baseCall: 'o', joinCall: null })
+    expect(where('SELECT * FROM orders o WHERE')).toEqual({ text: '', complete: false, blocked: null, unsupported: null, baseCall: 'o', joinCall: null, subqueries: [] })
   })
 
   it('조건 원문과 테이블을 부르는 이름', () => {
@@ -258,6 +221,7 @@ describe('readShape: WHERE', () => {
       unsupported: null,
       baseCall: 'o',
       joinCall: null,
+      subqueries: [],
     })
     const j = where('SELECT * FROM orders LEFT JOIN customers c ON orders.customer_id = c.customer_id WHERE c.city IS NULL')
     expect(j).toMatchObject({ text: 'c.city IS NULL', complete: true, baseCall: 'orders', joinCall: 'c' })
@@ -616,6 +580,7 @@ describe('readShape: SELECT 결과 컬럼(계산 컬럼·CASE·함수)', () => {
       unsupported: null,
       call: 'orders',
       joinCall: null,
+      scalarSubquery: false,
     })
   })
 
@@ -751,3 +716,204 @@ describe('readShape: 행 개수 제한', () => {
     expect(d.note).toBe('DISTINCT와 함께 쓴 행 개수 제한 부분은 아직 시각화하지 않습니다')
   })
 })
+
+describe('readShape: JOIN 종류', () => {
+  it('ON 조건은 쓴 그대로 DB에 보낼 조건이 된다', () => {
+    const s = base('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id')
+    expect(s.join).toMatchObject({ how: 'ON', cond: 'o.customer_id = c.customer_id', cross: false, call: 'c' })
+    expect(s.baseCall).toBe('o')
+    expect(s.prior).toEqual([])
+  })
+
+  it('AND로 이은 조건, = 아닌 조건도 그대로 보낸다(강조할 두 컬럼은 없다)', () => {
+    const and = base("SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id AND c.name = 'a'")
+    expect(and.join).toMatchObject({ cond: "o.customer_id = c.customer_id AND c.name = 'a'", on: null, issue: null })
+    expect(and.note).toBeNull()
+    const gt = base('SELECT * FROM orders o JOIN customers c ON o.amount > c.customer_id')
+    expect(gt.join).toMatchObject({ cond: 'o.amount > c.customer_id', on: null })
+    const between = base('SELECT * FROM orders o JOIN customers c ON o.amount BETWEEN 1 AND')
+    expect(between.join?.cond).toBeNull()
+  })
+
+  it('컬럼과 값의 비교도 조건이 된다', () => {
+    expect(base("SELECT * FROM orders o JOIN customers c ON c.name = 'a'").join).toMatchObject({ cond: "c.name = 'a'", on: null })
+  })
+
+  it('조건 속 이름이 맞지 않으면 이유', () => {
+    const s = base('SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id AND c.nam = 1')
+    expect(s.join?.cond).toBeNull()
+    expect(s.join?.issue).toBeNull()
+    const bad = base('SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id AND c.zzz = 1')
+    expect(bad.join?.issue).toBe('CUSTOMERS에 zzz 컬럼이 없습니다')
+  })
+
+  it('데이터를 바꿀 수 있는 단어는 조건으로 보내지 않는다', () => {
+    const s = base('SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id AND NEXTVAL(1) = 1')
+    expect(s.join?.cond).toBeNull()
+    expect(s.note).toContain('NEXTVAL')
+  })
+
+  it('CROSS JOIN은 조건 없이 모든 조합', () => {
+    const s = base('SELECT * FROM orders o CROSS JOIN customers c')
+    expect(s.join).toMatchObject({ how: 'CROSS', kind: 'INNER', cross: true, cond: null, table: { table: CUSTOMERS } })
+    expect(joinReady(s.join)).toBe(true)
+    expect(s.note).toBeNull()
+  })
+
+  it('쉼표로 이은 테이블도 모든 조합(WHERE가 걸러 낸다)', () => {
+    const s = base('SELECT * FROM orders o, customers c WHERE o.customer_id = c.customer_id')
+    expect(s.join).toMatchObject({ how: 'COMMA', cross: true, call: 'c' })
+    expect(s.where).toMatchObject({ text: 'o.customer_id = c.customer_id', complete: true, joinCall: 'c' })
+  })
+
+  it('USING은 같은 뜻의 = 조건으로 바꾸고 합쳐지는 컬럼을 기억한다', () => {
+    const s = base('SELECT * FROM orders o JOIN customers c USING (customer_id)')
+    expect(s.join).toMatchObject({
+      how: 'USING',
+      cond: 'o.CUSTOMER_ID = c.CUSTOMER_ID',
+      using: [{ name: 'CUSTOMER_ID', expr: 'COALESCE(o.CUSTOMER_ID, c.CUSTOMER_ID)' }],
+    })
+    expect(base('SELECT * FROM orders o JOIN customers c USING (customer_id').join?.cond).toBeNull()
+    expect(base('SELECT * FROM orders o JOIN customers c USING (name)').join?.issue).toBe('name 컬럼이 앞 테이블에 없습니다')
+  })
+
+  it('USING으로 합친 컬럼을 한정자 없이 쓰면 DB에 보낼 때 COALESCE로 바꾼다', () => {
+    const s = base("SELECT customer_id, o.amount FROM orders o LEFT JOIN customers c USING (customer_id) WHERE customer_id <> 'x' ORDER BY customer_id")
+    expect(s.where?.text).toBe("COALESCE(o.CUSTOMER_ID, c.CUSTOMER_ID) <> 'x'")
+    expect(s.order?.items[0].expr).toBe('COALESCE(o.CUSTOMER_ID, c.CUSTOMER_ID)')
+    expect(s.output?.items[0]).toEqual({ expr: 'COALESCE(o.CUSTOMER_ID, c.CUSTOMER_ID)', label: 'customer_id', computed: false })
+    expect(s.output?.items[1].expr).toBe('o.amount')
+  })
+
+  it('USING이 있으면 *에서 합친 컬럼은 맨 앞에 한 번만', () => {
+    const s = base('SELECT * FROM orders o JOIN customers c USING (customer_id)')
+    expect(s.output?.items.map((i) => i.label)).toEqual(['CUSTOMER_ID', 'ORDER_ID', 'AMOUNT', 'NAME'])
+  })
+
+  it('NATURAL JOIN은 이름이 같은 컬럼끼리', () => {
+    const s = base('SELECT * FROM orders NATURAL LEFT JOIN customers')
+    expect(s.join).toMatchObject({ how: 'NATURAL', kind: 'LEFT', cond: 'orders.CUSTOMER_ID = customers.CUSTOMER_ID', cross: false })
+    const none = base('SELECT * FROM orders NATURAL JOIN "My Table"')
+    expect(none.join).toMatchObject({ how: 'NATURAL', cross: true, cond: null })
+  })
+
+  it('같은 테이블을 별칭 둘로(셀프 조인)', () => {
+    const s = base('SELECT * FROM orders a JOIN orders b ON a.customer_id = b.customer_id AND a.order_id < b.order_id')
+    expect(s.base).toMatchObject({ table: ORDERS, alias: 'a' })
+    expect(s.join).toMatchObject({ table: { table: ORDERS, alias: 'b' }, cond: 'a.customer_id = b.customer_id AND a.order_id < b.order_id' })
+    const simple = base('SELECT * FROM orders a JOIN orders b ON a.customer_id = b.order_id')
+    expect(simple.join?.on).toEqual({ left: 'CUSTOMER_ID', right: 'ORDER_ID' })
+  })
+
+  it('셋 이상: 앞의 조인은 prior, 마지막 조인은 join', () => {
+    const s = base('SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id LEFT JOIN sales s ON s.id = o.order_id')
+    expect(s.prior).toHaveLength(1)
+    expect(s.prior[0]).toMatchObject({ table: { table: CUSTOMERS }, call: 'c', cond: 'o.customer_id = c.customer_id' })
+    expect(s.join).toMatchObject({ kind: 'LEFT', table: { table: SALES }, call: 's', cond: 's.id = o.order_id', on: { left: 'ORDER_ID', right: 'id' } })
+    expect(s.note).toBeNull()
+  })
+
+  it('셋째 테이블의 조건은 앞의 모든 테이블 이름을 쓸 수 있다', () => {
+    const s = base('SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id JOIN sales s ON s.customer_id = x.id')
+    expect(s.join?.issue).toBe('x라는 테이블이나 별칭이 없습니다 (o, c, s 중에서 쓰세요)')
+  })
+
+  it('셋째 테이블을 쓰는 중', () => {
+    const s = base('SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id JOIN sa')
+    expect(s.prior[0].cond).toBe('o.customer_id = c.customer_id')
+    expect(s.join?.table).toEqual({ kind: 'typing', text: 'sa' })
+  })
+
+  it('SELECT에서 가운데 테이블의 컬럼도 고른 것으로 센다', () => {
+    const s = base('SELECT c.name, s.id FROM orders o JOIN customers c ON o.customer_id = c.customer_id JOIN sales s ON s.id = o.order_id')
+    expect(s.picked).toEqual({ base: [], prior: [['NAME']], join: ['id'] })
+  })
+
+  it('(+) 바깥 조인 표기는 아직 미리 보지 않는다', () => {
+    const s = base('SELECT * FROM orders o, customers c WHERE o.customer_id = c.customer_id(+)')
+    expect(s.where?.unsupported).toContain('(+)')
+  })
+})
+
+describe('readShape: 인라인 뷰(FROM 속 서브쿼리)', () => {
+  const sub = 'SELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id'
+
+  it('컬럼을 모르면 derived 자리로 둔다', () => {
+    const s = base(`SELECT * FROM (${sub}) v WHERE v.n > 1`)
+    expect(s.base).toEqual({ kind: 'derived', sql: sub, alias: 'v', closed: true })
+    expect(s.baseCall).toBe('v')
+    expect(s.where).toMatchObject({ text: 'v.n > 1', complete: true })
+    expect(s.note).toBeNull()
+  })
+
+  it('괄호를 닫기 전', () => {
+    expect(base('SELECT * FROM (SELECT * FROM orders').base).toMatchObject({ kind: 'derived', closed: false })
+  })
+
+  it('DB가 알려 준 컬럼이 있으면 테이블처럼 쓴다', () => {
+    const cols = [{ name: 'CUSTOMER_ID', type: '' }, { name: 'N', type: '' }]
+    const sql = `SELECT * FROM (${sub}) v JOIN customers c ON c.customer_id = v.customer_id`
+    const s = readShape(sql, sql.length, tables, new Map([[sub, cols]]))
+    if (s.state !== 'select') throw new Error('select가 아님')
+    expect(s.base).toEqual({ kind: 'table', table: { name: 'v', columns: cols }, alias: 'v', subquery: sub })
+    expect(s.join).toMatchObject({ cond: 'c.customer_id = v.customer_id', on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' } })
+  })
+
+  it('조인할 쪽이 인라인 뷰여도', () => {
+    const s = base(`SELECT * FROM customers c JOIN (${sub}) v ON v.customer_id = c.customer_id`)
+    expect(s.join?.table).toEqual({ kind: 'derived', sql: sub, alias: 'v', closed: true })
+    expect(s.join?.call).toBe('v')
+  })
+
+  it('SELECT 아닌 괄호는 안내만', () => {
+    expect(base('SELECT * FROM (orders) o').note).toBe('FROM 괄호 부분은 아직 시각화하지 않습니다')
+  })
+})
+
+describe('readShape: WHERE 속 서브쿼리', () => {
+  const subs = (sql: string) => base(sql).where?.subqueries
+
+  it('IN·NOT IN·EXISTS·비교 자리를 안다', () => {
+    expect(subs('SELECT * FROM orders o WHERE o.customer_id IN (SELECT customer_id FROM customers WHERE name = \'a\')')).toEqual([
+      { sql: "SELECT customer_id FROM customers WHERE name = 'a'", role: 'IN', correlated: false },
+    ])
+    expect(subs('SELECT * FROM orders o WHERE o.customer_id NOT IN (SELECT customer_id FROM customers)')?.[0].role).toBe('NOT IN')
+    expect(subs('SELECT * FROM orders o WHERE o.amount > (SELECT AVG(amount) FROM orders)')?.[0]).toMatchObject({ role: 'SCALAR', correlated: false })
+    expect(subs('SELECT * FROM orders o WHERE o.amount > ALL (SELECT amount FROM orders)')?.[0].role).toBe('ALL')
+  })
+
+  it('바깥 테이블을 부르면 상관 서브쿼리', () => {
+    const s = subs('SELECT * FROM customers c WHERE EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id)')
+    expect(s).toEqual([{ sql: 'SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id', role: 'EXISTS', correlated: true }])
+    const notEx = subs('SELECT * FROM customers c WHERE NOT EXISTS (SELECT 1 FROM orders o WHERE o.customer_id = c.customer_id)')
+    expect(notEx?.[0].role).toBe('NOT EXISTS')
+  })
+
+  it('안쪽에서 같은 이름을 다시 정의하면 상관이 아니다', () => {
+    const s = subs('SELECT * FROM orders o WHERE o.customer_id IN (SELECT o.customer_id FROM orders o WHERE o.amount > 1)')
+    expect(s?.[0].correlated).toBe(false)
+  })
+
+  it('괄호를 닫기 전에는 없다', () => {
+    expect(subs('SELECT * FROM orders o WHERE o.customer_id IN (SELECT customer_id FROM customers')).toEqual([])
+  })
+
+  it('조건은 그대로 DB에 보낸다', () => {
+    expect(base('SELECT * FROM orders o WHERE o.customer_id IN (SELECT customer_id FROM customers)').where).toMatchObject({
+      text: 'o.customer_id IN (SELECT customer_id FROM customers)',
+      complete: true,
+      unsupported: null,
+    })
+  })
+})
+
+describe('readShape: SELECT 속 서브쿼리', () => {
+  it('스칼라 서브쿼리 안의 COUNT는 바깥을 집계로 만들지 않는다', () => {
+    const s = base('SELECT c.name, (SELECT COUNT(*) FROM orders o WHERE o.customer_id = c.customer_id) AS cnt FROM customers c')
+    expect(s.group).toBeNull()
+    expect(s.output).toMatchObject({ scalarSubquery: true })
+    expect(s.output?.items[1]).toMatchObject({ label: 'cnt', computed: true })
+    expect(s.picked).toEqual({ base: ['NAME'], join: [] })
+  })
+})
+

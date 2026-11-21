@@ -28,7 +28,7 @@ import { useSavedLayout } from './layoutStorage'
 import ChangeCanvas from './live/ChangeCanvas'
 import { onExample } from './sqlBuilders'
 import { readShape } from './live/queryShape'
-import { useSamples } from './live/useSamples'
+import { derivedColumns, subqueriesToRun, useSamples, useSubqueries } from './live/useSamples'
 
 export default function App() {
   const [session, setSession] = useState<SessionState>({ connected: false })
@@ -83,8 +83,16 @@ export default function App() {
   const groups = useMemo(() => connectedGroups((tables ?? []).map((t) => t.name), relations), [tables, relations])
 
   // 입력하는 대로 캔버스가 바뀐다. 구조는 즉시 읽고, 값은 대표 행 API로 채운다.
-  const shape = useMemo(() => readShape(sqlText, selection.to, tables ?? []), [sqlText, selection.to, tables])
-  const samples = useSamples(shape, session.connected && tables !== null, dataVersion)
+  // 인라인 뷰·WHERE 속 서브쿼리는 먼저 따로 실행해 본다. 인라인 뷰의 컬럼을 알면 테이블처럼 다시 읽는다.
+  const canSample = session.connected && tables !== null
+  const firstShape = useMemo(() => readShape(sqlText, selection.to, tables ?? []), [sqlText, selection.to, tables])
+  const subqueries = useSubqueries(subqueriesToRun(firstShape), canSample, dataVersion)
+  const derived = useMemo(() => derivedColumns(subqueries), [subqueries])
+  const shape = useMemo(
+    () => (derived.size > 0 ? readShape(sqlText, selection.to, tables ?? [], derived) : firstShape),
+    [derived, firstShape, sqlText, selection.to, tables],
+  )
+  const samples = useSamples(shape, canSample, dataVersion, subqueries)
   const joinOnExample = useMemo(() => {
     if (shape.state !== 'select' || shape.base.kind !== 'table' || shape.join?.table.kind !== 'table') return null
     const named = (slot: { table: { name: string }; alias: string | null }) => ({ name: slot.table.name, alias: slot.alias })

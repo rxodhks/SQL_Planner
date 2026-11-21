@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import type { TableInfo } from '../api'
 import type { DmlShape, GroupShape, LimitShape, OrderShape, OutputShape, QueryShape } from './queryShape'
-import { useSamples, SAMPLE_DELAY_MS } from './useSamples'
+import { derivedColumns, subqueriesToRun, useSamples, useSubqueries, SAMPLE_DELAY_MS } from './useSamples'
 
 vi.mock('../api')
 
@@ -14,6 +14,8 @@ const CUSTOMERS = t('CUSTOMERS', 'CUSTOMER_ID', 'NAME')
 const only = (table: TableInfo): QueryShape => ({
   state: 'select',
   base: { kind: 'table', table, alias: null },
+  baseCall: null,
+  prior: [],
   join: null,
   where: null,
   order: null,
@@ -27,7 +29,19 @@ const only = (table: TableInfo): QueryShape => ({
 const joined: QueryShape = {
   state: 'select',
   base: { kind: 'table', table: ORDERS, alias: 'o' },
-  join: { kind: 'LEFT', table: { kind: 'table', table: CUSTOMERS, alias: 'c' }, on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' }, issue: null },
+  baseCall: 'o',
+  prior: [],
+  join: {
+    kind: 'LEFT',
+    how: 'ON',
+    table: { kind: 'table', table: CUSTOMERS, alias: 'c' },
+    call: 'c',
+    on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' },
+    cond: 'o.CUSTOMER_ID = c.CUSTOMER_ID',
+    cross: false,
+    using: [],
+    issue: null,
+  },
   where: null,
   order: null,
   picked: null,
@@ -104,7 +118,7 @@ describe('useSamples', () => {
     const { result } = renderHook(() => useSamples(joined, true, 0))
     act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
     await flush()
-    expect(api.sampleJoin).toHaveBeenCalledWith({ left: 'ORDERS', right: 'CUSTOMERS', leftColumn: 'CUSTOMER_ID', rightColumn: 'CUSTOMER_ID' })
+    expect(api.sampleJoin).toHaveBeenCalledWith({ left: 'ORDERS', leftAlias: 'o', right: 'CUSTOMERS', rightAlias: 'c', on: 'o.CUSTOMER_ID = c.CUSTOMER_ID' })
     expect(result.current.join).toEqual({ status: 'ready', data: join })
     expect(result.current.right).toEqual({ status: 'ready', data: sample('CUSTOMERS') })
   })
@@ -139,7 +153,7 @@ describe('useSamples', () => {
     vi.mocked(api.sampleTable).mockImplementation(async (name, filter) => ({ ...sample(name), keep: filter ? [true] : null }))
     const whereShape = (text: string, complete: boolean): QueryShape => ({
       ...only(ORDERS),
-      where: { text, complete, blocked: null, unsupported: null, baseCall: 'o', joinCall: null },
+      where: { text, complete, blocked: null, unsupported: null, baseCall: 'o', joinCall: null, subqueries: [] },
     } as QueryShape)
     const { result, rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), {
       initialProps: { shape: whereShape('o.ORDER_ID >', false) },
@@ -158,8 +172,8 @@ describe('useSamples', () => {
   it('judges the joined rows when the join is complete, and waits for ON otherwise', async () => {
     vi.mocked(api.sampleJoin).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: { table: 'CUSTOMERS', columns: [] }, matched: [], leftOnly: [], rightOnly: [] })
     const withWhere = (shape: QueryShape): QueryShape =>
-      ({ ...shape, where: { text: "c.NAME = 'a'", complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: 'c' } }) as QueryShape
-    const pending = withWhere({ ...joined, join: { ...(joined as { join: object }).join, on: null } } as QueryShape)
+      ({ ...shape, where: { text: "c.NAME = 'a'", complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: 'c', subqueries: [] } }) as QueryShape
+    const pending = withWhere({ ...joined, join: { ...(joined as { join: object }).join, on: null, cond: null } } as QueryShape)
     const { result, rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), { initialProps: { shape: pending } })
     act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
     await flush()
@@ -170,8 +184,7 @@ describe('useSamples', () => {
     expect(api.sampleJoin).toHaveBeenCalledWith({
       left: 'ORDERS',
       right: 'CUSTOMERS',
-      leftColumn: 'CUSTOMER_ID',
-      rightColumn: 'CUSTOMER_ID',
+      on: 'o.CUSTOMER_ID = c.CUSTOMER_ID',
       where: "c.NAME = 'a'",
       leftAlias: 'o',
       rightAlias: 'c',
@@ -180,7 +193,7 @@ describe('useSamples', () => {
   })
 
   it('never sends a condition that could change data', async () => {
-    const blocked = { ...only(ORDERS), where: { text: 'seq.NEXTVAL > 0', complete: true, blocked: 'NEXTVAL', unsupported: null, baseCall: null, joinCall: null } } as QueryShape
+    const blocked = { ...only(ORDERS), where: { text: 'seq.NEXTVAL > 0', complete: true, blocked: 'NEXTVAL', unsupported: null, baseCall: null, joinCall: null, subqueries: [] } } as QueryShape
     const { result } = renderHook(() => useSamples(blocked, true, 0))
     act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
     await flush()
@@ -219,7 +232,7 @@ describe('useSamples', () => {
     const both = (whereDone: boolean): QueryShape =>
       ({
         ...only(ORDERS),
-        where: { text: whereDone ? 'o.ORDER_ID > 1' : 'o.ORDER_ID >', complete: whereDone, blocked: null, unsupported: null, baseCall: 'o', joinCall: null },
+        where: { text: whereDone ? 'o.ORDER_ID > 1' : 'o.ORDER_ID >', complete: whereDone, blocked: null, unsupported: null, baseCall: 'o', joinCall: null, subqueries: [] },
         order: orderShape([{ expr: 'o.ORDER_ID', dir: null, nulls: null }]),
       }) as QueryShape
     const { rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), { initialProps: { shape: both(false) } })
@@ -245,8 +258,7 @@ describe('useSamples', () => {
     expect(api.sampleJoin).toHaveBeenCalledWith({
       left: 'ORDERS',
       right: 'CUSTOMERS',
-      leftColumn: 'CUSTOMER_ID',
-      rightColumn: 'CUSTOMER_ID',
+      on: 'o.CUSTOMER_ID = c.CUSTOMER_ID',
       leftAlias: 'o',
       rightAlias: 'c',
       orderBy: [{ expr: 'c.NAME', dir: null, nulls: 'FIRST' }],
@@ -303,7 +315,7 @@ describe('useSamples', () => {
     const shape = (whereDone: boolean): QueryShape =>
       ({
         ...only(ORDERS),
-        where: { text: 'o.ORDER_ID > 1', complete: whereDone, blocked: null, unsupported: null, baseCall: 'o', joinCall: null },
+        where: { text: 'o.ORDER_ID > 1', complete: whereDone, blocked: null, unsupported: null, baseCall: 'o', joinCall: null, subqueries: [] },
         order: { text: 'COUNT(*) DESC', items: [{ expr: 'COUNT(*)', dir: 'DESC', nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null },
         group: groupShape({ having: { text: 'COUNT(*) > 1', complete: true, blocked: null } }),
       }) as QueryShape
@@ -338,8 +350,7 @@ describe('useSamples', () => {
     expect(api.sampleGroup).toHaveBeenCalledWith({
       left: 'ORDERS',
       right: 'CUSTOMERS',
-      leftColumn: 'CUSTOMER_ID',
-      rightColumn: 'CUSTOMER_ID',
+      on: 'o.CUSTOMER_ID = c.CUSTOMER_ID',
       joinKind: 'LEFT',
       leftAlias: 'o',
       rightAlias: 'c',
@@ -431,6 +442,7 @@ describe('useSamples', () => {
     unsupported: null,
     call: 'o',
     joinCall: null,
+    scalarSubquery: false,
     ...more,
   })
   const withOutput = (output: OutputShape, more: Partial<Extract<QueryShape, { state: 'select' }>> = {}): QueryShape =>
@@ -439,7 +451,7 @@ describe('useSamples', () => {
   it('asks the database to compute SELECT expressions on the sample rows, separately from WHERE', async () => {
     vi.mocked(api.sampleTable).mockImplementation(async (name, filter) => ({ ...sample(name), ...(filter?.select ? { values: [[2]] } : {}) }))
     const shape = withOutput(out([['o.ORDER_ID', false], ['o.ORDER_ID * 2', true]]), {
-      where: { text: 'o.ORDER_ID > 1', complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: null },
+      where: { text: 'o.ORDER_ID > 1', complete: true, blocked: null, unsupported: null, baseCall: 'o', joinCall: null, subqueries: [] },
     })
     const { result } = renderHook(() => useSamples(shape, true, 0))
     act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
@@ -456,7 +468,7 @@ describe('useSamples', () => {
       withOutput(out([['seq.NEXTVAL', true]], { blocked: 'NEXTVAL' })),
       withOutput(out([['ROWNUM', true]], { unsupported: 'ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다' })),
       withOutput(out([['o.ORDER_ID * 2', true]]), {
-        where: { text: 'o.ORDER_ID >', complete: false, blocked: null, unsupported: null, baseCall: 'o', joinCall: null },
+        where: { text: 'o.ORDER_ID >', complete: false, blocked: null, unsupported: null, baseCall: 'o', joinCall: null, subqueries: [] },
       }),
     ]
     for (const shape of shapes) {
@@ -478,8 +490,7 @@ describe('useSamples', () => {
     expect(api.sampleJoin).toHaveBeenCalledWith({
       left: 'ORDERS',
       right: 'CUSTOMERS',
-      leftColumn: 'CUSTOMER_ID',
-      rightColumn: 'CUSTOMER_ID',
+      on: 'o.CUSTOMER_ID = c.CUSTOMER_ID',
       leftAlias: 'o',
       rightAlias: 'c',
       select: ['o.ORDER_ID', "NVL(c.NAME, '-')"],
@@ -533,8 +544,7 @@ describe('useSamples', () => {
       left: 'ORDERS',
       leftAlias: 'o',
       right: 'CUSTOMERS',
-      leftColumn: 'CUSTOMER_ID',
-      rightColumn: 'CUSTOMER_ID',
+      on: 'o.CUSTOMER_ID = c.CUSTOMER_ID',
       joinKind: 'LEFT',
       rightAlias: 'c',
       select: ['o.ORDER_ID'],
@@ -566,4 +576,95 @@ describe('useSamples', () => {
     await flush()
     expect(vi.mocked(api.sampleTable).mock.calls.some((c) => c[1]?.orderBy)).toBe(true)
   })
+
+  it('CROSS JOIN asks for every pair without a condition', async () => {
+    vi.mocked(api.sampleJoin).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: { table: 'CUSTOMERS', columns: [] }, matched: [], leftOnly: [], rightOnly: [] })
+    const cross = { ...joined, join: { ...(joined as { join: object }).join, how: 'CROSS', kind: 'INNER', on: null, cond: null, cross: true } } as QueryShape
+    renderHook(() => useSamples(cross, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleJoin).toHaveBeenCalledWith({ left: 'ORDERS', leftAlias: 'o', right: 'CUSTOMERS', rightAlias: 'c', cross: true })
+  })
+
+  it('three tables: the earlier joins go as prior, and the chain so far is asked for while the last ON is unfinished', async () => {
+    vi.mocked(api.sampleJoin).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: { table: 'CUSTOMERS', columns: [] }, matched: [], leftOnly: [], rightOnly: [] })
+    const ITEMS = t('ITEMS', 'ORDER_ID', 'ITEM')
+    const first = (joined as { join: object }).join
+    const last = { kind: 'INNER', how: 'ON', table: { kind: 'table', table: ITEMS, alias: 'i' }, call: 'i', on: null, cond: null, cross: false, using: [], issue: null }
+    const typing = { ...joined, prior: [first], join: last } as QueryShape
+    const { result, rerender } = renderHook(({ shape }) => useSamples(shape, true, 0), { initialProps: { shape: typing } })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleJoin).toHaveBeenCalledTimes(1)
+    expect(api.sampleJoin).toHaveBeenCalledWith({ left: 'ORDERS', leftAlias: 'o', right: 'CUSTOMERS', rightAlias: 'c', on: 'o.CUSTOMER_ID = c.CUSTOMER_ID' })
+    expect(result.current.chain.status).toBe('ready')
+    vi.mocked(api.sampleJoin).mockClear()
+    rerender({ shape: { ...typing, join: { ...last, cond: 'i.ORDER_ID = o.ORDER_ID' } } as QueryShape })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleJoin).toHaveBeenCalledWith({
+      left: 'ORDERS',
+      leftAlias: 'o',
+      prior: [{ table: 'CUSTOMERS', alias: 'c', kind: 'LEFT', on: 'o.CUSTOMER_ID = c.CUSTOMER_ID' }],
+      right: 'ITEMS',
+      rightAlias: 'i',
+      on: 'i.ORDER_ID = o.ORDER_ID',
+    })
+    expect(result.current.chain.status).toBe('idle')
+  })
+
+  it('an inline view is sampled through its subquery', async () => {
+    const view = { kind: 'table', table: { name: 'v', columns: [{ name: 'N', type: '' }] }, alias: 'v', subquery: 'SELECT COUNT(*) AS N FROM orders' }
+    const shape = { ...only(ORDERS), base: view, baseCall: 'v' } as QueryShape
+    renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleTable).toHaveBeenCalledWith('v', { alias: 'v', subquery: 'SELECT COUNT(*) AS N FROM orders' })
+  })
 })
+
+describe('subqueriesToRun / useSubqueries', () => {
+  it('runs inline views and uncorrelated WHERE subqueries, not correlated ones', () => {
+    const shape = {
+      ...only(ORDERS),
+      base: { kind: 'derived', sql: 'SELECT 1 AS X FROM dual', alias: 'v', closed: true },
+      where: {
+        text: 'x',
+        complete: true,
+        blocked: null,
+        unsupported: null,
+        baseCall: 'v',
+        joinCall: null,
+        subqueries: [
+          { sql: 'SELECT A FROM t', role: 'IN', correlated: false },
+          { sql: 'SELECT 1 FROM t WHERE t.a = v.x', role: 'EXISTS', correlated: true },
+        ],
+      },
+    } as QueryShape
+    expect(subqueriesToRun(shape)).toEqual(['SELECT 1 AS X FROM dual', 'SELECT A FROM t'])
+    expect(subqueriesToRun({ ...shape, base: { kind: 'derived', sql: 'SELECT 1', alias: null, closed: false } } as QueryShape)).toEqual(['SELECT A FROM t'])
+  })
+
+  it('asks the server once per subquery after typing pauses, and gives columns for inline views', async () => {
+    vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: ['X'], rows: [[1]], total: 1 })
+    const { result, rerender } = renderHook(({ sqls }) => useSubqueries(sqls, true, 0), { initialProps: { sqls: ['SELECT 1 AS X FROM dual'] } })
+    expect(result.current.get('SELECT 1 AS X FROM dual')?.status).toBe('loading')
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenCalledTimes(1)
+    expect(derivedColumns(result.current).get('SELECT 1 AS X FROM dual')).toEqual([{ name: 'X', type: '' }])
+    rerender({ sqls: ['SELECT 1 AS X FROM dual', 'SELECT 1 AS X FROM dual'] })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the error of a subquery that cannot run on its own', async () => {
+    vi.mocked(api.sampleSubquery).mockRejectedValue(new Error('column not found'))
+    const { result } = renderHook(() => useSubqueries(['SELECT c.x FROM t'], true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(result.current.get('SELECT c.x FROM t')).toEqual({ status: 'error', error: 'column not found' })
+  })
+})
+

@@ -1,11 +1,9 @@
 package dev.sqlvisual.api;
 
 import dev.sqlvisual.engine.EngineManager;
-import dev.sqlvisual.engine.JdbcEngine;
 import dev.sqlvisual.engine.QueryResult;
 import dev.sqlvisual.engine.SqlEngine;
 import dev.sqlvisual.engine.SqlEngineException;
-import dev.sqlvisual.engine.TableInfo;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -28,11 +26,12 @@ public class LimitService {
     /** ROWNUM 뒤 정렬 결과로 보여 줄 행 수 */
     static final int SORTED_ROWS = 5;
 
-    private static final Set<String> KINDS = Set.of("INNER", "LEFT", "RIGHT", "FULL");
     private static final Set<String> SYNTAX = Set.of("FETCH", "LIMIT", "ROWNUM");
 
     /** count가 null이면 OFFSET만 쓴 것. select는 결과 컬럼 식(*는 화면에서 펼쳐 보낸다). */
-    public record LimitRequest(String left, String right, String leftColumn, String rightColumn, String joinKind,
+    public record LimitRequest(String left, String leftSubquery, List<FromChain.Item> prior, String right,
+                               String rightSubquery, String on, Boolean cross,
+                               String leftColumn, String rightColumn, String joinKind,
                                String leftAlias, String rightAlias, String where, List<SampleService.OrderItem> orderBy,
                                List<String> select, Integer count, Integer offset, String syntax) {
     }
@@ -145,28 +144,10 @@ public class LimitService {
     }
 
     private static String from(SqlEngine engine, LimitRequest req) {
-        List<TableInfo> tables = engine.listTables();
-        TableInfo left = SampleService.findTable(tables, req.left());
-        String lt = JdbcEngine.quote(left.name());
-        String la = alias(req.leftAlias(), lt);
-        if (req.right() == null || req.right().isBlank()) {
-            return lt + " " + la;
-        }
-        TableInfo right = SampleService.findTable(tables, req.right());
-        String kind = req.joinKind() == null ? "INNER" : req.joinKind().trim().toUpperCase(Locale.ROOT);
-        if (!KINDS.contains(kind)) {
-            throw new SqlEngineException("조인 종류는 INNER, LEFT, RIGHT, FULL 중 하나여야 합니다");
-        }
-        String rt = JdbcEngine.quote(right.name());
-        String ra = alias(req.rightAlias(), rt);
-        String lc = JdbcEngine.quote(SampleService.findColumn(left, req.leftColumn()));
-        String rc = JdbcEngine.quote(SampleService.findColumn(right, req.rightColumn()));
-        return lt + " " + la + " " + (kind.equals("INNER") ? "INNER" : kind + " OUTER") + " JOIN " + rt + " " + ra
-                + " ON " + la + "." + lc + " = " + ra + "." + rc;
-    }
-
-    private static String alias(String alias, String quotedTable) {
-        return alias == null || alias.isBlank() ? quotedTable : WhereGuard.alias(alias);
+        List<FromChain.Part> parts = FromChain.whole(engine.listTables(), req.left(), req.leftSubquery(), req.leftAlias(),
+                req.prior(), req.right(), req.rightSubquery(), req.rightAlias(), req.joinKind(), req.on(), req.cross(),
+                req.leftColumn(), req.rightColumn());
+        return FromChain.from(engine, parts, 0);
     }
 
     private static long number(QueryResult r) {

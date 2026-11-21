@@ -208,4 +208,18 @@ class LimitApiTest {
         call("{\"left\":\"L_ORDERS\",\"select\":[],\"count\":1,\"offset\":0,\"syntax\":\"FETCH\"}")
                 .andExpect(status().isBadRequest());
     }
+
+    @Test
+    void chainsOfJoinsAndInlineViewsAreLimitedLikeTheRealQuery() throws Exception {
+        String body = call("{\"left\":\"L_ORDERS\",\"leftAlias\":\"o\","
+                + "\"prior\":[{\"table\":\"L_CUSTOMERS\",\"alias\":\"c\",\"kind\":\"INNER\",\"on\":\"o.CUSTOMER_ID = c.CUSTOMER_ID\"}],"
+                + "\"right\":\"t\",\"rightAlias\":\"t\",\"rightSubquery\":\"SELECT CUSTOMER_ID, SUM(AMOUNT) AS TOTAL FROM L_ORDERS GROUP BY CUSTOMER_ID\","
+                + "\"on\":\"t.CUSTOMER_ID = c.CUSTOMER_ID\",\"joinKind\":\"INNER\",\"select\":[\"o.ORDER_NO\",\"t.TOTAL\"],"
+                + "\"orderBy\":[{\"expr\":\"o.ORDER_NO\"}],\"count\":2,\"offset\":0,\"syntax\":\"FETCH\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(5))
+                .andExpect(jsonPath("$.resultCount").value(2))
+                .andReturn().getResponse().getContentAsString();
+        assertThat(firstValues(rows(body))).containsExactly(1, 2, 3, 4);
+    }
 }
