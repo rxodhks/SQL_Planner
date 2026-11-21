@@ -229,3 +229,64 @@
   flex: none;
   overflow: visible;
 }
+
+/* 1,000행이 넘는 결과: 결과 칸 가운데 아래의 페이지 넘기기 */
+.result-pager {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 0 2px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.result-pager button {
+  width: 28px;
+  height: 26px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.result-pager button:hover:not(:disabled) {
+  border-color: var(--text-muted);
+}
+
+.result-pager button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.result-pager input {
+  width: 56px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-family: var(--font-mono);
+  text-align: center;
+}
+
+.result-pager .pages {
+  font-family: var(--font-mono);
+}
+
+.result-pager[aria-busy='true'] {
+  opacity: 0.7;
+}
+
+.result-pager .pager-error {
+  flex-basis: 100%;
+  text-align: center;
+  color: var(--null);
+}

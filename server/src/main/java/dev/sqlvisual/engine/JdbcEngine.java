@@ -60,6 +60,9 @@ public abstract class JdbcEngine implements SqlEngine {
         if (connection == null) {
             return;
         }
+        closePaged();
+        pagedSql = null;
+        pageCache.clear();
         try {
             connection.rollback();
             connection.close();
@@ -404,6 +407,129 @@ public abstract class JdbcEngine implements SqlEngine {
             s = s.substring(0, s.length() - 1).strip();
         }
         return s;
+    }
+
+    // ── 큰 결과를 페이지로 나눠 읽기 ─────────────────────────────────────
+    /** 뒤로 넘길 때 다시 실행하지 않도록 기억해 두는 페이지 수 */
+    private static final int CACHED_PAGES = 20;
+
+    private String pagedSql;
+    private int pagedSize;
+    private Statement pagedStatement;
+    private ResultSet pagedRows;
+    private List<String> pagedColumns;
+    /** 열어 둔 결과에서 지금까지 읽은 행 수 */
+    private long pagedPosition;
+    /** 결과 끝까지 읽었으면 전체 행 수, 아니면 null */
+    private Long pagedEnd;
+    private final java.util.LinkedHashMap<Integer, List<List<Object>>> pageCache = new java.util.LinkedHashMap<>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(java.util.Map.Entry<Integer, List<List<Object>>> eldest) {
+            return size() > CACHED_PAGES;
+        }
+    };
+
+    @Override
+    public synchronized PageRead readPage(String sql, int page, int pageSize) {
+        Connection c = requireConnection();
+        if (page < 0 || pageSize <= 0) {
+            throw new SqlEngineException("페이지 번호가 올바르지 않습니다");
+        }
+        String text = stripTrailingSemicolon(sql == null ? "" : sql);
+        if (!text.equals(pagedSql) || pageSize != pagedSize) {
+            closePaged();
+            pageCache.clear();
+            pagedSql = text;
+            pagedSize = pageSize;
+            pagedEnd = null;
+        }
+        List<List<Object>> cached = pageCache.get(page);
+        if (cached != null && pagedColumns != null) {
+            return new PageRead(pagedColumns, cached, hasMoreAfter(page, cached.size()));
+        }
+        try {
+            return readFromCursor(c, text, page, pageSize);
+        } catch (SQLException first) {
+            // 커밋 등으로 열어 둔 결과가 닫혔으면 한 번 다시 열어 읽는다.
+            closePaged();
+            try {
+                return readFromCursor(c, text, page, pageSize);
+            } catch (SQLException e) {
+                closePaged();
+                throw new SqlEngineException(e.getMessage(), e);
+            }
+        }
+    }
+
+    private boolean hasMoreAfter(int page, int read) {
+        if (read < pagedSize) {
+            return false;
+        }
+        return pagedEnd == null || pagedEnd > (long) (page + 1) * pagedSize;
+    }
+
+    private PageRead readFromCursor(Connection c, String sql, int page, int pageSize) throws SQLException {
+        long start = (long) page * pageSize;
+        if (pagedRows == null || pagedPosition > start) {
+            closePaged();
+            pagedStatement = c.createStatement();
+            try {
+                pagedStatement.setFetchSize(pageSize);
+            } catch (SQLException unsupported) {
+                // 가져오는 크기를 정할 수 없는 드라이버는 기본값으로 읽는다.
+            }
+            if (!pagedStatement.execute(sql)) {
+                closePaged();
+                throw new SqlEngineException("행을 돌려주는 조회만 페이지로 나눠 읽을 수 있습니다");
+            }
+            pagedRows = pagedStatement.getResultSet();
+            ResultSetMetaData meta = pagedRows.getMetaData();
+            List<String> columns = new ArrayList<>();
+            for (int i = 1; i <= meta.getColumnCount(); i++) {
+                columns.add(meta.getColumnLabel(i));
+            }
+            pagedColumns = List.copyOf(columns);
+            pagedPosition = 0;
+        }
+        ResultSetMetaData meta = pagedRows.getMetaData();
+        int n = meta.getColumnCount();
+        while (pagedPosition < start) {
+            if (!pagedRows.next()) {
+                pagedEnd = pagedPosition;
+                return new PageRead(pagedColumns, List.of(), false);
+            }
+            pagedPosition++;
+        }
+        List<List<Object>> rows = new ArrayList<>();
+        while (rows.size() < pageSize) {
+            if (!pagedRows.next()) {
+                pagedEnd = pagedPosition;
+                break;
+            }
+            Object[] row = new Object[n];
+            for (int i = 1; i <= n; i++) {
+                row[i - 1] = readValue(pagedRows, i, meta.getColumnType(i));
+            }
+            rows.add(Arrays.asList(row));
+            pagedPosition++;
+        }
+        List<List<Object>> read = java.util.Collections.unmodifiableList(rows);
+        pageCache.put(page, read);
+        return new PageRead(pagedColumns, read, hasMoreAfter(page, read.size()));
+    }
+
+    private void closePaged() {
+        try {
+            if (pagedStatement != null) {
+                pagedStatement.close();
+            }
+        } catch (SQLException ignored) {
+            // 이미 닫혔으면 그대로 둔다.
+        } finally {
+            pagedStatement = null;
+            pagedRows = null;
+            pagedPosition = 0;
+        }
     }
 
     private Connection requireConnection() {

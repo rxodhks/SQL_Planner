@@ -27,15 +27,23 @@ public class GroupService {
     /** 대표 행을 찾으려고 읽어 보는 행의 최대 수 */
     static final int MEMBER_CANDIDATES = 2000;
 
-    public record GroupRequest(String left, String leftSubquery, List<FromChain.Item> prior, String right,
+    public record GroupRequest(String with, String left, String leftSubquery, List<FromChain.Item> prior, String right,
                                String rightSubquery, String on, Boolean cross,
                                String leftColumn, String rightColumn, String joinKind,
                                String leftAlias, String rightAlias, String where, List<String> groupBy,
-                               List<String> aggregates, String having, List<SampleService.OrderItem> orderBy) {
+                               List<String> aggregates, String having, List<SampleService.OrderItem> orderBy,
+                               List<List<Integer>> groupingSets) {
     }
 
-    /** keep: HAVING이 있을 때 그룹이 남는지. members: 그 그룹의 대표 행(왼쪽 열 다음 오른쪽 열). */
-    public record Group(List<Object> keys, List<Object> values, long size, Boolean keep, List<List<Object>> members) {
+    /**
+     * keep: HAVING이 있을 때 그룹이 남는지. members: 그 그룹의 대표 행(왼쪽 열 다음 오른쪽 열).
+     * rolled: ROLLUP·CUBE·GROUPING SETS일 때 기준마다 묶지 않은(소계로 합친) 것인지. 보통 GROUP BY는 null.
+     */
+    public record Group(List<Object> keys, List<Object> values, long size, Boolean keep, List<List<Object>> members,
+                        List<Boolean> rolled) {
+        Group(List<Object> keys, List<Object> values, long size, Boolean keep, List<List<Object>> members) {
+            this(keys, values, size, keep, members, null);
+        }
     }
 
     public record GroupSample(SampleService.Side left, SampleService.Side right, List<String> keys,
@@ -71,7 +79,7 @@ public class GroupService {
         boolean ordered = req.orderBy() != null && !req.orderBy().isEmpty();
         String order = ordered ? SampleService.orderClause(req.orderBy(), null) : null;
 
-        SqlEngine engine = manager.current();
+        SqlEngine engine = WithPrefixEngine.of(manager.current(), req.with());
         List<TableInfo> tables = engine.listTables();
         List<FromChain.Part> parts = FromChain.whole(tables, req.left(), req.leftSubquery(), req.leftAlias(), req.prior(),
                 req.right(), req.rightSubquery(), req.rightAlias(), req.joinKind(), req.on(), req.cross(),
@@ -84,6 +92,9 @@ public class GroupService {
                 ? FromChain.all(leftParts) + ", 0 AS \"SQLP_MID\", " + parts.get(parts.size() - 1).alias() + ".*"
                 : FromChain.all(parts);
         String where = judged ? " WHERE (" + req.where() + "\n)" : "";
+        if (req.groupingSets() != null && !req.groupingSets().isEmpty()) {
+            return groupingSets(engine, req, keys, aggregates, from, where, having, parts, leftParts, joined);
+        }
 
         // 1) 그룹: 기준 값, 집계 값, 행 수, HAVING 판정, 전체 그룹 수
         List<String> cols = new ArrayList<>();
@@ -148,6 +159,82 @@ public class GroupService {
                 ? new SampleService.Side(parts.get(parts.size() - 1).name(), memberCols.subList(mid + 1, memberCols.size()))
                 : null;
         return new GroupSample(leftSide, rightSide, keys, aggregates, total, groups);
+    }
+
+    /** 화면에 보여 줄 ROLLUP·CUBE·GROUPING SETS의 행 수 */
+    static final int SET_ROWS = 12;
+
+    /**
+     * ROLLUP·CUBE·GROUPING SETS. 정의대로 묶음(grouping set)마다 GROUP BY한 결과를 UNION ALL로 잇는다.
+     * 각 묶음의 집계는 DB가 전체 데이터로 계산한다. 묶지 않은 기준은 NULL이고, rolled에 표시한다.
+     * (기본 엔진 H2는 ROLLUP 문법이 없어 이렇게 풀어 쓴다. 결과는 같다.)
+     * 순서: 앞 기준부터, 같은 값 안에서는 상세 행 다음에 소계, 맨 끝에 총계.
+     */
+    private GroupSample groupingSets(SqlEngine engine, GroupRequest req, List<String> keys, List<String> aggregates,
+                                     String from, String where, boolean having, List<FromChain.Part> parts,
+                                     List<FromChain.Part> leftParts, boolean joined) {
+        List<String> branches = new ArrayList<>();
+        for (List<Integer> set : req.groupingSets()) {
+            for (Integer i : set) {
+                if (i == null || i < 0 || i >= keys.size()) {
+                    throw new SqlEngineException("묶음의 기준 번호가 맞지 않습니다");
+                }
+            }
+            List<String> cols = new ArrayList<>();
+            for (int i = 0; i < keys.size(); i++) {
+                cols.add((set.contains(i) ? expr(keys.get(i)) : "NULL") + " AS \"SQLP_K" + (i + 1) + "\"");
+            }
+            for (int i = 0; i < aggregates.size(); i++) {
+                cols.add(expr(aggregates.get(i)) + " AS \"SQLP_A" + (i + 1) + "\"");
+            }
+            cols.add("COUNT(*) AS \"SQLP_SIZE\"");
+            if (having) {
+                cols.add("CASE WHEN (" + req.having() + "\n) THEN 1 ELSE 0 END AS \"SQLP_KEEP\"");
+            }
+            for (int i = 0; i < keys.size(); i++) {
+                cols.add((set.contains(i) ? "0" : "1") + " AS \"SQLP_G" + (i + 1) + "\"");
+            }
+            StringBuilder b = new StringBuilder("SELECT " + String.join(", ", cols) + " FROM " + from + where);
+            if (!set.isEmpty()) {
+                b.append(" GROUP BY ").append(String.join(", ", set.stream().map(i -> expr(keys.get(i))).toList()));
+            }
+            branches.add(b.toString());
+        }
+        List<String> sort = new ArrayList<>();
+        for (int i = 0; i < keys.size(); i++) {
+            sort.add("\"SQLP_U\".\"SQLP_G" + (i + 1) + "\"");
+            sort.add("\"SQLP_U\".\"SQLP_K" + (i + 1) + "\"");
+        }
+        String union = "(" + String.join("\nUNION ALL\n", branches) + ") \"SQLP_U\"";
+        QueryResult r = engine.execute("SELECT \"SQLP_U\".* FROM " + union + " ORDER BY " + String.join(", ", sort), SET_ROWS,
+                SampleService.TIMEOUT_SECONDS);
+        long total = ((Number) engine.execute("SELECT COUNT(*) FROM " + union, 1, SampleService.TIMEOUT_SECONDS)
+                .rows().get(0).get(0)).longValue();
+        int k = keys.size();
+        int a = aggregates.size();
+        int flagsAt = k + a + 1 + (having ? 1 : 0);
+        List<Group> groups = new ArrayList<>();
+        for (List<Object> row : r.rows()) {
+            List<Boolean> rolled = new ArrayList<>();
+            for (int i = 0; i < k; i++) {
+                rolled.add(((Number) row.get(flagsAt + i)).intValue() == 1);
+            }
+            Boolean keep = having ? ((Number) row.get(k + a + 1)).intValue() == 1 : null;
+            groups.add(new Group(row.subList(0, k), row.subList(k, k + a), ((Number) row.get(k + a)).longValue(), keep,
+                    List.of(), rolled));
+        }
+        // 대표 행은 보여 주지 않으므로 열 이름만 알면 된다.
+        String select = joined
+                ? FromChain.all(leftParts) + ", 0 AS \"SQLP_MID\", " + parts.get(parts.size() - 1).alias() + ".*"
+                : FromChain.all(parts);
+        List<String> memberCols = engine.execute("SELECT " + select + " FROM " + from + where, 1, SampleService.TIMEOUT_SECONDS)
+                .columns();
+        int mid = joined ? memberCols.indexOf("SQLP_MID") : memberCols.size();
+        SampleService.Side leftSide = new SampleService.Side(FromChain.names(leftParts), memberCols.subList(0, mid));
+        SampleService.Side rightSide = joined
+                ? new SampleService.Side(parts.get(parts.size() - 1).name(), memberCols.subList(mid + 1, memberCols.size()))
+                : null;
+        return new GroupSample(leftSide, rightSide, keys, aggregates, (int) total, groups);
     }
 
     private static void checked(String expr, String emptyMessage) {

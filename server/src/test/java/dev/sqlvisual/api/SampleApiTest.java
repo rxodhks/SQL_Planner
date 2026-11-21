@@ -609,10 +609,19 @@ class SampleApiTest {
                 .andExpect(jsonPath("$.error").value(WhereGuard.PREFIX + "DELETE"));
         call("/api/sample/subquery", "{\"sql\":\"1) UNION ALL (SELECT 1 FROM DUAL\"}")
                 .andExpect(status().isBadRequest());
-        call("/api/sample/subquery", "{\"sql\":\"VALUES 1\"}")
+        call("/api/sample/subquery", "{\"sql\":\"SHOW TABLES\"}")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.error").value("서브쿼리는 SELECT나 WITH로 시작해야 합니다"));
+                .andExpect(jsonPath("$.error").value("서브쿼리는 SELECT, WITH, VALUES 같은 조회여야 합니다"));
         org.assertj.core.api.Assertions.assertThat(manager.current().execute("SELECT COUNT(*) FROM S_ORDERS", 1).rows().get(0).get(0).toString()).isEqualTo("6");
+    }
+
+    @Test
+    void readOnlyStatementsNotStartingWithSelectRunAsTheFinalResult() throws Exception {
+        call("/api/sample/subquery", "{\"sql\":\"VALUES (1, 'a'), (2, 'b'), (3, 'c')\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(3));
+        call("/api/sample/subquery", "{\"sql\":\"(SELECT CUSTOMER_ID FROM S_CUSTOMERS)\"}")
+                .andExpect(status().isOk());
     }
 
     @Test

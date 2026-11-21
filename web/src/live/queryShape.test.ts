@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TableInfo } from '../api'
-import { joinReady, readShape, type QueryShape } from './queryShape'
+import { joinReady, readShape, subqueryKey, type QueryShape } from './queryShape'
 
 const t = (name: string, ...cols: string[]): TableInfo => ({ name, columns: cols.map((c) => ({ name: c, type: 'VARCHAR' })) })
 const ORDERS = t('ORDERS', 'ORDER_ID', 'CUSTOMER_ID', 'AMOUNT')
@@ -155,11 +155,11 @@ describe('readShape: 문장과 주석', () => {
   })
 })
 
-describe('readShape: 아직 시각화하지 않는 부분', () => {
+describe('readShape: 단계 그림 대신 최종 결과로 보여 주는 부분', () => {
   it('GROUP BY 없이 쓴 HAVING은 안내하되 조인은 그대로', () => {
     const s = base('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id HAVING COUNT(*) > 1')
     expect(s.join?.on).toEqual({ left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' })
-    expect(s.note).toBe('HAVING 부분은 아직 시각화하지 않습니다')
+    expect(s.note).toBe('HAVING: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
     expect(s.group).toBeNull()
   })
 
@@ -169,8 +169,9 @@ describe('readShape: 아직 시각화하지 않는 부분', () => {
 
   it('WITH 문장', () => {
     const s = base('WITH x AS (SELECT 1 FROM dual) SELECT * FROM x')
-    expect(s.base).toEqual({ kind: 'none' })
-    expect(s.note).toBe('WITH 부분은 아직 시각화하지 않습니다')
+    expect(s.base).toEqual({ kind: 'derived', sql: 'SELECT * FROM x', alias: null, closed: true, cte: 'x' })
+    expect(s.with).toBe('WITH x AS (SELECT 1 FROM dual)')
+    expect(s.note).toBeNull()
   })
 })
 
@@ -421,6 +422,7 @@ describe('readShape: GROUP BY', () => {
     const s = base('SELECT customer_id, COUNT(*), SUM(o.amount) total FROM orders o GROUP BY customer_id')
     expect(s.group).toEqual({
       keys: ['customer_id'],
+      sets: null,
       aggregates: ['COUNT(*)', 'SUM(o.amount)'],
       having: null,
       complete: true,
@@ -462,10 +464,10 @@ describe('readShape: GROUP BY', () => {
     expect(group('SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id HAVING COUNT(*) >')?.having?.complete).toBe(false)
   })
 
-  it('ROLLUP·CUBE·GROUPING SETS는 아직 시각화하지 않는다', () => {
+  it('ROLLUP은 소계 행을 DB가 만들도록 그대로 둔다', () => {
     const s = base('SELECT customer_id, COUNT(*) FROM orders GROUP BY ROLLUP(customer_id)')
-    expect(s.group).toBeNull()
-    expect(s.note).toBe('ROLLUP 부분은 아직 시각화하지 않습니다')
+    expect(s.group).toMatchObject({ keys: ['customer_id'], sets: { kind: 'ROLLUP', text: 'ROLLUP(customer_id)' } })
+    expect(s.note).toBeNull()
   })
 
   it('데이터를 바꿀 수 있는 단어는 막는다', () => {
@@ -559,7 +561,7 @@ describe('readShape: 데이터 변경(INSERT·UPDATE·DELETE)', () => {
     expect(dml("INSERT INTO orders VALUES (DBMS_RANDOM.VALUE, 'a', 1)").blocked).toBe('DBMS_RANDOM')
   })
 
-  it('MERGE와 INSERT ALL은 아직 미리 보여 주지 않는다', () => {
+  it('MERGE와 INSERT ALL은 단계 미리보기가 없다', () => {
     expect(read('MERGE INTO orders o USING customers c ON (1 = 1)')).toEqual({ state: 'other', keyword: 'MERGE' })
     expect(read('INSERT ALL INTO orders VALUES (1, 2, 3) SELECT * FROM dual')).toEqual({ state: 'other', keyword: 'INSERT' })
   })
@@ -581,6 +583,7 @@ describe('readShape: SELECT 결과 컬럼(계산 컬럼·CASE·함수)', () => {
       call: 'orders',
       joinCall: null,
       scalarSubquery: false,
+      window: null,
     })
   })
 
@@ -615,9 +618,9 @@ describe('readShape: SELECT 결과 컬럼(계산 컬럼·CASE·함수)', () => {
     expect(output('SELECT AMOUNT - FROM orders')?.complete).toBe(false)
   })
 
-  it('분석 함수와 ROWNUM 컬럼은 아직 계산해 보여 주지 않는다', () => {
-    expect(output('SELECT ROW_NUMBER() OVER (ORDER BY AMOUNT) FROM orders')?.unsupported).toBe('분석 함수(OVER) 컬럼은 아직 계산해 보여 주지 않습니다')
-    expect(output('SELECT ROWNUM, ORDER_ID FROM orders')?.unsupported).toBe('ROWNUM 컬럼은 아직 계산해 보여 주지 않습니다')
+  it('ROWNUM 컬럼은 최종 결과로 보여 준다(분석 함수는 계산한다)', () => {
+    expect(output('SELECT ROW_NUMBER() OVER (ORDER BY AMOUNT) FROM orders')?.unsupported).toBeNull()
+    expect(output('SELECT ROWNUM, ORDER_ID FROM orders')?.unsupported).toBe('ROWNUM 컬럼은 DB가 실행한 최종 결과 표에서 값을 보여 줍니다')
   })
 
   it('데이터를 바꿀 수 있는 식은 막는다', () => {
@@ -642,7 +645,7 @@ describe('readShape: DISTINCT', () => {
   it('GROUP BY와 함께 쓰면 아직 안내만', () => {
     const s = base('SELECT DISTINCT CUSTOMER_ID FROM orders GROUP BY CUSTOMER_ID')
     expect(s.distinct).toBe(false)
-    expect(s.note).toBe('GROUP BY와 함께 쓴 DISTINCT 부분은 아직 시각화하지 않습니다')
+    expect(s.note).toBe('GROUP BY와 함께 쓴 DISTINCT: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
   })
 })
 
@@ -674,8 +677,8 @@ describe('readShape: 행 개수 제한', () => {
   it('PERCENT와 WITH TIES는 아직 안내만', () => {
     const p = base('SELECT * FROM orders ORDER BY amount FETCH FIRST 10 PERCENT ROWS ONLY')
     expect(p.limit).toBeNull()
-    expect(p.note).toBe('FETCH … PERCENT 부분은 아직 시각화하지 않습니다')
-    expect(base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS WITH TIES').note).toBe('FETCH … WITH TIES 부분은 아직 시각화하지 않습니다')
+    expect(p.note).toBe('FETCH … PERCENT: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+    expect(base('SELECT * FROM orders ORDER BY amount FETCH FIRST 3 ROWS WITH TIES').note).toBe('FETCH … WITH TIES: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
   })
 
   it('WHERE의 ROWNUM 조건은 행 개수 제한으로 읽고 WHERE에서 뺀다', () => {
@@ -701,19 +704,19 @@ describe('readShape: 행 개수 제한', () => {
   it('다른 모양의 ROWNUM 조건은 미리 보여 주지 않는다', () => {
     const s = base('SELECT * FROM orders WHERE ROWNUM > 2')
     expect(s.limit).toBeNull()
-    expect(s.where?.unsupported).toBe('ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다')
+    expect(s.where?.unsupported).toBe('이 모양의 ROWNUM 조건은 DB가 실행한 최종 결과 표로 보여 줍니다(ROWNUM <= n, < n, = 1은 자르는 곳까지 그립니다)')
     expect(base('SELECT * FROM orders WHERE amount > 1 OR ROWNUM <= 2').where?.unsupported).toBe(
-      'ROWNUM 조건은 ROWNUM <= n, ROWNUM < n, ROWNUM = 1 모양만 미리 보여 줍니다',
+      '이 모양의 ROWNUM 조건은 DB가 실행한 최종 결과 표로 보여 줍니다(ROWNUM <= n, < n, = 1은 자르는 곳까지 그립니다)',
     )
   })
 
   it('GROUP BY·DISTINCT와 함께 쓰면 아직 안내만', () => {
     const g = base('SELECT CUSTOMER_ID, COUNT(*) FROM orders GROUP BY CUSTOMER_ID FETCH FIRST 2 ROWS ONLY')
     expect(g.limit).toBeNull()
-    expect(g.note).toBe('GROUP BY와 함께 쓴 행 개수 제한 부분은 아직 시각화하지 않습니다')
+    expect(g.note).toBe('GROUP BY와 함께 쓴 행 개수 제한: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
     const d = base('SELECT DISTINCT CUSTOMER_ID FROM orders FETCH FIRST 2 ROWS ONLY')
     expect(d.limit).toBeNull()
-    expect(d.note).toBe('DISTINCT와 함께 쓴 행 개수 제한 부분은 아직 시각화하지 않습니다')
+    expect(d.note).toBe('DISTINCT와 함께 쓴 행 개수 제한: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
   })
 })
 
@@ -829,7 +832,7 @@ describe('readShape: JOIN 종류', () => {
     expect(s.picked).toEqual({ base: [], prior: [['NAME']], join: ['id'] })
   })
 
-  it('(+) 바깥 조인 표기는 아직 미리 보지 않는다', () => {
+  it('(+) 바깥 조인 표기는 최종 결과로 보여 준다', () => {
     const s = base('SELECT * FROM orders o, customers c WHERE o.customer_id = c.customer_id(+)')
     expect(s.where?.unsupported).toContain('(+)')
   })
@@ -866,7 +869,7 @@ describe('readShape: 인라인 뷰(FROM 속 서브쿼리)', () => {
   })
 
   it('SELECT 아닌 괄호는 안내만', () => {
-    expect(base('SELECT * FROM (orders) o').note).toBe('FROM 괄호 부분은 아직 시각화하지 않습니다')
+    expect(base('SELECT * FROM (orders) o').note).toBe('FROM 괄호: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
   })
 })
 
@@ -917,3 +920,165 @@ describe('readShape: SELECT 속 서브쿼리', () => {
   })
 })
 
+
+describe('readShape: WITH', () => {
+  const W = 'WITH big AS (SELECT * FROM orders WHERE amount > 100)'
+
+  it('WITH로 정의한 이름은 인라인 뷰처럼(SELECT * FROM 그 이름)', () => {
+    const s = base(`${W} SELECT * FROM big b WHERE b.amount > 200`)
+    expect(s.with).toBe(W)
+    expect(s.base).toEqual({ kind: 'derived', sql: 'SELECT * FROM big', alias: 'b', closed: true, cte: 'big' })
+    expect(s.baseCall).toBe('b')
+    expect(s.where?.text).toBe('b.amount > 200')
+    expect(s.note).toBeNull()
+  })
+
+  it('DB가 알려 준 컬럼이 있으면 테이블처럼, 실제 테이블과 조인도', () => {
+    const sql = `${W} SELECT * FROM big JOIN customers c ON c.customer_id = big.customer_id`
+    const cols = [{ name: 'ORDER_ID', type: '' }, { name: 'CUSTOMER_ID', type: '' }]
+    const s = readShape(sql, sql.length, tables, new Map([[subqueryKey(W, 'SELECT * FROM big'), cols]]))
+    if (s.state !== 'select') throw new Error('select가 아님')
+    expect(s.base).toEqual({ kind: 'table', table: { name: 'big', columns: cols }, alias: null, subquery: 'SELECT * FROM big', cte: 'big' })
+    expect(s.join).toMatchObject({ cond: 'c.customer_id = big.customer_id', on: { left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' } })
+  })
+
+  it('여러 개, 컬럼 목록, RECURSIVE도 읽는다', () => {
+    const s = base('WITH RECURSIVE a (x) AS (SELECT 1 FROM dual), b AS (SELECT * FROM a) SELECT * FROM b')
+    expect(s.with).toBe('WITH RECURSIVE a (x) AS (SELECT 1 FROM dual), b AS (SELECT * FROM a)')
+    expect(s.base).toMatchObject({ kind: 'derived', cte: 'b' })
+  })
+
+  it('쓰는 중이면 안내만', () => {
+    expect(base('WITH big AS (SELECT * FROM orders').note).toBe('WITH 이름 AS (SELECT …) 다음에 SELECT를 쓰면 여기에 나타납니다')
+    expect(base('WITH big AS (SELECT * FROM orders)').note).toBe('WITH 이름 AS (SELECT …) 다음에 SELECT를 쓰면 여기에 나타납니다')
+  })
+
+  it('데이터를 바꿀 수 있는 단어가 있으면 미리 실행하지 않는다', () => {
+    expect(base('WITH x AS (SELECT NEXTVAL FROM dual) SELECT * FROM x').note).toContain('NEXTVAL')
+  })
+})
+
+describe('readShape: 집합 연산', () => {
+  const setop = (sql: string) => {
+    const s = read(sql)
+    if (s.state !== 'setop') throw new Error(`setop이 아님: ${s.state}`)
+    return s
+  }
+
+  it('가지와 연산을 나눈다. 마지막 ORDER BY는 전체에 걸린다', () => {
+    const s = setop('SELECT customer_id FROM orders UNION ALL SELECT customer_id FROM customers ORDER BY 1')
+    expect(s.branches).toEqual([
+      { sql: 'SELECT customer_id FROM orders', complete: true },
+      { sql: 'SELECT customer_id FROM customers', complete: true },
+    ])
+    expect(s.ops).toEqual(['UNION ALL'])
+    expect(s.whole).toBe('SELECT customer_id FROM orders UNION ALL SELECT customer_id FROM customers ORDER BY 1')
+    expect(s.complete).toBe(true)
+  })
+
+  it('INTERSECT·MINUS·EXCEPT, 세 가지 이상', () => {
+    const s = setop('SELECT a FROM x INTERSECT SELECT a FROM y MINUS SELECT a FROM z')
+    expect(s.ops).toEqual(['INTERSECT', 'MINUS'])
+    expect(s.branches).toHaveLength(3)
+    expect(setop('SELECT a FROM x EXCEPT SELECT a FROM y').ops).toEqual(['EXCEPT'])
+  })
+
+  it('둘째 가지를 쓰는 중', () => {
+    const s = setop('SELECT a FROM x UNION SELECT a FROM')
+    expect(s.complete).toBe(false)
+    expect(s.branches[1].complete).toBe(false)
+  })
+
+  it('괄호 속 UNION은 바깥을 나누지 않는다', () => {
+    expect(read('SELECT * FROM (SELECT a FROM x UNION SELECT a FROM y) v').state).toBe('select')
+  })
+
+  it('WITH 뒤의 집합 연산', () => {
+    const s = setop('WITH t AS (SELECT 1 a FROM dual) SELECT a FROM t UNION SELECT 2 FROM dual')
+    expect(s.with).toBe('WITH t AS (SELECT 1 a FROM dual)')
+    expect(s.branches[0].sql).toBe('SELECT a FROM t')
+  })
+})
+
+describe('readShape: 분석 함수(OVER)', () => {
+  it('함수, PARTITION BY, ORDER BY를 읽는다', () => {
+    const s = base('SELECT o.order_id, ROW_NUMBER() OVER (PARTITION BY o.customer_id ORDER BY o.amount DESC NULLS LAST) AS rn FROM orders o')
+    expect(s.output?.window).toEqual({
+      label: 'rn',
+      func: 'ROW_NUMBER',
+      partition: ['o.customer_id'],
+      order: [{ expr: 'o.amount', dir: 'DESC', nulls: 'LAST' }],
+      frame: false,
+      complete: true,
+    })
+    expect(s.output?.unsupported).toBeNull()
+    expect(s.group).toBeNull()
+  })
+
+  it('집계 함수에 OVER를 붙이면 GROUP BY가 아니다', () => {
+    const s = base('SELECT customer_id, SUM(amount) OVER (PARTITION BY customer_id) AS total FROM orders')
+    expect(s.group).toBeNull()
+    expect(s.output?.window).toMatchObject({ func: 'SUM', partition: ['customer_id'], order: [] })
+  })
+
+  it('ROWS 창 범위와 빈 OVER()', () => {
+    const s = base('SELECT SUM(amount) OVER (ORDER BY order_id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM orders')
+    expect(s.output?.window).toMatchObject({ func: 'SUM', order: [{ expr: 'order_id', dir: null, nulls: null }], frame: true })
+    expect(base('SELECT COUNT(*) OVER () AS n FROM orders').output?.window).toMatchObject({ func: 'COUNT', partition: [], order: [], label: 'n' })
+  })
+
+  it('괄호를 닫기 전에는 다 쓰지 않은 것', () => {
+    expect(base('SELECT RANK() OVER (ORDER BY ) FROM orders').output?.window?.complete).toBe(false)
+  })
+})
+
+describe('readShape: ROLLUP·CUBE·GROUPING SETS', () => {
+  it('ROLLUP 속의 식이 기준이 되고 쓴 그대로를 기억한다', () => {
+    const s = base('SELECT c.name, o.amount, SUM(o.amount) FROM orders o JOIN customers c ON o.customer_id = c.customer_id GROUP BY ROLLUP(c.name, o.amount)')
+    expect(s.group).toMatchObject({ keys: ['c.name', 'o.amount'], sets: { kind: 'ROLLUP', text: 'ROLLUP(c.name, o.amount)', groups: [[0, 1], [0], []] }, complete: true })
+    expect(s.note).toBeNull()
+  })
+
+  it('CUBE, GROUPING SETS, 일반 기준과 섞어 써도', () => {
+    expect(base('SELECT 1 FROM orders GROUP BY CUBE(customer_id, amount)').group).toMatchObject({ keys: ['customer_id', 'amount'], sets: { kind: 'CUBE', groups: [[0, 1], [0], [1], []] } })
+    const g = base('SELECT 1 FROM orders GROUP BY order_id, GROUPING SETS((customer_id, amount), (customer_id), ())').group
+    expect(g).toMatchObject({ keys: ['order_id', 'customer_id', 'amount'], sets: { kind: 'GROUPING SETS', groups: [[0, 1, 2], [0, 1], [0]] } })
+  })
+
+  it('보통 GROUP BY는 sets가 없다', () => {
+    expect(base('SELECT customer_id FROM orders GROUP BY customer_id').group?.sets).toBeNull()
+  })
+})
+
+describe('readShape: 최종 결과(문장 전체)', () => {
+  it('다 쓴 SELECT는 무엇이든 최종 결과로 실행할 수 있다', () => {
+    for (const sql of [
+      'SELECT * FROM orders',
+      'SELECT LEVEL, o.order_id FROM orders o START WITH o.order_id = 1 CONNECT BY PRIOR o.order_id = o.customer_id',
+      "SELECT * FROM (SELECT customer_id, amount FROM orders) PIVOT (SUM(amount) FOR customer_id IN ('C1' AS c1))",
+      'SELECT o.order_id FROM orders o, customers c WHERE o.customer_id = c.customer_id(+)',
+    ]) {
+      const s = read(sql)
+      if (s.state !== 'select') throw new Error(sql)
+      expect(s.result, sql).toEqual({ sql, complete: true, blocked: null })
+    }
+  })
+
+  it('쓰는 중이면 실행하지 않는다', () => {
+    for (const sql of ['SELECT * FROM orders WHERE', 'SELECT * FROM orders o JOIN', 'SELECT * FROM orders ORDER BY', 'SELECT * FROM orders WHERE amount >', 'SELECT * FROM orders GROUP BY']) {
+      const s = read(sql)
+      expect(s.state === 'select' ? s.result?.complete : false, sql).toBe(false)
+    }
+  })
+
+  it('WITH 뒤의 본문만, 데이터를 바꿀 수 있는 단어는 막는다', () => {
+    const s = base('WITH t AS (SELECT 1 a FROM dual) SELECT a FROM t')
+    expect(s.result).toEqual({ sql: 'SELECT a FROM t', complete: true, blocked: null })
+    expect(base('SELECT seq.NEXTVAL FROM dual').result?.blocked).toBe('NEXTVAL')
+  })
+
+  it('집합 연산도 문장 전체가 최종 결과', () => {
+    const s = read('SELECT a FROM x UNION SELECT a FROM y')
+    expect(s.state === 'setop' && s.result).toEqual({ sql: 'SELECT a FROM x UNION SELECT a FROM y', complete: true, blocked: null })
+  })
+})

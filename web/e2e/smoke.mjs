@@ -510,6 +510,47 @@ await check('H2: 서브쿼리 — IN은 먼저 실행한 결과, EXISTS는 상�
   expect((await canvas.getByRole('table', { name: '그룹 결과' }).count()) === 0, '스칼라 서브쿼리 속 COUNT를 GROUP BY로 봄')
 })
 
+await check('H2: WITH·MINUS·분석 함수·ROLLUP을 DB가 계산', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('WITH big AS (SELECT * FROM R_ORDERS WHERE ORDER_ID > 5) SELECT * FROM big b JOIN R_CUSTOMERS c ON c.CUSTOMER_ID = b.CUSTOMER_ID')
+  await canvas.getByText('WITH big: WITH에 정의한 쿼리를 DB가 먼저 실행한 결과(전체 5행)를 테이블처럼 씁니다').waitFor({ timeout: 10000 })
+  await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').first().waitFor({ timeout: 10000 })
+  await page.waitForTimeout(600)
+  const withRows = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').allInnerTexts()
+  expect(withRows.length > 0 && withRows.every((r) => Number(r.split('\t')[0]) > 5), [JSON.stringify(withRows), ...sampleLog].join('\n'))
+  await noCanvasError(canvas)
+  await shot('02s-live-with')
+
+  await setSql('SELECT CUSTOMER_ID FROM R_ORDERS MINUS SELECT CUSTOMER_ID FROM R_CUSTOMERS')
+  await canvas.getByText(/MINUS: 첫째 SELECT에서 둘째 SELECT에도 있는 행을 뺍니다\. 흐린 행이 빠지는 행입니다\. 결과 1행/).waitFor({ timeout: 10000 })
+  expect((await canvas.getByRole('table', { name: 'MINUS 결과' }).innerText()).includes('C99'), 'MINUS 결과에 C99가 없음')
+  expect((await canvas.getByRole('table', { name: '1번째 SELECT 결과' }).locator('tbody tr.tone-dim').count()) > 0, '빠지는 행이 흐리지 않음')
+  await shot('02t-live-minus')
+
+  await setSql('SELECT o.ORDER_ID, ROW_NUMBER() OVER (PARTITION BY SUBSTR(o.CUSTOMER_ID, 1, 2) ORDER BY o.ORDER_ID DESC) AS rn FROM R_ORDERS o')
+  await canvas.getByText(/ROW_NUMBER … OVER: 같은 SUBSTR\(o\.CUSTOMER_ID, 1, 2\)끼리\(파티션 2개\)/).waitFor({ timeout: 10000 })
+  await page.waitForTimeout(600)
+  const win = await canvas.getByRole('table', { name: '분석 함수 결과' }).locator('tbody tr').allInnerTexts()
+  // C0 파티션: 9, 8, … 순서로 1, 2, … / C9 파티션: 10이 1
+  const cells = win.map((r) => r.split('\t').map((x) => x.trim()))
+  const ok = cells.length === 10 && cells.some((c) => c[0] === '10' && c[1] === '1') && cells.some((c) => c[0] === '9' && c[1] === '1') && cells.some((c) => c[0] === '1' && c[1] === '9')
+  expect(ok, [JSON.stringify(win), ...sampleLog].join('\n'))
+  await shot('02u-live-window')
+
+  await setSql('SELECT SUBSTR(o.CUSTOMER_ID, 1, 2), COUNT(*) FROM R_ORDERS o GROUP BY ROLLUP(SUBSTR(o.CUSTOMER_ID, 1, 2))')
+  await canvas.getByText(/ROLLUP: 앞 기준부터 차례로 하나씩 빼며 소계를 내고 마지막에 총계를 DB가 전체 데이터로 계산했습니다\. 결과 3행/).waitFor({ timeout: 10000 })
+  const total = canvas.getByRole('table', { name: '그룹 결과' }).locator('tbody tr.tone-total')
+  expect((await total.innerText()).includes('총계') && (await total.innerText()).includes('10'), [await total.innerText(), ...sampleLog].join('\n'))
+  await shot('02v-live-rollup')
+})
+
+await check('H2: 단계 그림이 없는 문법도 최종 결과 표가 바뀌고, 틀린 쿼리는 SQL 오류', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await finalResult(canvas, "SELECT COUNT(*) AS n FROM h2_orders HAVING COUNT(*) > 0", '')
+  await finalResult(canvas, "SELECT DISTINCT customer_id, COUNT(*) FROM h2_orders GROUP BY customer_id FETCH FIRST 1 ROWS ONLY", '')
+  await sqlError(canvas, 'SELECT nope_column FROM h2_orders', /NOPE_COLUMN/i)
+})
+
 await check('H2: INSERT·UPDATE·DELETE는 입력 중 바뀔 행만 미리 보여 주고 데이터는 그대로', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql("DELETE FROM R_ORDERS WHERE CUSTOMER_ID = 'C99'")
@@ -606,6 +647,59 @@ await check('화면: 경계선을 끌어 영역 크기 조절, 새로고침해�
   expect(text.includes('1행'), text)
 })
 
+/** 다 쓴 SELECT는 무엇이든 '최종 결과' 표가 DB 결과로 바뀌고, 미완성 안내는 없다. */
+async function finalResult(canvas, sql, expected) {
+  await setSql(sql)
+  const table = canvas.getByRole('table', { name: '최종 결과' })
+  await expectPoll(async () => {
+    const body = (await table.locator('tbody').innerText().catch(() => '')).trim()
+    return body.length > 0 && body.includes(expected)
+  }, `${sql} → ${expected}`)
+  const all = await canvas.innerText()
+  expect(!/아직\s*(시각화|미리|계산|보여|확인할 수)|미완성/.test(all), all)
+}
+
+async function expectPoll(fn, what, timeout = 15000) {
+  const end = Date.now() + timeout
+  while (Date.now() < end) {
+    if (await fn()) return
+    await page.waitForTimeout(250)
+  }
+  throw new Error(`기다려도 되지 않음: ${what}\n${sampleLog.join('\n')}`)
+}
+
+async function sqlError(canvas, sql, pattern) {
+  await setSql(sql)
+  await canvas.getByText(/^SQL 오류: /).first().waitFor({ timeout: 15000 })
+  const text = await canvas.getByText(/^SQL 오류: /).first().innerText()
+  expect(pattern.test(text), text)
+}
+
+/** 결과 칸 아래 페이지 표시: 전체 페이지 수를 확인하고 다음 페이지로 넘겨 첫 행 번호와 값을 본다. */
+async function checkPages(total, secondFirstValue) {
+  const pages = Math.ceil(total / 1000)
+  const nav = resultPanel.getByRole('navigation', { name: '결과 페이지' })
+  await nav.getByText(`/ ${pages}`).waitFor({ timeout: 30000 })
+  const summary = await resultPanel.innerText()
+  expect(summary.includes(`전체 ${total.toLocaleString('ko-KR')}행`), summary)
+  await nav.getByRole('button', { name: '다음 페이지' }).click()
+  const firstRow = resultPanel.locator('table.grid tbody tr').first()
+  for (const until = Date.now() + 15000; Date.now() < until; ) {
+    const cells = (await firstRow.innerText()).split('\t').map((c) => c.trim())
+    if (cells[0] === '1001') {
+      expect(cells[1] === secondFirstValue, cells.join('|'))
+      expect((await nav.getByRole('spinbutton', { name: '페이지 번호' }).inputValue()) === '2', 'page input')
+      expect(await nav.getByRole('button', { name: '다음 페이지' }).isDisabled(), 'next disabled on last page')
+      await nav.getByRole('button', { name: '이전 페이지' }).click()
+      await page.waitForTimeout(300)
+      expect((await firstRow.innerText()).trim().startsWith('1'), 'back to page 1')
+      return
+    }
+    await page.waitForTimeout(200)
+  }
+  throw new Error(`2페이지로 넘어가지 않음: ${await resultPanel.innerText()}`)
+}
+
 async function switchEngine(radioName, fill) {
   await header.getByRole('button', { name: '엔진 변경' }).click()
   const dialog = page.getByRole('dialog')
@@ -625,8 +719,8 @@ await check('DuckDB로 바꿔 분석 쿼리', async () => {
   expect(text.includes('3행'), text)
   const r = await cellTexts(0)
   expect(r[2] === '500', `grp 0 count ${r.join('|')}`)
-  const big = await run('SELECT * FROM sales')
-  expect(big.includes('처음 1,000행만 표시합니다'), big)
+  await run('SELECT * FROM sales ORDER BY id')
+  await checkPages(1500, '1001')
 })
 
 await check('DuckDB: UTF-8 CSV 가져와 집계', async () => {
@@ -666,6 +760,23 @@ await check('DuckDB: USING과 인라인 뷰도 DuckDB가 판정', async () => {
   const rows = await canvas.getByRole('table', { name: '합쳐진 테이블 INNER JOIN 결과' }).locator('tbody tr').allInnerTexts()
   expect(rows.length > 0 && rows.every((r) => r.includes('500')), [JSON.stringify(rows), ...sampleLog].join('\n'))
   await noCanvasError(canvas)
+})
+
+await check('DuckDB: EXCEPT와 GROUPING SETS도 DuckDB가 계산', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT grp FROM sales EXCEPT SELECT grp FROM sales WHERE grp = 0')
+  await canvas.getByText(/EXCEPT: 첫째 SELECT에서 둘째 SELECT에도 있는 행을 뺍니다\. 흐린 행이 빠지는 행입니다\. 결과 2행/).waitFor({ timeout: 15000 })
+  await setSql('SELECT grp, COUNT(*) FROM sales GROUP BY GROUPING SETS ((grp), ())')
+  await canvas.getByText(/GROUPING SETS: 적은 묶음마다 따로 집계를 DB가 전체 데이터로 계산했습니다\. 결과 4행/).waitFor({ timeout: 15000 })
+  const total = await canvas.getByRole('table', { name: '그룹 결과' }).locator('tbody tr.tone-total').innerText()
+  expect(total.includes('1500'), [total, ...sampleLog].join('\n'))
+})
+
+await check('DuckDB: PIVOT 같은 DuckDB 문법도 최종 결과 표로', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await finalResult(canvas, 'PIVOT (SELECT grp, amount FROM sales WHERE id <= 6) ON grp USING SUM(amount)', '')
+  await finalResult(canvas, 'SELECT grp, list(id ORDER BY id)[1] AS first_id FROM sales GROUP BY grp ORDER BY grp', '1')
+  await sqlError(canvas, 'SELECT nope_column FROM sales', /nope_column/i)
 })
 
 // ── 3. 실제 오라클 ────────────────────────────────────────────────
@@ -839,6 +950,38 @@ await check('오라클: NATURAL JOIN·세 테이블 조인·IN 서브쿼리·인
   await shot('05h-oracle-inline-view')
 })
 
+await check('오라클: WITH·RANK OVER·UNION ALL·CUBE를 오라클이 계산', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('WITH t AS (SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id) SELECT t.customer_id, RANK() OVER (ORDER BY t.total DESC) AS rk FROM t')
+  await canvas.getByText('WITH t: WITH에 정의한 쿼리를 DB가 먼저 실행한 결과(전체 3행)를 테이블처럼 씁니다').waitFor({ timeout: 15000 })
+  await canvas.getByText(/RANK … OVER: 전체 행을 하나의 파티션으로 t\.total DESC 순서로 순위를 매깁니다/).waitFor({ timeout: 15000 })
+  await page.waitForTimeout(600)
+  const rank = await canvas.getByRole('table', { name: '분석 함수 결과' }).locator('tbody tr').allInnerTexts()
+  expect(rank.length === 3 && rank[0].includes('C01') && rank[0].trim().endsWith('1'), [JSON.stringify(rank), ...sampleLog].join('\n'))
+  await noCanvasError(canvas)
+  await shot('05i-oracle-with-window')
+
+  await setSql('SELECT customer_id FROM orders UNION ALL SELECT customer_id FROM customers')
+  const line = canvas.getByText(/UNION ALL: 두 SELECT의 행을 그대로 이어 붙입니다\. 결과 \d+행 = 4 \+ \d+/)
+  await line.waitFor({ timeout: 15000 })
+  const m = /결과 (\d+)행 = 4 \+ (\d+)/.exec(await line.innerText())
+  expect(m && Number(m[1]) === 4 + Number(m[2]), await line.innerText())
+
+  await setSql('SELECT c.city, COUNT(*) FROM orders o JOIN customers c ON o.customer_id = c.customer_id GROUP BY CUBE(c.city)')
+  await canvas.getByText(/CUBE: 기준의 모든 조합마다 소계를 DB가 전체 데이터로 계산했습니다/).waitFor({ timeout: 15000 })
+  const total = await canvas.getByRole('table', { name: '그룹 결과' }).locator('tbody tr.tone-total').innerText()
+  expect(total.includes('총계') && total.includes('3'), [total, ...sampleLog].join('\n'))
+  await shot('05j-oracle-cube')
+})
+
+await check('오라클: CONNECT BY·(+) 조인·PERCENT도 최종 결과 표로, 틀린 쿼리는 ORA 오류', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await finalResult(canvas, 'SELECT LEVEL AS lv FROM dual CONNECT BY LEVEL <= 3', '3')
+  await finalResult(canvas, 'SELECT o.order_id, c.name FROM orders o, customers c WHERE o.customer_id = c.customer_id(+) ORDER BY o.order_id', '')
+  await finalResult(canvas, 'SELECT order_id FROM orders ORDER BY order_id FETCH FIRST 50 PERCENT ROWS ONLY', '')
+  await sqlError(canvas, 'SELECT nope_column FROM orders', /ORA-00904/)
+})
+
 await check('PL/SQL: 익명 블록의 DBMS_OUTPUT 출력이 결과 아래에 보임', async () => {
   const text = await run("BEGIN\n  FOR i IN 1..3 LOOP\n    DBMS_OUTPUT.PUT_LINE('줄 ' || i);\n  END LOOP;\nEND;")
   const out = await resultPanel.getByRole('region', { name: 'DBMS_OUTPUT 출력' }).locator('pre').innerText()
@@ -943,11 +1086,10 @@ await check('선택한 부분만 Ctrl+Enter로 실행', async () => {
   expect(r[1] === 'B', `결과 ${r.join('|')}`)
 })
 
-await check('1,500행 → 1,000행만 표시', async () => {
-  const text = await run('SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 1500')
-  await shot('07-truncated')
-  expect(text.includes('처음 1,000행만 표시합니다'), text)
-  expect(text.includes('1,000행'), text)
+await check('1,500행 → 한 페이지 1,000행, 가운데 아래에서 2페이지로 넘김', async () => {
+  await run('SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 1500')
+  await shot('07-pages')
+  await checkPages(1500, '1001')
 })
 
 await check('연결 해제 후 Ctrl+Enter → 연결 안내', async () => {

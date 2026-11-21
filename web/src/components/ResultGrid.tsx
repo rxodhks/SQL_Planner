@@ -1,3 +1,5 @@
+import { useEffect, useRef, useState } from 'react'
+import { queryCount, queryPage } from '../api'
 import type { CellValue, CompileError, QueryResult } from '../api'
 import { failedToCompile } from '../script'
 import './ResultGrid.css'
@@ -39,16 +41,93 @@ function changed(result: QueryResult): string {
   return count > 0 ? `${nf.format(count)}행이 변경되었습니다` : '실행되었습니다'
 }
 
-function Grid({ result }: { result: QueryResult }) {
+/** 한 페이지에 보여 주는 최대 행 수(서버와 같다) */
+export const PAGE_SIZE = 1000
+
+type PageView = { page: number; rows: CellValue[][]; hasMore: boolean }
+
+function Grid({ result, paged = true }: { result: QueryResult; paged?: boolean }) {
+  const pageId = paged && result.truncated ? (result.pageId ?? null) : null
+  const [view, setView] = useState<PageView>({ page: 0, rows: result.rows, hasMore: result.truncated })
+  const [cache, setCache] = useState<Map<number, PageView>>(() => new Map())
+  const [total, setTotal] = useState<number | null | 'unknown'>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [typed, setTyped] = useState('1')
+  const scroller = useRef<HTMLDivElement>(null)
+
+  // 페이지가 바뀌면 표를 맨 위부터
+  useEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0
+  }, [view.page])
+
+  // 새 결과가 오면 첫 페이지부터
+  useEffect(() => {
+    const first = { page: 0, rows: result.rows, hasMore: result.truncated }
+    setView(first)
+    setCache(new Map([[0, first]]))
+    setTotal(null)
+    setError(null)
+    setTyped('1')
+    if (!pageId) return
+    let alive = true
+    queryCount(pageId).then(
+      (r) => alive && setTotal(r.total),
+      () => alive && setTotal('unknown'),
+    )
+    return () => {
+      alive = false
+    }
+  }, [result, pageId])
+
+  const pages = typeof total === 'number' ? Math.max(1, Math.ceil(total / PAGE_SIZE)) : null
+  const lastIndex = pages !== null ? pages - 1 : null
+  const canNext = lastIndex !== null ? view.page < lastIndex : view.hasMore
+
+  const go = (target: number) => {
+    if (!pageId || loading) return
+    const page = Math.max(0, lastIndex !== null ? Math.min(target, lastIndex) : target)
+    setTyped(String(page + 1))
+    if (page === view.page) return
+    const hit = cache.get(page)
+    if (hit) {
+      setView(hit)
+      setError(null)
+      return
+    }
+    setLoading(true)
+    queryPage(pageId, page).then(
+      (r) => {
+        const next = { page: r.page, rows: r.rows, hasMore: r.hasMore }
+        setCache((m) => new Map(m).set(r.page, next))
+        setView(next)
+        setTyped(String(r.page + 1))
+        setError(null)
+        setLoading(false)
+      },
+      (e: unknown) => {
+        setError(e instanceof Error ? e.message : String(e))
+        setTyped(String(view.page + 1))
+        setLoading(false)
+      },
+    )
+  }
+
+  const offset = view.page * PAGE_SIZE
+  const count = pageId
+    ? typeof total === 'number'
+      ? `전체 ${nf.format(total)}행`
+      : `${nf.format(PAGE_SIZE)}행 이상`
+    : `${nf.format(result.rows.length)}행`
   return (
     <>
       <div className="result-summary">
         <span>
-          {nf.format(result.rows.length)}행 · {seconds(result.elapsedMs)}
+          {count} · {seconds(result.elapsedMs)}
         </span>
-        {result.truncated && <span className="result-note">처음 1,000행만 표시합니다</span>}
+        {result.truncated && !pageId && <span className="result-note">처음 1,000행만 표시합니다</span>}
       </div>
-      <div className="result-scroll">
+      <div className="result-scroll" ref={scroller}>
         <table className="grid">
           <thead>
             <tr>
@@ -63,9 +142,9 @@ function Grid({ result }: { result: QueryResult }) {
             </tr>
           </thead>
           <tbody>
-            {result.rows.map((row, r) => (
-              <tr key={r}>
-                <td className="rownum">{r + 1}</td>
+            {view.rows.map((row, r) => (
+              <tr key={offset + r}>
+                <td className="rownum">{offset + r + 1}</td>
                 {row.map((v, i) => (
                   <Cell key={i} value={v} />
                 ))}
@@ -73,8 +152,40 @@ function Grid({ result }: { result: QueryResult }) {
             ))}
           </tbody>
         </table>
-        {result.rows.length === 0 && <p className="result-message">결과가 없습니다</p>}
+        {view.rows.length === 0 && <p className="result-message">결과가 없습니다</p>}
       </div>
+      {pageId && (
+        <nav className="result-pager" aria-label="결과 페이지" aria-busy={loading}>
+          <button type="button" aria-label="이전 페이지" disabled={view.page === 0 || loading} onClick={() => go(view.page - 1)}>
+            ‹
+          </button>
+          <input
+            type="number"
+            aria-label="페이지 번호"
+            min={1}
+            max={pages ?? undefined}
+            value={typed}
+            onChange={(e) => setTyped(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                const n = Number(typed)
+                if (Number.isFinite(n) && n >= 1) go(Math.floor(n) - 1)
+                else setTyped(String(view.page + 1))
+              }
+            }}
+            onBlur={() => setTyped(String(view.page + 1))}
+          />
+          <span className="pages">/ {pages ?? (total === 'unknown' ? '?' : '…')}</span>
+          <button type="button" aria-label="다음 페이지" disabled={!canNext || loading} onClick={() => go(view.page + 1)}>
+            ›
+          </button>
+          {error && (
+            <span role="alert" className="pager-error">
+              {error}
+            </span>
+          )}
+        </nav>
+      )}
     </>
   )
 }
@@ -196,7 +307,7 @@ function Script({ steps, running, total, onJump }: { steps: Step[]; running: boo
       {lastQuery && (
         <>
           <p className="result-message script-grid-title">{lastQuery.line}줄 결과</p>
-          <Grid result={lastQuery.outcome.result} />
+          <Grid result={lastQuery.outcome.result} paged={false} />
         </>
       )}
     </div>

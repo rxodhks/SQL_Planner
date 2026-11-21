@@ -413,3 +413,14 @@
     animation: none;
   }
 }
+
+/* ROLLUP·CUBE·GROUPING SETS: DB가 만든 소계·총계 행 */
+.live-table tr.tone-subtotal td {
+  background: color-mix(in srgb, var(--accent, #4a8cff) 10%, transparent);
+  font-style: italic;
+}
+.live-table tr.tone-total td {
+  background: color-mix(in srgb, var(--accent, #4a8cff) 18%, transparent);
+  font-weight: 600;
+  border-top: 1px solid color-mix(in srgb, var(--accent, #4a8cff) 45%, transparent);
+}

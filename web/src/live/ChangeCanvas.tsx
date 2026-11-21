@@ -1,7 +1,7 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
-import type { CellValue, GroupSample, JoinSample, LimitSample, SubquerySample, TableSample } from '../api'
+import type { CellValue, GroupSample, JoinSample, LimitSample, SetOpSample, SubquerySample, TableSample, WindowSample } from '../api'
 import { whereExample } from '../sqlBuilders'
-import { joinReady, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
+import { joinReady, subqueryKey, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
 import type { Load, Samples } from './useSamples'
 import './ChangeCanvas.css'
 
@@ -14,7 +14,7 @@ const LINK_W = 56
  * delete·change·insert: 데이터 변경 미리보기(빨강·노랑·초록).
  * cut·skip·gap: 행 개수 제한에서 잘리는 행, OFFSET으로 건너뛰는 행, 사이에 생략한 행.
  */
-type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null' | 'delete' | 'change' | 'insert' | 'cut' | 'skip' | 'gap'
+type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null' | 'delete' | 'change' | 'insert' | 'cut' | 'skip' | 'gap' | 'subtotal' | 'total'
 /** group: GROUP BY에서 속한 그룹 번호(색), dropped: HAVING에서 빠지는 그룹, cellClass: 칸마다 덧붙일 클래스 */
 type RowView = { key: string; cells: CellValue[]; tone: Tone; group?: number; dropped?: boolean; cellClass?: (string | undefined)[] }
 type TableView = {
@@ -427,7 +427,7 @@ function dmlBody(shape: DmlShape, load: Samples['preview']) {
     } else if (!shape.complete) {
       status = { text: '바뀔 행을 보려면 문장을 마저 쓰세요', tone: 'wait' }
     } else if (load.status === 'error') {
-      status = { text: `미리보기를 아직 만들 수 없습니다: ${load.error}`, tone: 'info' }
+      status = { text: `미리보기 오류: ${load.error}`, tone: 'info' }
     } else if (load.status === 'ready') {
       const p = load.data
       const rows: Omit<RowView, 'key'>[] =
@@ -482,8 +482,162 @@ function dmlBody(shape: DmlShape, load: Samples['preview']) {
   )
 }
 
+type SetOpShape = Extract<QueryShape, { state: 'setop' }>
+
+/** 집합 연산이 하는 일 */
+function setopText(ops: string[], data: SetOpSample): string {
+  const totals = data.branches.map((b) => b.total)
+  if (ops.length > 1) {
+    return `${ops.join(', ')}: DB의 규칙대로 차례로 적용했습니다(오라클은 왼쪽부터 차례로, 다른 DB는 INTERSECT를 먼저). 결과 ${data.total}행`
+  }
+  const [a, b] = totals
+  switch (ops[0]) {
+    case 'UNION ALL':
+      return `UNION ALL: 두 SELECT의 행을 그대로 이어 붙입니다. 결과 ${data.total}행 = ${a} + ${b}`
+    case 'UNION':
+    case 'UNION DISTINCT':
+      return `UNION: 이어 붙인 뒤 같은 행은 하나만 남깁니다. ${a + b}행 중 ${a + b - data.total}행이 합쳐져 결과 ${data.total}행`
+    case 'INTERSECT':
+    case 'INTERSECT DISTINCT':
+    case 'INTERSECT ALL':
+      return `INTERSECT: 두 SELECT 모두에 있는 행만 남습니다. 흐린 행은 다른 쪽에 없어 빠지는 행입니다. 결과 ${data.total}행`
+    default:
+      return `${ops[0]}: 첫째 SELECT에서 둘째 SELECT에도 있는 행을 뺍니다. 흐린 행이 빠지는 행입니다. 결과 ${data.total}행`
+  }
+}
+
+type ReadQueryShape = Extract<QueryShape, { state: 'query' }>
+
+/** SELECT로 시작하지 않는 조회: DB가 문장 전체를 실행한 결과 표가 입력할 때마다 바뀐다. */
+function queryBody(shape: ReadQueryShape, load: Samples['result']) {
+  const data = load.status === 'ready' ? load.data : null
+  let status: { text: string; tone: 'wait' | 'error' | 'info' }
+  if (shape.result.blocked) {
+    status = { text: `데이터를 바꿀 수 있는 단어(${shape.result.blocked})가 있어 미리 실행하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+  } else if (!shape.result.complete) {
+    status = { text: `${shape.keyword} 문장을 마저 쓰면 DB가 실행한 결과가 여기에 나타납니다`, tone: 'wait' }
+  } else if (load.status === 'error') {
+    status = { text: `SQL 오류: ${load.error}`, tone: 'error' }
+  } else if (data) {
+    status = { text: `${shape.keyword}: DB가 문장 전체를 실행한 결과입니다. 전체 ${data.total}행`, tone: 'info' }
+  } else {
+    status = { text: 'DB가 실행하는 중', tone: 'wait' }
+  }
+  return (
+    <>
+      <div className="live-stage">
+        <AnimatePresence mode="popLayout">
+          {data && (
+            <Table
+              key="final"
+              view={{ columns: data.columns, rows: keyed(data.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), 'f'), keyColumn: -1, busy: false, error: null, pick: null }}
+              label="최종 결과"
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  최종 결과 <span className="alias">전체 {data.total}행{data.rows.length < data.total ? ` 중 앞의 ${data.rows.length}행` : ''}</span>
+                </span>
+              }
+            />
+          )}
+        </AnimatePresence>
+      </div>
+      <div className="live-status" aria-live="polite">
+        <p className={status.tone === 'error' ? 'live-error' : status.tone === 'wait' ? 'live-wait' : 'live-info'}>{status.text}</p>
+      </div>
+    </>
+  )
+}
+
+function setopBody(shape: SetOpShape, load: Samples['setop']) {
+  const label = [...new Set(shape.ops)].join('·')
+  let status: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
+  const data = load.status === 'ready' ? load.data : null
+  if (shape.blocked) {
+    status = { text: `데이터를 바꿀 수 있는 단어(${shape.blocked})가 있어 미리 실행하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+  } else if (!shape.complete) {
+    const n = shape.branches.findIndex((b) => !b.complete)
+    status = { text: `${label}: ${n + 1}번째 SELECT를 마저 쓰면 결과를 합칩니다`, tone: 'wait' }
+  } else if (load.status === 'error') {
+    status = { text: `${label} 오류: ${load.error}`, tone: 'error' }
+  } else if (data) {
+    status = { text: setopText(shape.ops, data), tone: 'info' }
+  } else {
+    status = { text: 'SELECT마다 실행해 합치는 중', tone: 'wait' }
+  }
+  return (
+    <>
+      <div className="live-stage">
+        <AnimatePresence mode="popLayout">
+          {data &&
+            data.branches.map((b, k) => {
+              const name = `${k + 1}번째 SELECT 결과`
+              const rows = keyed(b.rows.map((cells, i) => ({ cells, tone: (b.inResult[i] ? 'plain' : 'dim') as Tone })), `b${k}`)
+              return (
+                <Table
+                  key={`branch-${k}`}
+                  view={{ columns: b.columns, rows, keyColumn: -1, busy: false, error: null, pick: null }}
+                  label={name}
+                  placeholderRows={0}
+                  title={
+                    <span className="combined-title">
+                      {name} <span className="alias">전체 {b.total}행{k > 0 ? ` · ${shape.ops[k - 1]}` : ''}</span>
+                    </span>
+                  }
+                />
+              )
+            })}
+          {!data && shape.branches.map((b, k) => <SlotBox key={`branch-wait-${k}`} title={`${k + 1}번째 SELECT`} text={b.complete ? '실행 대기' : '입력 중'} />)}
+          {data && (
+            <Table
+              key="setop-result"
+              view={{ columns: data.columns, rows: keyed(data.rows.map((cells) => ({ cells, tone: 'match' as Tone })), 'r'), keyColumn: -1, busy: false, error: null, pick: null }}
+              label={`${label} 결과`}
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  {label} 결과 <span className="alias">전체 {data.total}행{data.rows.length < data.total ? ` 중 앞의 ${data.rows.length}행` : ''}</span>
+                </span>
+              }
+            />
+          )}
+        </AnimatePresence>
+      </div>
+      <div className="live-status" aria-live="polite">
+        {status && <p className={status.tone === 'error' ? 'live-error' : status.tone === 'wait' ? 'live-wait' : 'live-info'}>{status.text}</p>}
+      </div>
+    </>
+  )
+}
+
+/** 분석 함수가 하는 일 */
+function windowText(w: { func: string; partition: string[]; order: { expr: string; dir: string | null; nulls: string | null }[]; frame: boolean }, data: WindowSample): string {
+  const part = w.partition.length ? `같은 ${w.partition.join(', ')}끼리(파티션 ${data.partitions}개)` : '전체 행을 하나의 파티션으로'
+  const ord = w.order.length
+    ? ` ${w.order.map((o) => [o.expr, o.dir, o.nulls ? `NULLS ${o.nulls}` : null].filter(Boolean).join(' ')).join(', ')} 순서로`
+    : ''
+  const what: Record<string, string> = {
+    ROW_NUMBER: '1부터 번호를 매깁니다',
+    RANK: '순위를 매깁니다(같은 값은 같은 순위, 다음 순위는 건너뜀)',
+    DENSE_RANK: '순위를 매깁니다(같은 값은 같은 순위, 건너뛰지 않음)',
+    NTILE: '고르게 나눈 묶음 번호를 매깁니다',
+    LAG: '앞 행의 값을 가져옵니다',
+    LEAD: '뒤 행의 값을 가져옵니다',
+    FIRST_VALUE: '첫 행의 값을 가져옵니다',
+    LAST_VALUE: '창의 마지막 행 값을 가져옵니다',
+    PERCENT_RANK: '백분위 순위를 계산합니다',
+    CUME_DIST: '누적 분포를 계산합니다',
+  }
+  const agg = ['SUM', 'AVG', 'COUNT', 'MIN', 'MAX'].includes(w.func)
+  const body =
+    what[w.func] ??
+    (agg ? (w.order.length || w.frame ? `${w.func} 값을 창 범위까지 누적해 계산합니다` : `${w.func} 값을 파티션 전체로 계산합니다`) : `${w.func} 값을 계산합니다`)
+  return `${w.func} … OVER: ${part}${ord} ${body}. GROUP BY와 달리 행이 줄지 않습니다. 값은 전체 ${data.total}행으로 DB가 계산했습니다`
+}
+
 /** 화면에 쓸 테이블 이름. 인라인 뷰는 '인라인 뷰'. */
-const displayName = (slot: Slot) => (slot.kind === 'table' ? (slot.subquery ? '인라인 뷰' : slot.table.name) : slot.kind === 'derived' ? '인라인 뷰' : '')
+const displayName = (slot: Slot) =>
+  slot.kind === 'table' ? (slot.cte ?? (slot.subquery ? '인라인 뷰' : slot.table.name)) : slot.kind === 'derived' ? (slot.cte ?? '인라인 뷰') : ''
 
 /** 조인을 쓴 모양 그대로의 이름 */
 function joinLabel(j: JoinShape): string {
@@ -560,6 +714,9 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   if (shape.state === 'other') {
     return <Hint>{shape.keyword} 문장은 실행 버튼을 눌러야 반영됩니다. 입력 중에는 SELECT만 미리 보여 줍니다</Hint>
   }
+  if (shape.state === 'setop') return setopBody(shape, samples.setop)
+  if (shape.state === 'query') return queryBody(shape, samples.result)
+  const subKey = (sql: string) => subqueryKey(shape.with, sql)
   const join = shape.join
   const on = join?.on ?? null
   const base = shape.base
@@ -686,7 +843,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       whereHelp = whereExample(where.baseCall ?? left.name, sample)
       awaiting = true
     } else if (samples.filtered.status === 'error') {
-      whereStatus = { text: `${askedWhat} 아직 확인할 수 없습니다: ${samples.filtered.error}`, tone: 'info' }
+      whereStatus = { text: `${askedWhat} 적용하다 DB 오류가 났습니다: ${samples.filtered.error}`, tone: 'info' }
     } else if (counts) {
       const { total, kept } = counts
       const text =
@@ -706,9 +863,12 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   const distinct = shape.distinct && !group
   const grouped: GroupSample | null = (group || distinct) && samples.grouped.status === 'ready' ? samples.grouped.data : null
   let groupView: { columns: string[]; rows: RowView[] } | null = null
+  const rolledUp = !!group?.sets
   if (grouped) {
     const members = grouped.groups.flatMap((gr, gi) => gr.members.map((cells) => ({ cells, tone: 'plain' as Tone, group: gi })))
-    if (grouped.right && combined) {
+    if (rolledUp) {
+      // 소계·총계 행에는 대표 행이 없다. 대표 행은 그대로 둔다.
+    } else if (grouped.right && combined) {
       combined = { columns: [...grouped.left.columns, ...grouped.right.columns], rows: keyed(members, 'g') }
     } else if (!grouped.right && left) {
       left = { ...left, columns: grouped.left.columns, pick: pickFlags(grouped.left.columns, picked?.base ?? null), rows: keyed(members, 'g'), busy: false }
@@ -717,12 +877,17 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     groupView = {
       columns: [...keyNames, ...grouped.aggregates, distinct ? '합쳐진 행' : '모인 행'],
       rows: keyed(
-        grouped.groups.map((gr, gi) => ({
-          cells: [...gr.keys, ...gr.values, `${gr.size}행 → 1행`],
-          tone: 'plain' as Tone,
-          group: gi,
-          dropped: gr.keep === false,
-        })),
+        grouped.groups.map((gr, gi) => {
+          const rolled = gr.rolled ?? null
+          const all = !!rolled && rolled.length > 0 && rolled.every(Boolean)
+          const some = !!rolled && rolled.some(Boolean)
+          return {
+            cells: [...gr.keys.map((k, i) => (rolled?.[i] ? (all ? '총계' : '소계') : k)), ...gr.values, `${gr.size}행 → 1행`],
+            tone: (all ? 'total' : some ? 'subtotal' : 'plain') as Tone,
+            group: rolledUp ? undefined : gi,
+            dropped: gr.keep === false,
+          }
+        }),
         'G',
       ),
     }
@@ -744,7 +909,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     } else if (where && (!where.complete || where.blocked)) {
       groupStatus = { text: 'WHERE를 마저 쓰면 같은 값의 행을 합칩니다', tone: 'wait' }
     } else if (samples.grouped.status === 'error') {
-      groupStatus = { text: `DISTINCT를 아직 확인할 수 없습니다: ${samples.grouped.error}`, tone: 'info' }
+      groupStatus = { text: `DISTINCT 계산 오류: ${samples.grouped.error}`, tone: 'info' }
     } else if (grouped) {
       groupStatus = { text: `DISTINCT: 같은 값의 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 ${grouped.totalGroups}행입니다`, tone: 'info' }
     } else {
@@ -764,7 +929,19 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
     } else if (where && (!where.complete || where.blocked)) {
       groupStatus = { text: 'WHERE를 마저 쓰면 그룹을 모읍니다', tone: 'wait' }
     } else if (samples.grouped.status === 'error') {
-      groupStatus = { text: `GROUP BY를 아직 확인할 수 없습니다: ${samples.grouped.error}`, tone: 'info' }
+      groupStatus = { text: `GROUP BY 계산 오류: ${samples.grouped.error}`, tone: 'info' }
+    } else if (grouped && group.sets) {
+      const sub = grouped.groups.filter((gr) => gr.rolled?.some(Boolean)).length
+      const what =
+        group.sets.kind === 'ROLLUP'
+          ? '앞 기준부터 차례로 하나씩 빼며 소계를 내고 마지막에 총계'
+          : group.sets.kind === 'CUBE'
+            ? '기준의 모든 조합마다 소계'
+            : '적은 묶음마다 따로 집계'
+      groupStatus = {
+        text: `${group.sets.kind}: ${what}를 DB가 전체 데이터로 계산했습니다. 결과 ${grouped.totalGroups}행 중 ${grouped.groups.length}행(소계·총계 ${sub}행 포함)을 보여 줍니다`,
+        tone: 'info',
+      }
     } else if (grouped) {
       groupStatus = group.implicit
         ? { text: `집계 함수만 있어 모든 행(${grouped.groups[0]?.size ?? 0}행)이 한 행으로 접힙니다`, tone: 'info' }
@@ -811,7 +988,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           : null
     } else if (samples.filtered.status === 'error') {
       // WHERE와 함께 물었으면 WHERE 줄에 이미 나온다.
-      orderStatus = sentWhere ? null : { text: `${askedWhat} 아직 확인할 수 없습니다: ${samples.filtered.error}`, tone: 'info' }
+      orderStatus = sentWhere ? null : { text: `${askedWhat} 적용하다 DB 오류가 났습니다: ${samples.filtered.error}`, tone: 'info' }
     } else if (ordered === 'sorted') {
       orderStatus = { text: `대표 행을 ORDER BY ${order.text} 순서로 놓았습니다`, tone: 'info' }
     } else if (ordered === 'unknown') {
@@ -827,7 +1004,47 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   let projectedView: { columns: string[]; fresh: boolean[]; rows: RowView[] } | null = null
   let projectedStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
   const computedItems = output ? output.items.filter((i) => i.computed) : []
-  if (output && computedItems.length > 0 && !group && !distinct && !limit && left) {
+  // 분석 함수: 값은 전체 결과로 DB가 계산하고, 같은 파티션끼리 같은 색으로 붙여 보여 준다.
+  let windowView: { columns: string[]; fresh: boolean[]; rows: RowView[]; caption: string } | null = null
+  let windowStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
+  if (output?.window && !limit && left) {
+    const wl = samples.windowed
+    const win = output.window
+    if (group || distinct) {
+      windowStatus = { text: 'GROUP BY·DISTINCT와 함께 쓴 분석 함수 값은 DB가 실행한 최종 결과 표에 나옵니다', tone: 'info' }
+    } else if (output.blocked) {
+      windowStatus = { text: `데이터를 바꿀 수 있는 식(${output.blocked})은 입력 중에 미리 계산하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+    } else if (output.unsupported) {
+      windowStatus = { text: output.unsupported, tone: 'info' }
+    } else if (wl.status === 'ready') {
+      let part = -1
+      let prev: string | null = null
+      const rows = wl.data.rows.map((r) => {
+        const id = JSON.stringify(r.partition)
+        if (id !== prev) part++
+        prev = id
+        return { cells: r.values, tone: 'plain' as Tone, group: win.partition.length ? part : undefined }
+      })
+      windowView = {
+        columns: output.items.map((i) => i.label),
+        fresh: output.items.map((i) => i.computed),
+        rows: keyed(rows, 'w'),
+        caption: `전체 ${wl.data.total}행${wl.data.rows.length < wl.data.total ? ` 중 앞의 ${wl.data.rows.length}행` : ''}`,
+      }
+      windowStatus = { text: windowText(win, wl.data), tone: 'info' }
+    } else if (wl.status === 'error') {
+      windowStatus = { text: `분석 함수 계산 오류: ${wl.error}`, tone: 'info' }
+    } else if (wl.status === 'loading') {
+      windowStatus = { text: '전체 데이터로 분석 함수를 계산하는 중', tone: 'wait' }
+    } else if (!win.complete || !output.complete) {
+      windowStatus = { text: 'OVER (…) 입력 대기', tone: 'wait' }
+    } else if (joinPending) {
+      windowStatus = { text: 'ON 조건을 먼저 완성하면 분석 함수를 계산합니다', tone: 'wait' }
+    } else if (where && (!where.complete || where.blocked || where.unsupported)) {
+      windowStatus = { text: 'WHERE를 마저 쓰면 분석 함수를 계산합니다', tone: 'wait' }
+    }
+  }
+  if (output && !output.window && computedItems.length > 0 && !group && !distinct && !limit && left) {
     const p = samples.projected
     if (output.unsupported) {
       projectedStatus = { text: output.unsupported, tone: 'info' }
@@ -847,7 +1064,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
         tone: 'info',
       }
     } else if (p.status === 'error') {
-      projectedStatus = { text: `SELECT 식을 아직 계산할 수 없습니다: ${p.error}`, tone: 'info' }
+      projectedStatus = { text: `SELECT 식 계산 오류: ${p.error}`, tone: 'info' }
     } else if (p.status === 'loading') {
       projectedStatus = { text: 'SELECT 결과를 계산하는 중', tone: 'wait' }
     } else if (!output.complete) {
@@ -884,7 +1101,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
         limitLines.push({ text: 'ORDER BY가 없으면 어떤 행이 남을지는 DB가 행을 읽는 순서에 따라 달라집니다', tone: 'info' })
       }
     } else if (l.status === 'error') {
-      limitLines.push({ text: `행 개수 제한을 아직 확인할 수 없습니다: ${l.error}`, tone: 'info' })
+      limitLines.push({ text: `행 개수 제한 계산 오류: ${l.error}`, tone: 'info' })
     } else if (l.status === 'loading') {
       limitLines.push({ text: '남는 행을 찾는 중', tone: 'wait' })
     } else if (joinPending) {
@@ -923,10 +1140,17 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   for (const sl of [...chainSlots, ...(rightSlot ? [rightSlot] : [])]) {
     const sql = sl.kind === 'derived' ? (sl.closed ? sl.sql : null) : sl.kind === 'table' ? (sl.subquery ?? null) : null
     if (!sql) continue
-    const load = samples.subqueries.get(sql)
-    if (load?.status === 'error') viewLines.push({ text: `인라인 뷰를 실행할 수 없습니다: ${load.error}`, tone: 'error' })
+    const load = samples.subqueries.get(subKey(sql))
+    const cte = sl.kind === 'table' || sl.kind === 'derived' ? sl.cte : undefined
+    const what = cte ? `WITH ${cte}` : '인라인 뷰'
+    if (load?.status === 'error') viewLines.push({ text: `${what}를 실행할 수 없습니다: ${load.error}`, tone: 'error' })
     else if (load?.status === 'ready')
-      viewLines.push({ text: `인라인 뷰: FROM 속 서브쿼리를 DB가 먼저 실행한 결과(전체 ${load.data.total}행)를 테이블처럼 씁니다`, tone: 'info' })
+      viewLines.push({
+        text: cte
+          ? `WITH ${cte}: WITH에 정의한 쿼리를 DB가 먼저 실행한 결과(전체 ${load.data.total}행)를 테이블처럼 씁니다`
+          : `인라인 뷰: FROM 속 서브쿼리를 DB가 먼저 실행한 결과(전체 ${load.data.total}행)를 테이블처럼 씁니다`,
+        tone: 'info',
+      })
   }
   // WHERE 속 서브쿼리: 따로 실행할 수 있으면 그 결과를 보여 준다.
   const subqueryViews: { key: string; label: string; view: { columns: string[]; rows: RowView[] } }[] = []
@@ -936,7 +1160,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       subqueryLines.push({ text: subqueryText(q, null), tone: 'info' })
       continue
     }
-    const load = samples.subqueries.get(q.sql)
+    const load = samples.subqueries.get(subKey(q.sql))
     if (load?.status === 'ready') {
       const d = load.data
       subqueryViews.push({
@@ -953,10 +1177,23 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   }
   const derivedBox = (sl: Slot | undefined, key: string) => {
     if (sl?.kind !== 'derived') return null
-    const load = sl.closed ? samples.subqueries.get(sl.sql) : undefined
-    const titleText = !sl.closed ? '인라인 뷰 입력 중' : load?.status === 'error' ? '인라인 뷰를 실행할 수 없습니다' : '인라인 뷰 실행 중'
-    return <SlotBox key={key} title={titleText} text={sl.alias ?? undefined} />
+    const load = sl.closed ? samples.subqueries.get(subKey(sl.sql)) : undefined
+    const what = sl.cte ? `WITH ${sl.cte}` : '인라인 뷰'
+    const titleText = !sl.closed ? `${what} 입력 중` : load?.status === 'error' ? `${what}를 실행할 수 없습니다` : `${what} 실행 중`
+    return <SlotBox key={key} title={titleText} text={sl.alias ?? sl.cte ?? undefined} />
   }
+
+  // 최종 결과: 문장 전체를 DB가 그대로 실행한 결과. 어떤 SELECT든 여기서 바뀌어 보인다.
+  const res = samples.result
+  const finalView =
+    res.status === 'ready'
+      ? {
+          columns: res.data.columns,
+          rows: keyed(res.data.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), 'f'),
+          caption: `전체 ${res.data.total}행${res.data.rows.length < res.data.total ? ` 중 앞의 ${res.data.rows.length}행` : ''}`,
+        }
+      : null
+  const resultError = res.status === 'error' ? res.error : null
 
   const awaitBase = awaiting && !join
   const awaitCombined = awaiting && !!join
@@ -1050,6 +1287,19 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
               }
             />
           )}
+          {windowView && (
+            <Table
+              key="window"
+              view={{ columns: windowView.columns, fresh: windowView.fresh, rows: windowView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+              label="분석 함수 결과"
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  분석 함수 결과 <span className="alias">{windowView.caption}</span>
+                </span>
+              }
+            />
+          )}
           {projectedView && (
             <Table
               key="projected"
@@ -1089,9 +1339,23 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
               }
             />
           )}
+          {finalView && (
+            <Table
+              key="final"
+              view={{ columns: finalView.columns, rows: finalView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+              label="최종 결과"
+              placeholderRows={0}
+              title={
+                <span className="combined-title">
+                  최종 결과 <span className="alias">{finalView.caption}</span>
+                </span>
+              }
+            />
+          )}
         </AnimatePresence>
       </div>
       <div className="live-status" aria-live="polite">
+        {resultError && <p className="live-error">SQL 오류: {resultError}</p>}
         {status && <p className={status.tone === 'error' ? 'live-error' : 'live-wait'}>{status.text}</p>}
         {joinLines.map((text) => (
           <p key={text} className="live-info">
@@ -1134,6 +1398,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           </p>
         )}
         {havingStatus && <p className={havingStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{havingStatus.text}</p>}
+        {windowStatus && <p className={windowStatus.tone === 'error' ? 'live-error' : windowStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{windowStatus.text}</p>}
         {projectedStatus && (
           <p className={projectedStatus.tone === 'error' ? 'live-error' : projectedStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>
             {projectedStatus.text}

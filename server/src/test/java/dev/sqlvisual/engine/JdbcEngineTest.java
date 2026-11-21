@@ -47,6 +47,50 @@ class JdbcEngineTest {
         engine.execute("INSERT INTO t VALUES (2, 'b')", 1000);
     }
 
+    private void insertMany(int n) {
+        engine.execute("INSERT INTO t SELECT X, 'n' || X FROM SYSTEM_RANGE(1, " + n + ")", 1000);
+    }
+
+    @Test
+    void readsAnyPageOfALargeResultInOrder() {
+        insertMany(2500);
+        String sql = "SELECT id FROM t ORDER BY id";
+        PageRead p0 = engine.readPage(sql, 0, 1000);
+        assertThat(p0.columns()).containsExactly("ID");
+        assertThat(p0.rows()).hasSize(1000);
+        assertThat(p0.rows().get(0)).containsExactly(1L);
+        assertThat(p0.hasMore()).isTrue();
+        PageRead p2 = engine.readPage(sql, 2, 1000);
+        assertThat(p2.rows()).hasSize(500);
+        assertThat(p2.rows().get(0)).containsExactly(2001L);
+        assertThat(p2.hasMore()).isFalse();
+        // 뒤로 돌아가도 같은 행
+        PageRead p1 = engine.readPage(sql, 1, 1000);
+        assertThat(p1.rows().get(0)).containsExactly(1001L);
+        assertThat(p1.rows().get(999)).containsExactly(2000L);
+        assertThat(p1.hasMore()).isTrue();
+    }
+
+    @Test
+    void pageBeyondTheEndIsEmptyAndOtherStatementsDoNotBreakPaging() {
+        insertMany(1500);
+        String sql = "SELECT id FROM t ORDER BY id";
+        assertThat(engine.readPage(sql, 0, 1000).rows()).hasSize(1000);
+        engine.execute("SELECT COUNT(*) FROM t", 1000);
+        engine.commit();
+        PageRead p1 = engine.readPage(sql, 1, 1000);
+        assertThat(p1.rows()).hasSize(500);
+        assertThat(p1.rows().get(0)).containsExactly(1001L);
+        assertThat(engine.readPage(sql, 5, 1000).rows()).isEmpty();
+    }
+
+    @Test
+    void pagingAfterDisconnectNeedsAConnection() {
+        engine.disconnect();
+        assertThatThrownBy(() -> engine.readPage("SELECT 1 FROM dual", 0, 1000)).isInstanceOf(SqlEngineException.class);
+        engine.connect(new ConnectionInfo("localhost", 1521, "XE", "sa", ""));
+    }
+
     @Test
     void selectReturnsColumnsAndRows() {
         insertTwo();

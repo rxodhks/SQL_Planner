@@ -14,7 +14,7 @@ public class SampleController {
     /** select는 선택. 있으면 행마다 SELECT 식의 값(values)을 함께 준다. */
     /** subquery가 있으면 테이블 대신 그 서브쿼리(인라인 뷰)에서 고른다. */
     public record TableRequest(String table, String subquery, String where, String alias,
-                               List<SampleService.OrderItem> orderBy, List<String> select) {
+                               List<SampleService.OrderItem> orderBy, List<String> select, String with) {
     }
 
     /**
@@ -25,28 +25,45 @@ public class SampleController {
     public record JoinRequest(String left, String leftSubquery, String leftAlias, List<FromChain.Item> prior,
                               String right, String rightSubquery, String rightAlias, String on, Boolean cross,
                               String leftColumn, String rightColumn, String where,
-                              List<SampleService.OrderItem> orderBy, List<String> select) {
+                              List<SampleService.OrderItem> orderBy, List<String> select, String with) {
     }
 
-    public record SubqueryRequest(String sql) {
+    public record SubqueryRequest(String sql, String with) {
     }
 
     private final SampleService service;
     private final GroupService groups;
     private final DmlPreviewService dml;
     private final LimitService limits;
+    private final SetOpService setops;
+    private final WindowService windows;
 
-    public SampleController(SampleService service, GroupService groups, DmlPreviewService dml, LimitService limits) {
+    public SampleController(SampleService service, GroupService groups, DmlPreviewService dml, LimitService limits,
+                            SetOpService setops, WindowService windows) {
         this.service = service;
         this.groups = groups;
         this.dml = dml;
         this.limits = limits;
+        this.setops = setops;
+        this.windows = windows;
     }
 
     /** 행 개수 제한(FETCH·LIMIT·ROWNUM): 실제 결과 순서에서 잘리는 곳 근처의 행. */
     @PostMapping("/api/sample/limit")
     public LimitService.LimitSample limit(@RequestBody LimitService.LimitRequest request) {
         return limits.limit(request);
+    }
+
+    /** 집합 연산: 가지마다 앞쪽 행과 그 행이 결과에 남는지, 전체 결과의 앞쪽 행 */
+    @PostMapping("/api/sample/setop")
+    public SetOpService.SetOpSample setop(@RequestBody SetOpService.SetOpRequest request) {
+        return setops.setop(request);
+    }
+
+    /** 분석 함수: 전체 데이터에서 계산한 값을 파티션·창 순서로 세운 앞쪽 행 */
+    @PostMapping("/api/sample/window")
+    public WindowService.WindowSample window(@RequestBody WindowService.WindowRequest request) {
+        return windows.window(request);
     }
 
     /** INSERT·UPDATE·DELETE로 바뀔 행 미리보기. 데이터는 바뀌지 않는다. */
@@ -64,13 +81,13 @@ public class SampleController {
     @PostMapping("/api/sample/table")
     public SampleService.TableSample table(@RequestBody TableRequest request) {
         return service.table(request.table(), request.subquery(), request.where(), request.alias(), request.orderBy(),
-                request.select());
+                request.select(), request.with());
     }
 
     /** 서브쿼리를 따로 실행한 결과(앞쪽 몇 행과 전체 행 수). IN·EXISTS 서브쿼리와 인라인 뷰를 보여 줄 때 쓴다. */
     @PostMapping("/api/sample/subquery")
     public SampleService.SubquerySample subquery(@RequestBody SubqueryRequest request) {
-        return service.subquery(request.sql());
+        return service.subquery(request.sql(), request.with());
     }
 
     @PostMapping("/api/sample/join")
@@ -78,6 +95,6 @@ public class SampleController {
         return service.join(new SampleService.JoinSpec(request.left(), request.leftSubquery(), request.leftAlias(),
                 request.prior(), request.right(), request.rightSubquery(), request.rightAlias(), request.on(),
                 Boolean.TRUE.equals(request.cross()), request.leftColumn(), request.rightColumn(), request.where(),
-                request.orderBy(), request.select()));
+                request.orderBy(), request.select(), request.with()));
     }
 }
