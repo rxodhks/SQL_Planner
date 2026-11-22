@@ -893,6 +893,9 @@ describe('ChangeCanvas DISTINCT + 분석 함수', () => {
     ])
     expect(screen.getByText('DISTINCT: 분석 함수 값(CNT)까지 모두 같은 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 2행입니다')).toBeInTheDocument()
     expect(screen.queryByText(/최종 결과 표에 나옵니다/)).toBeNull()
+    // 계산 순서대로: 분석 함수를 행마다 계산한 표가 중복 제거 결과보다 앞
+    const names = screen.getAllByRole('table').map((t) => t.getAttribute('aria-label'))
+    expect(names.indexOf('분석 함수 결과')).toBeLessThan(names.indexOf('중복 제거 결과'))
   })
 })
 

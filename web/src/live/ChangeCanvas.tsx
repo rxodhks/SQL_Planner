@@ -1849,6 +1849,20 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
       })()
     : null
 
+  const windowTable = windowView && (
+    <Table
+      key="window"
+      view={{ columns: windowView.columns, fresh: windowView.fresh, rows: windowView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+      label="분석 함수 결과"
+      placeholderRows={0}
+      title={
+        <span className="combined-title">
+          분석 함수 결과 <span className="alias">{windowView.caption}</span>
+        </span>
+      }
+    />
+  )
+
   const awaitBase = awaiting && !join
   const awaitCombined = awaiting && !!join
 
@@ -1940,6 +1954,8 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
               }
             />
           ))}
+          {/* DISTINCT와 함께 쓴 분석 함수는 중복을 빼기 전에 계산하므로 그 표가 먼저 */}
+          {distinct && windowTable}
           {groupView && (
             <Table
               key={distinct ? 'distinct' : 'grouped'}
@@ -1966,19 +1982,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
               }
             />
           )}
-          {windowView && (
-            <Table
-              key="window"
-              view={{ columns: windowView.columns, fresh: windowView.fresh, rows: windowView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
-              label="분석 함수 결과"
-              placeholderRows={0}
-              title={
-                <span className="combined-title">
-                  분석 함수 결과 <span className="alias">{windowView.caption}</span>
-                </span>
-              }
-            />
-          )}
+          {!distinct && windowTable}
           {projectedView && (
             <Table
               key="projected"
