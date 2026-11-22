@@ -117,4 +117,47 @@ class DuckDbEngineTest {
         engine.commit();
         assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
     }
+
+    private static final String SLOW = "SELECT count(*) FROM range(1000000000) a, range(100000) b WHERE (a.range * b.range) % 7 = 3";
+
+    @Test
+    @Timeout(60)
+    void aStoppedAutomaticQueryLeavesUncommittedChangesAlone() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        engine.commit();
+        engine.execute("INSERT INTO t VALUES (2, 'b', 1, NULL)", 10);
+        assertThatThrownBy(() -> engine.execute(SLOW, 10, 1)).isInstanceOf(SqlTimeoutException.class);
+        // 자동 계산의 실행 중 오류도 사용자의 트랜잭션을 건드리지 않는다
+        assertThatThrownBy(() -> engine.execute("SELECT CAST('x' AS INTEGER)", 10, 3)).isInstanceOf(SqlEngineException.class);
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
+        engine.commit();
+        engine.rollback();
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
+    }
+
+    @Test
+    void aRuntimeErrorWithNothingPendingKeepsTheConnectionUsable() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        engine.commit();
+        assertThatThrownBy(() -> engine.execute("SELECT CAST('x' AS INTEGER)", 10))
+                .isInstanceOf(SqlEngineException.class)
+                .hasMessageNotContaining("커밋하지 않은 변경");
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(1L));
+    }
+
+    @Test
+    void aRuntimeErrorInTheUsersOwnStatementSaysTheUncommittedChangesWereCancelled() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        engine.commit();
+        engine.execute("INSERT INTO t VALUES (2, 'b', 1, NULL)", 10);
+        assertThatThrownBy(() -> engine.execute("SELECT CAST('x' AS INTEGER)", 10))
+                .isInstanceOf(SqlEngineException.class)
+                .hasMessageContaining(JdbcEngine.CANCELLED_BY_ERROR);
+        // 연결은 다시 쓸 수 있고, 커밋한 데이터만 남는다
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(1L));
+        // 문법 오류는 트랜잭션을 취소하지 않는다
+        engine.execute("INSERT INTO t VALUES (3, 'c', 1, NULL)", 10);
+        assertThatThrownBy(() -> engine.execute("SELEC 1", 10)).hasMessageNotContaining(JdbcEngine.CANCELLED_BY_ERROR);
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
+    }
 }

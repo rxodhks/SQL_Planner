@@ -49,6 +49,56 @@ public abstract class JdbcEngine implements SqlEngine {
                 return t;
             });
 
+    /** 사용자 실행 중 오류로 DB가 트랜잭션을 취소했을 때 오류 문구 뒤에 붙인다. */
+    public static final String CANCELLED_BY_ERROR =
+            "이 DB는 실행 중 오류가 나면 트랜잭션 전체를 취소하므로, 커밋하지 않은 변경도 함께 취소되었습니다";
+
+    /** 자동 계산(시간 제한을 둔 조회)을 사용자 트랜잭션과 떼어 실행하는 연결. 필요할 때 연다. */
+    private Connection reader;
+
+    /**
+     * 실행 중 오류(시간 초과로 멈춘 것 포함)가 나면 트랜잭션 전체가 취소되는 DB인지(DuckDB).
+     * 그런 DB에서는 커밋하지 않은 변경이 있는 동안 자동 계산을 따로 연 연결에서 실행하고,
+     * 트랜잭션이 취소되면 연결을 다시 쓸 수 있게 롤백한다.
+     */
+    protected boolean abortsTransactionOnError() {
+        return false;
+    }
+
+    /** 같은 DB를 보는 두 번째 연결(자동 커밋). abortsTransactionOnError인 엔진만 쓴다. */
+    protected Connection openReader(Connection main) throws SQLException {
+        throw new SQLException("읽기 연결을 따로 열 수 없습니다");
+    }
+
+    /** 오류 뒤 트랜잭션이 취소된 상태인지 확인한다. */
+    protected boolean transactionAborted(Connection c) {
+        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT 1")) {
+            return false;
+        } catch (SQLException e) {
+            String m = e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
+            return m.contains("transaction is aborted");
+        }
+    }
+
+    private Connection reader(Connection main) throws SQLException {
+        if (reader == null || reader.isClosed()) {
+            reader = openReader(main);
+            reader.setAutoCommit(true);
+        }
+        return reader;
+    }
+
+    private void closeReader() {
+        if (reader != null) {
+            try {
+                reader.close();
+            } catch (SQLException ignored) {
+                // 닫기만 실패해도 다음에 새로 연다.
+            }
+            reader = null;
+        }
+    }
+
     /** 드라이버가 setQueryTimeout을 지키는지. 지키지 않으면 감시자가 시간이 되면 문장을 취소한다. */
     protected boolean honorsQueryTimeout() {
         return true;
@@ -114,6 +164,7 @@ public abstract class JdbcEngine implements SqlEngine {
         } finally {
             connection = null;
             uncommitted = false;
+            closeReader();
         }
     }
 
@@ -175,11 +226,21 @@ public abstract class JdbcEngine implements SqlEngine {
 
     @Override
     public synchronized QueryResult execute(String sql, int maxRows, int timeoutSeconds) {
-        Connection c = requireConnection();
+        Connection main = requireConnection();
         String statementText = stripTrailingSemicolon(sql == null ? "" : sql);
         if (statementText.isEmpty()) {
             throw new SqlEngineException(EMPTY_SQL);
         }
+        // 시간 제한을 둔 실행은 화면이 스스로 하는 계산(표본·개수)이다. 오류로 트랜잭션이 취소되는 DB에서
+        // 커밋하지 않은 변경이 있으면, 그 변경을 건드리지 않게 따로 연 연결에서 실행한다(커밋된 데이터로 계산).
+        boolean aside = timeoutSeconds > 0 && uncommitted && abortsTransactionOnError();
+        Connection c;
+        try {
+            c = aside ? reader(main) : main;
+        } catch (SQLException e) {
+            throw new SqlEngineException(e.getMessage(), e);
+        }
+        boolean wasUncommitted = uncommitted;
         long started = System.nanoTime();
         java.util.concurrent.atomic.AtomicBoolean stopped = new java.util.concurrent.atomic.AtomicBoolean();
         java.util.concurrent.ScheduledFuture<?> guard = null;
@@ -209,7 +270,7 @@ public abstract class JdbcEngine implements SqlEngine {
                 // 일부 드라이버(DuckDB)는 지원하지 않는다. 읽을 때 maxRows에서 멈추므로 괜찮다.
             }
             boolean isQuery = st.execute(statementText);
-            if (mayChangeData(statementText, isQuery)) {
+            if (!aside && mayChangeData(statementText, isQuery)) {
                 uncommitted = true;
             }
             if (!isQuery) {
@@ -220,10 +281,21 @@ public abstract class JdbcEngine implements SqlEngine {
                 return readResult(rs, maxRows, started);
             }
         } catch (SQLException e) {
+            // 오류로 트랜잭션이 취소됐으면 롤백해 연결을 다시 쓸 수 있게 한다. 커밋하지 않은 변경이 있었으면 함께 취소됐다고 알린다.
+            boolean lost = false;
+            if (!aside && abortsTransactionOnError() && transactionAborted(main)) {
+                try {
+                    main.rollback();
+                } catch (SQLException ignored) {
+                    // 롤백도 안 되면 다음 실행이 같은 오류를 보여 준다.
+                }
+                lost = wasUncommitted;
+                uncommitted = false;
+            }
             if (timeoutSeconds > 0 && (stopped.get() || SqlTimeoutException.isTimeout(e))) {
                 throw new SqlTimeoutException(e);
             }
-            throw new SqlEngineException(e.getMessage(), e);
+            throw new SqlEngineException(lost ? e.getMessage() + "\n" + CANCELLED_BY_ERROR : e.getMessage(), e);
         } finally {
             if (guard != null) {
                 guard.cancel(false);
@@ -655,7 +727,17 @@ public abstract class JdbcEngine implements SqlEngine {
                 return readFromCursor(c, text, page, pageSize);
             } catch (SQLException e) {
                 closePaged();
-                throw new SqlEngineException(e.getMessage(), e);
+                boolean lost = false;
+                if (abortsTransactionOnError() && transactionAborted(c)) {
+                    try {
+                        c.rollback();
+                    } catch (SQLException ignored) {
+                        // 롤백도 안 되면 다음 실행이 같은 오류를 보여 준다.
+                    }
+                    lost = uncommitted;
+                    uncommitted = false;
+                }
+                throw new SqlEngineException(lost ? e.getMessage() + "\n" + CANCELLED_BY_ERROR : e.getMessage(), e);
             }
         }
     }
