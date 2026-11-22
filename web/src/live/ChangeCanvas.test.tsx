@@ -1594,6 +1594,19 @@ describe('ChangeCanvas: 큰 테이블을 1,000행씩 나눠 보기', () => {
     expect(screen.getByText('3 / ?')).toBeInTheDocument()
   })
 
+  it('최종 결과도 구간으로 계산했으면 어느 구간인지 쓴다', () => {
+    const result = ready({ columns: ['CUSTOMER_ID', 'N'], rows: [['C01', 2]], total: 1, chunk: { index: 1, size: 1000, total: 30_000 } })
+    show(select(table(ORDERS, 'o')), { ...none, base: ready(chunkSample(1, 30_000)), result })
+    const box = screen.getByRole('table', { name: '최종 결과' }).closest('.live-table') as HTMLElement
+    expect(within(box).getByText('ORDERS 1,001~2,000행 구간으로 계산 · 1행')).toBeInTheDocument()
+    expect(screen.getByText(/위 숫자·그룹과 최종 결과는 이 구간의 값입니다$/)).toBeInTheDocument()
+  })
+
+  it('구간으로도 시간을 넘기면 그렇게 알린다', () => {
+    show(select(table(ORDERS, 'o')), { ...none, base: ready(chunkSample(0, 30_000)), result: { status: 'error', error: '정해 둔 시간 안에 계산이 끝나지 않아 멈췄습니다', timeout: true } })
+    expect(screen.getByText('최종 결과: 이 구간으로도 정해 둔 시간 안에 끝나지 않아 여기서는 보여 주지 않습니다. 실행 버튼으로 결과 칸에서 확인하세요')).toBeInTheDocument()
+  })
+
   it('최종 결과가 시간을 넘기면 SQL 오류가 아니라 실행 버튼 안내', () => {
     show(select(table(ORDERS, 'o')), { ...none, base: ready(ordersSample), result: { status: 'error', error: '정해 둔 시간 안에 계산이 끝나지 않아 멈췄습니다', timeout: true } })
     expect(screen.queryByText(/^SQL 오류/)).not.toBeInTheDocument()

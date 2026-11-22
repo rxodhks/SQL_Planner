@@ -142,8 +142,21 @@ public class SampleService {
     }
 
     /** 서브쿼리 하나를 따로 실행한 결과. total은 전체 행 수. */
-    public record SubquerySample(List<String> columns, List<List<Object>> rows, long total) {
+    /** chunk: 데이터를 나눠 계산하는 중이라 첫 테이블을 지금 구간으로 바꿔 실행했으면 그 구간 */
+    public record SubquerySample(List<String> columns, List<List<Object>> rows, long total, Chunk.Info chunk) {
+        public SubquerySample(List<String> columns, List<List<Object>> rows, long total) {
+            this(columns, rows, total, null);
+        }
     }
+
+    /**
+     * 문장 안 첫 테이블 이름의 자리(sql 기준 [start, end)). alias: 그 뒤에 별칭이 있는지.
+     * 데이터를 나눠 계산하는 중이면 이 자리만 지금 구간으로 바꿔 실행한다.
+     */
+    public record Head(Integer start, Integer end, Boolean alias) {
+    }
+
+    private static final java.util.regex.Pattern TABLE_WORD = java.util.regex.Pattern.compile("[A-Za-z_][A-Za-z0-9_$#]*|\"[^\"]+\"");
 
     /** WHERE의 IN·EXISTS 서브쿼리나 인라인 뷰를 따로 실행해 본다(앞쪽 SUBQUERY_ROWS행과 전체 행 수). */
     public SubquerySample subquery(String sql) {
@@ -159,13 +172,39 @@ public class SampleService {
     static final int MAX_SUBQUERY_ROWS = 50;
 
     public SubquerySample subquery(String sql, String with, Integer rows) {
+        return subquery(sql, with, rows, null);
+    }
+
+    public SubquerySample subquery(String sql, String with, Integer rows, Head head) {
         int limit = rows == null ? SUBQUERY_ROWS : Math.max(1, Math.min(rows, MAX_SUBQUERY_ROWS));
         String checked = FromChain.checkedSubquery(sql);
         SqlEngine engine = WithPrefixEngine.of(manager.current(), with);
+        Chunk.Info chunk = null;
+        if (Chunk.active() && head != null) {
+            String missing = "구간으로 나눌 첫 테이블을 찾지 못했습니다";
+            if (head.start() == null || head.end() == null || head.start() < 0 || head.end() > sql.length() || head.start() >= head.end()) {
+                throw new SqlEngineException(missing);
+            }
+            String word = sql.substring(head.start(), head.end());
+            if (!TABLE_WORD.matcher(word).matches()) {
+                throw new SqlEngineException(missing);
+            }
+            boolean quoted = word.startsWith("\"");
+            String name = quoted ? word.substring(1, word.length() - 1) : word;
+            List<TableInfo> tables = engine.listTables();
+            TableInfo t = (quoted
+                    ? tables.stream().filter(x -> x.name().equals(name)).findFirst()
+                    : tables.stream().filter(x -> x.name().equalsIgnoreCase(name)).findFirst())
+                    .orElseThrow(() -> new SqlEngineException(missing));
+            String quotedName = JdbcEngine.quote(t.name());
+            String sliced = Chunk.slice(quotedName) + (Boolean.TRUE.equals(head.alias()) ? "" : " " + quotedName);
+            checked = FromChain.checkedSubquery(sql.substring(0, head.start()) + sliced + sql.substring(head.end()));
+            chunk = new Chunk.Info(Chunk.index(), Chunk.SIZE, wholeCount(engine, t.name(), null));
+        }
         String source = "(" + checked + "\n) \"SQLP_SUB\"";
         QueryResult r = run(engine, "SELECT \"SQLP_SUB\".* FROM " + source, limit);
         long total = ((Number) run(engine, "SELECT COUNT(*) FROM " + source, 1).rows().get(0).get(0)).longValue();
-        return new SubquerySample(r.columns(), r.rows(), total);
+        return new SubquerySample(r.columns(), r.rows(), total, chunk);
     }
 
     public JoinSample join(String leftName, String rightName, String leftColumn, String rightColumn) {

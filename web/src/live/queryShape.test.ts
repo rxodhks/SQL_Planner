@@ -1090,8 +1090,24 @@ describe('readShape: 최종 결과(문장 전체)', () => {
     ]) {
       const s = read(sql)
       if (s.state !== 'select') throw new Error(sql)
-      expect(s.result, sql).toEqual({ sql, complete: true, blocked: null })
+      expect(s.result, sql).toMatchObject({ sql, complete: true, blocked: null })
     }
+  })
+
+  it('첫 테이블 이름의 자리(데이터를 나눠 계산할 때 그 자리만 구간으로 바꾼다)', () => {
+    const at = (sql: string, name: string) => ({ start: sql.indexOf(name), end: sql.indexOf(name) + name.length })
+    const plain = 'SELECT * FROM orders WHERE amount > 0'
+    expect(base(plain).result?.head).toEqual({ ...at(plain, 'orders'), alias: false })
+    const aliased = 'SELECT o.order_id FROM orders o, customers c WHERE o.customer_id = c.customer_id(+)'
+    expect(base(aliased).result?.head).toEqual({ ...at(aliased, 'orders'), alias: true })
+    const as = 'SELECT * FROM orders AS o JOIN customers c ON o.customer_id = c.customer_id'
+    expect(base(as).result?.head).toEqual({ ...at(as, 'orders'), alias: true })
+    const quoted = 'SELECT * FROM "ORDERS" ORDER BY 1'
+    expect(base(quoted).result?.head).toEqual({ ...at(quoted, '"ORDERS"'), alias: false })
+    // 인라인 뷰나 주석이 있어 자리가 어긋날 수 있으면 나누지 않는다
+    expect(base("SELECT * FROM (SELECT customer_id FROM orders) v").result?.head).toBeUndefined()
+    expect(base('SELECT * /* 메모 */ FROM orders').result?.head).toBeUndefined()
+    expect(base('SELECT * FROM sch.orders').result?.head).toBeUndefined()
   })
 
   it('쓰는 중이면 실행하지 않는다', () => {
@@ -1103,7 +1119,7 @@ describe('readShape: 최종 결과(문장 전체)', () => {
 
   it('WITH 뒤의 본문만, 데이터를 바꿀 수 있는 단어는 막는다', () => {
     const s = base('WITH t AS (SELECT 1 a FROM dual) SELECT a FROM t')
-    expect(s.result).toEqual({ sql: 'SELECT a FROM t', complete: true, blocked: null })
+    expect(s.result).toMatchObject({ sql: 'SELECT a FROM t', complete: true, blocked: null })
     expect(base('SELECT seq.NEXTVAL FROM dual').result?.blocked).toBe('NEXTVAL')
   })
 

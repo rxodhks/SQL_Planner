@@ -13,6 +13,7 @@ import {
   sampleTable,
   sampleWindow,
   type AddColumnPreview,
+  type ResultHead,
   type InsertMultiPreview,
   type InsertMultiRequest,
   type MergePreview,
@@ -93,7 +94,7 @@ type Request = (
   | { key: string; kind: 'limit'; limit: LimitSampleRequest }
   | { key: string; kind: 'setop'; setop: SetOpRequest }
   | { key: string; kind: 'window'; window: WindowSampleRequest }
-  | { key: string; kind: 'result'; sql: string; with: string | null; rows?: number }
+  | { key: string; kind: 'result'; sql: string; with: string | null; rows?: number; head?: ResultHead }
   | { key: string; kind: 'addColumn'; addColumn: { table: string; defaultValue?: string } }
   | { key: string; kind: 'constraint'; constraint: ConstraintRequest }
   | { key: string; kind: 'merge'; merge: MergeRequest }
@@ -261,8 +262,17 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
     return { preview: { key: `${version}␟dml␟${JSON.stringify(dml)}`, kind: 'dml', dml } }
   }
   // 다 쓴 SELECT는 무엇이든 문장 전체를 DB가 실행한 최종 결과를 묻는다.
-  const resultOf = (r: ResultShape | null, withText: string | null): Request | undefined =>
-    r && r.complete && !r.blocked ? { key: `${version}␟result␟${withText ?? ''}␟${r.sql}`, kind: 'result', sql: r.sql, with: withText } : undefined
+  // 첫 테이블이 실제 테이블(WITH로 만든 이름이 아님)이면 그 자리를 함께 둔다. 데이터를 나눠 계산할 때만 쓴다.
+  const headOf = (r: ResultShape): ResultHead | undefined => {
+    if (!r.head || shape.state !== 'select' || shape.base.kind !== 'table' || shape.base.cte) return undefined
+    const written = r.sql.slice(r.head.start, r.head.end).replace(/^"|"$/g, '')
+    return written.toUpperCase() === shape.base.table.name.toUpperCase() ? r.head : undefined
+  }
+  const resultOf = (r: ResultShape | null, withText: string | null): Request | undefined => {
+    if (!r || !r.complete || r.blocked) return undefined
+    const head = headOf(r)
+    return { key: `${version}␟result␟${withText ?? ''}␟${r.sql}`, kind: 'result', sql: r.sql, with: withText, ...(head ? { head } : {}) }
+  }
   if (shape.state === 'setop') {
     if (!shape.complete || shape.blocked) return {}
     const setop: SetOpRequest = { ...(shape.with ? { with: shape.with } : {}), branches: shape.branches.map((b) => b.sql), whole: shape.whole }
@@ -436,7 +446,9 @@ function failed(e: unknown): { status: 'error'; error: string; timeout?: boolean
 function withChunk(w: Wanted, chunk: number | null): Wanted {
   if (chunk === null) return w
   const add = (r: Request | undefined) =>
-    r && (r.kind === 'table' || r.kind === 'join' || r.kind === 'group' || r.kind === 'limit' || r.kind === 'window') ? { ...r, chunk, key: `${r.key}␟chunk${chunk}` } : r
+    r && (r.kind === 'table' || r.kind === 'join' || r.kind === 'group' || r.kind === 'limit' || r.kind === 'window' || (r.kind === 'result' && r.head))
+      ? { ...r, chunk, key: `${r.key}␟chunk${chunk}` }
+      : r
   return {
     ...w,
     base: add(w.base),
@@ -448,6 +460,7 @@ function withChunk(w: Wanted, chunk: number | null): Wanted {
     limited: add(w.limited),
     chain: add(w.chain),
     windowed: add(w.windowed),
+    result: add(w.result),
   }
 }
 
@@ -477,7 +490,9 @@ export function useSamples(
         inflight.current.add(r.key)
         const promise: Promise<Any> =
           r.kind === 'result'
-            ? r.rows
+            ? r.chunk !== undefined && r.head
+              ? sampleSubquery(r.sql, r.with, r.rows, { index: r.chunk, head: r.head })
+              : r.rows
               ? sampleSubquery(r.sql, r.with, r.rows)
               : sampleSubquery(r.sql, r.with)
             : r.kind === 'setop'

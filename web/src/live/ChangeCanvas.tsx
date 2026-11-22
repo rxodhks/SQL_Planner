@@ -1817,12 +1817,21 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
 
   // 최종 결과: 문장 전체를 DB가 그대로 실행한 결과. 어떤 SELECT든 여기서 바뀌어 보인다.
   const res = samples.result
+  const resultChunk = res.status === 'ready' ? (res.data.chunk ?? null) : null
   const finalView =
     res.status === 'ready'
       ? {
           columns: res.data.columns,
           rows: keyed(res.data.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), 'f'),
-          caption: `전체 ${res.data.total}행${res.data.rows.length < res.data.total ? ` 중 앞의 ${res.data.rows.length}행` : ''}`,
+          caption: resultChunk
+            ? (() => {
+                const from = resultChunk.index * resultChunk.size + 1
+                const last = from + resultChunk.size - 1
+                const to = resultChunk.total === null ? last : Math.min(last, resultChunk.total)
+                const shown = res.data.rows.length < res.data.total ? ` 중 앞의 ${res.data.rows.length}행` : ''
+                return `${left?.name ?? ''} ${from.toLocaleString('ko-KR')}~${to.toLocaleString('ko-KR')}행 구간으로 계산 · ${res.data.total}행${shown}`
+              })()
+            : `전체 ${res.data.total}행${res.data.rows.length < res.data.total ? ` 중 앞의 ${res.data.rows.length}행` : ''}`,
         }
       : null
   const resultTimeout = res.status === 'error' && !!res.timeout
@@ -1835,7 +1844,8 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
         const to = from + (samples.base.status === 'ready' ? samples.base.data.rows.length : chunkInfo.size) - 1
         const total = chunkInfo.total === null ? '전체 행 수는 세지 못했습니다' : `전체 ${chunkInfo.total.toLocaleString('ko-KR')}행`
         const name = left?.name ?? ''
-        return `전체로 계산하면 정해 둔 시간을 넘겨, ${name}를 1,000행씩 나눠 계산합니다: 지금 ${from.toLocaleString('ko-KR')}~${to.toLocaleString('ko-KR')}행 (${total}). 위 숫자와 그룹은 이 구간의 값입니다`
+        const what = resultChunk ? '위 숫자·그룹과 최종 결과는' : '위 숫자와 그룹은'
+        return `전체로 계산하면 정해 둔 시간을 넘겨, ${name}를 1,000행씩 나눠 계산합니다: 지금 ${from.toLocaleString('ko-KR')}~${to.toLocaleString('ko-KR')}행 (${total}). ${what} 이 구간의 값입니다`
       })()
     : null
 
@@ -2026,7 +2036,11 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
       <div className="live-status" aria-live="polite">
         {resultError && <p className="live-error">SQL 오류: {resultError}</p>}
         {chunkLine && <p className="live-info">{chunkLine}</p>}
-        {resultTimeout && <p className="live-info">최종 결과: 전체 데이터로는 정해 둔 시간 안에 끝나지 않아 여기서는 보여 주지 않습니다. 실행 버튼으로 결과 칸에서 확인하세요</p>}
+        {resultTimeout && (
+          <p className="live-info">
+            최종 결과: {chunkInfo ? '이 구간으로도' : '전체 데이터로는'} 정해 둔 시간 안에 끝나지 않아 여기서는 보여 주지 않습니다. 실행 버튼으로 결과 칸에서 확인하세요
+          </p>
+        )}
         {status && <p className={status.tone === 'error' ? 'live-error' : 'live-wait'}>{status.text}</p>}
         {joinLines.map((text) => (
           <p key={text} className="live-info">

@@ -131,6 +131,9 @@ export const removeRelation = async (id: string): Promise<void> => {
 
 /** 캔버스용 대표 행(최대 5행). keep: WHERE를 함께 보냈을 때 행마다 DB가 판정한 통과 여부. */
 /** keep: WHERE 판정(있을 때), rank: ORDER BY 순위(0부터, 같은 값은 같은 순위, 모르면 null) */
+/** 데이터를 나눠 계산할 때의 구간: index번째(0부터), size행씩, total은 첫 테이블 전체 행 수(세지 못했으면 null) */
+export type ChunkInfo = { index: number; size: number; total: number | null }
+
 export type TableSample = {
   table: string
   columns: string[]
@@ -140,7 +143,7 @@ export type TableSample = {
   /** SELECT 식을 함께 보냈을 때 행마다 DB가 계산한 값(식 순서대로) */
   values?: CellValue[][] | null
   /** 데이터를 나눠 계산하는 중이면 지금 구간(rows는 구간의 모든 행). total은 첫 테이블 전체 행 수(못 셌으면 null) */
-  chunk?: { index: number; size: number; total: number | null } | null
+  chunk?: ChunkInfo | null
 }
 
 /** ORDER BY 항목 하나. dir·nulls를 비우면 DB 기본값 */
@@ -411,11 +414,23 @@ export const sampleLimit = (request: LimitSampleRequest, chunk?: number | null) 
   call<LimitSample>(chunked('/api/sample/limit', chunk), 'POST', request)
 
 /** 서브쿼리를 따로 실행한 결과: 앞쪽 몇 행과 전체 행 수 */
-export type SubquerySample = { columns: string[]; rows: CellValue[][]; total: number }
+/** chunk: 데이터를 나눠 계산하는 중이라 첫 테이블을 지금 구간으로 바꿔 실행했으면 그 구간 */
+export type SubquerySample = { columns: string[]; rows: CellValue[][]; total: number; chunk?: ChunkInfo | null }
 
-/** rows: 돌려받을 앞쪽 행 수(없으면 서버 기본 6, 최대 50) */
-export const sampleSubquery = (sql: string, withText?: string | null, rows?: number) =>
-  call<SubquerySample>('/api/sample/subquery', 'POST', { sql, ...(withText ? { with: withText } : {}), ...(rows ? { rows } : {}) })
+/** 문장 안 첫 테이블 이름의 자리. 데이터를 나눠 계산할 때 이 자리만 구간으로 바꿔 실행한다. */
+export type ResultHead = { start: number; end: number; alias: boolean }
+
+/**
+ * rows: 돌려받을 앞쪽 행 수(없으면 서버 기본 6, 최대 50).
+ * chunk: 데이터를 나눠 계산하는 중이면 구간 번호와 첫 테이블 자리.
+ */
+export const sampleSubquery = (sql: string, withText?: string | null, rows?: number, chunk?: { index: number; head: ResultHead }) =>
+  call<SubquerySample>(chunked('/api/sample/subquery', chunk?.index), 'POST', {
+    sql,
+    ...(withText ? { with: withText } : {}),
+    ...(rows ? { rows } : {}),
+    ...(chunk ? { head: chunk.head } : {}),
+  })
 
 /** 집합 연산: 가지마다 앞쪽 행과 그 행이 결과에 남는지(inResult), 전체 결과의 앞쪽 행 */
 export type SetOpRequest = { with?: string; branches: string[]; whole: string }

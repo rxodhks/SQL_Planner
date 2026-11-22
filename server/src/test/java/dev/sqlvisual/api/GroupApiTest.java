@@ -153,7 +153,7 @@ class GroupApiTest {
     void aWindowFunctionCannotBeAGroupByKeyWithAggregates() throws Exception {
         call("{" + ORDERS + ",\"groupBy\":[\"ROW_NUMBER() OVER (ORDER BY o.ORDER_NO)\"],\"aggregates\":[\"COUNT(*)\"]}")
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("분석 함수는 GROUP BY 기준으로 쓸 수 없습니다"));
+                .andExpect(jsonPath("$.error").value("분석 함수는 GROUP BY 기준으로 쓸 수 없습니다"));
     }
 
     @Test

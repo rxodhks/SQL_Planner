@@ -30,7 +30,7 @@ public class SampleController {
     }
 
     /** rows: 돌려줄 앞쪽 행 수(없으면 6, 최대 50) */
-    public record SubqueryRequest(String sql, String with, Integer rows) {
+    public record SubqueryRequest(String sql, String with, Integer rows, SampleService.Head head) {
     }
 
     private final SampleService service;
@@ -127,8 +127,11 @@ public class SampleController {
 
     /** 서브쿼리를 따로 실행한 결과(앞쪽 몇 행과 전체 행 수). IN·EXISTS 서브쿼리와 인라인 뷰를 보여 줄 때 쓴다. */
     @PostMapping("/api/sample/subquery")
-    public SampleService.SubquerySample subquery(@RequestBody SubqueryRequest request) {
-        return service.subquery(request.sql(), request.with(), request.rows());
+    public SampleService.SubquerySample subquery(@RequestBody SubqueryRequest request,
+                                                 @RequestParam(value = "chunk", required = false) Integer chunk) {
+        try (Chunk c = Chunk.open(manager.current(), chunk)) {
+            return service.subquery(request.sql(), request.with(), request.rows(), request.head());
+        }
     }
 
     @PostMapping("/api/sample/join")

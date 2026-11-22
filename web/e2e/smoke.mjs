@@ -632,7 +632,9 @@ await check('H2: 전체 계산이 시간을 넘기는 큰 테이블은 1,000행�
   const pager = canvas.getByRole('navigation', { name: 'E2E_BIG 구간' })
   await pager.getByText('1 / 20').waitFor({ timeout: 30000 })
   await canvas.getByText(/E2E_BIG를 1,000행씩 나눠 계산합니다: 지금 1~1,000행 \(전체 20,000행\)/).waitFor()
-  await canvas.getByText(/최종 결과: 전체 데이터로는 정해 둔 시간 안에 끝나지 않아/).waitFor({ timeout: 15000 })
+  // 최종 결과도 첫 테이블 자리만 구간으로 바꿔 다시 계산한다(구간으로도 시간을 넘기면 그렇게 알린다)
+  await canvas.getByText(/E2E_BIG 1~1,000행 구간으로 계산 · \d+행|최종 결과: 이 구간으로도 정해 둔 시간 안에 끝나지 않아/).waitFor({ timeout: 30000 })
+  expect(await canvas.getByText(/최종 결과: 전체 데이터로는/).count() === 0, '구간 계산 중인데 전체 데이터 안내가 남음')
   // 구간 안에서 그룹을 계산했다: v마다 100행
   await canvas.getByRole('table', { name: '그룹 결과' }).waitFor({ timeout: 15000 })
   const groupText = await canvas.getByRole('table', { name: '그룹 결과' }).innerText()
@@ -640,6 +642,12 @@ await check('H2: 전체 계산이 시간을 넘기는 큰 테이블은 1,000행�
   await pager.getByRole('button', { name: '다음 구간' }).click()
   await pager.getByText('2 / 20').waitFor({ timeout: 30000 })
   await canvas.getByText(/지금 1,001~2,000행/).waitFor({ timeout: 15000 })
+  // 같은 테이블이면 구간을 이어 쓰고, 최종 결과도 그 구간으로 계산한다: 1,001~2,000행에서 v마다 100행
+  await setSql('SELECT b.v, COUNT(*) AS n FROM e2e_big b GROUP BY b.v ORDER BY b.v')
+  await canvas.getByText('E2E_BIG 1,001~2,000행 구간으로 계산 · 10행').waitFor({ timeout: 30000 })
+  const finalRows = await canvas.getByRole('table', { name: '최종 결과' }).locator('tbody tr').allInnerTexts()
+  expect(finalRows.length === 10 && finalRows.every((r) => /\t100$/.test(r.trim()) || r.trim().endsWith('100')), JSON.stringify(finalRows))
+  await canvas.getByText(/위 숫자·그룹과 최종 결과는 이 구간의 값입니다$/).waitFor()
   await run('DROP TABLE e2e_big')
 })
 

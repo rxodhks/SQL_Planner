@@ -990,6 +990,28 @@ describe('useSamples: 데이터를 나눠 계산하기', () => {
     expect(api.sampleGroup).toHaveBeenCalledWith(expect.objectContaining({ groupBy: ['CUSTOMER_ID'] }), 3)
   })
 
+  it('최종 결과도 첫 테이블 자리만 구간으로 바꿔 묻는다(WITH로 만든 이름은 나누지 않는다)', async () => {
+    vi.mocked(api.sampleTable).mockResolvedValue({ table: 'ORDERS', columns: [], rows: [] })
+    vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: [], rows: [], total: 0 })
+    const head = { start: 14, end: 20, alias: false }
+    const shape = { ...only(ORDERS), result: { sql: 'SELECT * FROM ORDERS', complete: true, blocked: null, head } } as QueryShape
+    const { rerender } = renderHook(({ c }) => useSamples(shape, true, 0, undefined, c), { initialProps: { c: 2 as number | null } })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenLastCalledWith('SELECT * FROM ORDERS', null, undefined, { index: 2, head })
+    rerender({ c: null })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenLastCalledWith('SELECT * FROM ORDERS', null)
+
+    vi.mocked(api.sampleSubquery).mockClear()
+    const cte = { ...shape, base: { ...(shape as Extract<QueryShape, { state: 'select' }>).base, cte: 'ORDERS' } } as QueryShape
+    renderHook(() => useSamples(cte, true, 1, undefined, 2))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenLastCalledWith('SELECT * FROM ORDERS', null)
+  })
+
   it('시간 초과 오류는 timeout으로 표시한다', async () => {
     vi.mocked(api.sampleTable).mockRejectedValue(Object.assign(new Error('정해 둔 시간 안에 계산이 끝나지 않아 멈췄습니다'), { timeout: true }))
     const { result } = renderHook(() => useSamples(only(ORDERS), true, 0))
