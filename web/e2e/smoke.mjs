@@ -202,12 +202,12 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
     expect(!text.includes('ORA-') && !text.includes('Error') && !text.includes('오류'), `${sql}: ${text}`)
   }
   await tools.getByRole('button', { name: '커밋' }).click()
+  // 앞 단계에서 고른 테이블이 있으면 목록은 그 묶음만 보이므로 R_ORDERS를 먼저 고른다
+  await page.getByRole('region', { name: '테이블' }).getByRole('button', { name: 'R_ORDERS', exact: true }).click({ timeout: 30000 })
   const relationList = page.getByRole('list', { name: '관계 목록' })
   const inferred = relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS\.CUSTOMER_ID/ })
   await inferred.waitFor({ timeout: 30000 })
   expect((await inferred.innerText()).includes('추정 90%'), await inferred.innerText())
-  const fk = relationList.getByRole('button', { name: /EMP\.DEPTNO → DEPT\.DEPTNO/ })
-  expect((await fk.innerText()).includes('외래 키'), await fk.innerText())
 
   const list = page.getByRole('region', { name: '테이블' })
   await list.getByRole('button', { name: 'R_ORDERS', exact: true }).click()
@@ -240,7 +240,9 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
   await box(diagram, 'EMP', '.selected').waitFor()
   await box(diagram, 'R_ORDERS').waitFor({ state: 'detached' })
   expect(await box(diagram, 'DEPT', '.linked').count() === 1, 'EMP 묶음에 DEPT가 없음')
-  await relationList.getByRole('button', { name: /EMP\.DEPTNO → DEPT\.DEPTNO/ }).waitFor()
+  const fk = relationList.getByRole('button', { name: /EMP\.DEPTNO → DEPT\.DEPTNO/ })
+  await fk.waitFor({ timeout: 30000 })
+  expect((await fk.innerText()).includes('외래 키'), await fk.innerText())
   expect(await relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID/ }).count() === 0, 'EMP를 골랐는데 R_ORDERS 관계가 목록에 남음')
   await panelScope('EMP')
   await shot('02e-relations-other-group')
