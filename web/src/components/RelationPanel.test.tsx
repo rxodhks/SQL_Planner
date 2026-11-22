@@ -100,6 +100,40 @@ describe('RelationPanel', () => {
     expect(within(diagram).queryByText('CUSTOMERS')).not.toBeInTheDocument()
   })
 
+  it('a selected table lists only the relations inside its group', async () => {
+    const two = [...tables, { name: 'STAFF', columns: [{ name: 'DAY', type: 'DATE' }] }]
+    const more: api.Relation[] = [
+      ...relations,
+      {
+        id: 'STAFF.DAY->HOLIDAYS.DAY',
+        from: { table: 'STAFF', column: 'DAY' },
+        to: { table: 'HOLIDAYS', column: 'DAY' },
+        kind: 'INFERRED',
+        matchRate: 0.8,
+      },
+    ]
+    const props = { tables: two, relations: more, groups: connectedGroups(two.map((t) => t.name), more), onSelect: () => {}, onChanged: () => {} }
+    const { rerender } = render(<RelationPanel {...props} selected={null} />)
+    const list = screen.getByRole('list', { name: '관계 목록' })
+    expect(within(list).getAllByRole('button')).toHaveLength(2)
+
+    rerender(<RelationPanel {...props} selected="ORDERS" />)
+    expect(within(list).getAllByRole('button')).toHaveLength(1)
+    expect(within(list).getByRole('button', { name: /ORDERS\.CUSTOMER_ID → CUSTOMERS\.CUSTOMER_ID/ })).toBeInTheDocument()
+    expect(screen.getByText('ORDERS이(가) 속한 묶음의 관계 1개 · 전체 2개')).toBeInTheDocument()
+
+    rerender(<RelationPanel {...props} selected="HOLIDAYS" />)
+    expect(within(list).getAllByRole('button')).toHaveLength(1)
+    expect(within(list).getByRole('button', { name: /STAFF\.DAY → HOLIDAYS\.DAY/ })).toBeInTheDocument()
+  })
+
+  it('says so when the selected table has no relation in its group', () => {
+    renderPanel('HOLIDAYS')
+    const list = screen.getByRole('list', { name: '관계 목록' })
+    expect(within(list).queryAllByRole('button')).toHaveLength(0)
+    expect(within(list).getByText('HOLIDAYS은(는) 다른 테이블과 이어진 관계가 없습니다')).toBeInTheDocument()
+  })
+
   it('shows the diagram large and closes it with Escape', async () => {
     renderPanel()
     await userEvent.click(screen.getByRole('button', { name: '관계도 크게 보기' }))

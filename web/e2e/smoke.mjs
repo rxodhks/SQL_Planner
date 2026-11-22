@@ -211,6 +211,12 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
 
   const list = page.getByRole('region', { name: '테이블' })
   await list.getByRole('button', { name: 'R_ORDERS', exact: true }).click()
+  const panelScope = async (table) => {
+    const line = page.getByRole('region', { name: '관계도' }).locator('.relation-scope')
+    await line.waitFor()
+    const t = await line.innerText()
+    expect(t.startsWith(`${table}이(가) 속한 묶음의 관계 `), t)
+  }
   const diagram = page.getByRole('group', { name: '관계도 그림' })
   await box(diagram, 'R_ORDERS', '.selected').waitFor()
   expect(await box(diagram, 'R_CUSTOMERS', '.linked').count() === 1, 'R_CUSTOMERS 강조 안 됨')
@@ -223,6 +229,10 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
   const d = await line.locator('.erd-line').getAttribute('d')
   expect(/^M [\d.-]+ [\d.-]+( L [\d.-]+ [\d.-]+)+$/.test(d ?? ''), `선 경로: ${d}`)
   expect((await list.innerText()).includes('연결된 묶음 · 2'), await list.innerText())
+  // 관계 목록도 고른 묶음의 관계만
+  await relationList.getByRole('button', { name: /EMP\.DEPTNO → DEPT\.DEPTNO/ }).waitFor({ state: 'detached' })
+  expect(await relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS/ }).count() === 1, '관계 목록에 R_ORDERS 관계가 없음')
+  await panelScope('R_ORDERS')
   await shot('02d-relations')
 
   // 다른 묶음의 테이블을 고르면 그 묶음만
@@ -230,6 +240,9 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
   await box(diagram, 'EMP', '.selected').waitFor()
   await box(diagram, 'R_ORDERS').waitFor({ state: 'detached' })
   expect(await box(diagram, 'DEPT', '.linked').count() === 1, 'EMP 묶음에 DEPT가 없음')
+  await relationList.getByRole('button', { name: /EMP\.DEPTNO → DEPT\.DEPTNO/ }).waitFor()
+  expect(await relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID/ }).count() === 0, 'EMP를 골랐는데 R_ORDERS 관계가 목록에 남음')
+  await panelScope('EMP')
   await shot('02e-relations-other-group')
 
   // 크게 보기

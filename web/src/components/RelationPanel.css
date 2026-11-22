@@ -134,3 +134,14 @@
   margin: 4px 0 0;
   font-size: 11px;
 }
+
+.relation-scope {
+  margin: 14px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--accent);
+}
+
+.relation-scope + .relation-hint {
+  margin-top: 4px;
+}
