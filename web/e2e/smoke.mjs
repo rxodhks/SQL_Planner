@@ -202,15 +202,21 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
     expect(!text.includes('ORA-') && !text.includes('Error') && !text.includes('오류'), `${sql}: ${text}`)
   }
   await tools.getByRole('button', { name: '커밋' }).click()
+  // 앞 단계에서 고른 테이블이 있으면 목록은 그 묶음만 보이므로 R_ORDERS를 먼저 고른다
+  await page.getByRole('region', { name: '테이블' }).getByRole('button', { name: 'R_ORDERS', exact: true }).click({ timeout: 30000 })
   const relationList = page.getByRole('list', { name: '관계 목록' })
   const inferred = relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS\.CUSTOMER_ID/ })
   await inferred.waitFor({ timeout: 30000 })
   expect((await inferred.innerText()).includes('추정 90%'), await inferred.innerText())
-  const fk = relationList.getByRole('button', { name: /EMP\.DEPTNO → DEPT\.DEPTNO/ })
-  expect((await fk.innerText()).includes('외래 키'), await fk.innerText())
 
   const list = page.getByRole('region', { name: '테이블' })
   await list.getByRole('button', { name: 'R_ORDERS', exact: true }).click()
+  const panelScope = async (table) => {
+    const line = page.getByRole('region', { name: '관계도' }).locator('.relation-scope')
+    await line.waitFor()
+    const t = await line.innerText()
+    expect(t.startsWith(`${table}이(가) 속한 묶음의 관계 `), t)
+  }
   const diagram = page.getByRole('group', { name: '관계도 그림' })
   await box(diagram, 'R_ORDERS', '.selected').waitFor()
   expect(await box(diagram, 'R_CUSTOMERS', '.linked').count() === 1, 'R_CUSTOMERS 강조 안 됨')
@@ -223,6 +229,10 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
   const d = await line.locator('.erd-line').getAttribute('d')
   expect(/^M [\d.-]+ [\d.-]+( L [\d.-]+ [\d.-]+)+$/.test(d ?? ''), `선 경로: ${d}`)
   expect((await list.innerText()).includes('연결된 묶음 · 2'), await list.innerText())
+  // 관계 목록도 고른 묶음의 관계만
+  await relationList.getByRole('button', { name: /EMP\.DEPTNO → DEPT\.DEPTNO/ }).waitFor({ state: 'detached' })
+  expect(await relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID → R_CUSTOMERS/ }).count() === 1, '관계 목록에 R_ORDERS 관계가 없음')
+  await panelScope('R_ORDERS')
   await shot('02d-relations')
 
   // 다른 묶음의 테이블을 고르면 그 묶음만
@@ -230,6 +240,11 @@ await check('H2: 외래 키와 값으로 관계 찾기, 묶음과 관계도', as
   await box(diagram, 'EMP', '.selected').waitFor()
   await box(diagram, 'R_ORDERS').waitFor({ state: 'detached' })
   expect(await box(diagram, 'DEPT', '.linked').count() === 1, 'EMP 묶음에 DEPT가 없음')
+  const fk = relationList.getByRole('button', { name: /EMP\.DEPTNO → DEPT\.DEPTNO/ })
+  await fk.waitFor({ timeout: 30000 })
+  expect((await fk.innerText()).includes('외래 키'), await fk.innerText())
+  expect(await relationList.getByRole('button', { name: /R_ORDERS\.CUSTOMER_ID/ }).count() === 0, 'EMP를 골랐는데 R_ORDERS 관계가 목록에 남음')
+  await panelScope('EMP')
   await shot('02e-relations-other-group')
 
   // 크게 보기
@@ -668,6 +683,11 @@ await check('화면: 페이지가 창보다 넓어지지 않음(넓은 캔버스
   expect(size.page <= size.window, `페이지 ${size.page}px > 창 ${size.window}px`)
   const relations = await page.getByRole('region', { name: '관계도' }).boundingBox()
   expect(relations && relations.x + relations.width <= size.window + 1, `관계도가 잘림: ${JSON.stringify(relations)}`)
+  // 테이블 왼쪽 여백과 관계도 오른쪽 여백이 같아 가운데로 놓임(둘 다 비어 있지 않음)
+  const tables = await page.getByRole('region', { name: '테이블' }).boundingBox()
+  const left = Math.round(tables.x)
+  const right = Math.round(size.window - (relations.x + relations.width))
+  expect(left === right && left >= 8, `왼쪽 여백 ${left}px, 오른쪽 여백 ${right}px`)
 })
 
 await check('화면: 경계선을 끌어 영역 크기 조절, 새로고침해도 유지, 더블클릭하면 기본 크기', async () => {

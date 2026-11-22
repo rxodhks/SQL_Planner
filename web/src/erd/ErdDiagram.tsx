@@ -90,6 +90,10 @@ export default function ErdDiagram({ label, focus = null, tables, relations, exp
   }, [])
 
   const [layout, setLayout] = useState<ErdLayout | null>(null)
+  // 배치가 새로 올 때마다 늘린다. 처음 위치(defaultViewport)는 ReactFlow가 처음 붙을 때만 읽으므로,
+  // 상자 높이·선이 바뀌면 배치를 다시 계산하므로, 다시 붙이는 때는 새 배치가 온 때 하나로 둔다
+  // (예전 배치로 한 번, 새 배치로 또 한 번 붙이지 않는다).
+  const [layoutVersion, setLayoutVersion] = useState(0)
   const [layoutError, setLayoutError] = useState<string | null>(null)
   useEffect(() => {
     let live = true
@@ -97,6 +101,7 @@ export default function ErdDiagram({ label, focus = null, tables, relations, exp
       (l) => {
         if (!live) return
         setLayout(l)
+        setLayoutVersion((v) => v + 1)
         setLayoutError(null)
       },
       (e: unknown) => {
@@ -126,7 +131,6 @@ export default function ErdDiagram({ label, focus = null, tables, relations, exp
   const lines: Point[][] = order.map((r) => layout!.edges[r.id])
   const hops = findHops(lines)
   const viewport = layout ? viewFor(layout, size.w, size.h, (focus && layout.nodes[focus]) || null) : { x: 0, y: 0, zoom: 1 }
-  const nameKey = placed.map((t) => `${t.name}:${t.height}`).join(',')
 
   return (
     <div className="diagram" role="group" aria-label={label} ref={box}>
@@ -136,7 +140,7 @@ export default function ErdDiagram({ label, focus = null, tables, relations, exp
         </p>
       )}
       <ReactFlow
-        key={`${size.w}x${size.h}:${nameKey}:${drawn.length}:${focus ?? ''}`}
+        key={`${size.w}x${size.h}:${layoutVersion}:${focus ?? ''}`}
         nodes={nodes}
         edges={[]}
         nodeTypes={nodeTypes}

@@ -67,6 +67,11 @@ export default function RelationPanel({
   // 테이블을 고르면 그 묶음만 그린다. 관계를 고르면 그 관계가 속한 묶음을 그린다.
   const focus = chosenRel ? chosenRel.from.table : selected
   const scope = useMemo(() => scopeOf(focus, names, relations, groups), [focus, names, relations, groups])
+  // 목록은 고른 테이블의 묶음 안 관계만 보여 준다. 관계를 하나 골라도 목록은 그대로 둔다.
+  const listed = useMemo(
+    () => (selected && names.includes(selected) ? relations.filter((r) => linked.has(r.from.table) && linked.has(r.to.table)) : relations),
+    [selected, names, relations, linked],
+  )
   const scopeTables = useMemo(() => {
     const keep = new Set(scope.tables)
     return tables.filter((t) => keep.has(t.name))
@@ -197,11 +202,17 @@ export default function RelationPanel({
         </span>
       </div>
 
-      {relations.length > 0 && <p className="muted relation-hint">관계를 누르면 관계도에서 그 선과 두 테이블을 보여 줍니다</p>}
+      {listed.length > 0 && listed.length !== relations.length && (
+        <p className="muted relation-scope">
+          {selected}이(가) 속한 묶음의 관계 {listed.length}개 · 전체 {relations.length}개
+        </p>
+      )}
+      {listed.length > 0 && <p className="muted relation-hint">관계를 누르면 관계도에서 그 선과 두 테이블을 보여 줍니다</p>}
 
       <ul className="relation-list" aria-label="관계 목록">
         {relations.length === 0 && !loading && <li className="muted">찾은 관계가 없습니다</li>}
-        {relations.map((r) => (
+        {relations.length > 0 && listed.length === 0 && <li className="muted">{selected}은(는) 다른 테이블과 이어진 관계가 없습니다</li>}
+        {listed.map((r) => (
           <li key={r.id}>
             <button
               className={chosen === r.id ? 'relation chosen' : 'relation'}
