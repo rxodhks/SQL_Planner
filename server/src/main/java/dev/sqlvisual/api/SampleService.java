@@ -32,8 +32,13 @@ public class SampleService {
      * rank: ORDER BY가 있을 때 행마다 DB가 정한 순위(0부터, 같은 값은 같은 순위). 없으면 null.
      * values: SELECT 식을 보냈을 때 행마다 DB가 계산한 값(식 순서대로). 없으면 null.
      */
+    /** chunk: 데이터를 나눠 계산하는 중이면 지금 구간(이때 rows는 구간의 모든 행) */
     public record TableSample(String table, List<String> columns, List<List<Object>> rows, List<Boolean> keep,
-                              List<Integer> rank, List<List<Object>> values) {
+                              List<Integer> rank, List<List<Object>> values, Chunk.Info chunk) {
+        public TableSample(String table, List<String> columns, List<List<Object>> rows, List<Boolean> keep,
+                           List<Integer> rank, List<List<Object>> values) {
+            this(table, columns, rows, keep, rank, values, null);
+        }
     }
 
     /** ORDER BY 항목 하나. dir은 ASC/DESC, nulls는 FIRST/LAST, 비우면 DB 기본값. */
@@ -93,12 +98,15 @@ public class SampleService {
         SqlEngine engine = WithPrefixEngine.of(manager.current(), with);
         boolean derived = subquery != null && !subquery.isBlank();
         FromChain.Part p = FromChain.first(derived ? List.of() : engine.listTables(), name, subquery, alias);
+        // 데이터를 나눠 계산하는 중이면 대표 몇 행이 아니라 구간의 모든 행을 보여 준다.
+        Chunk.Info chunk = Chunk.active() ? new Chunk.Info(Chunk.index(), Chunk.SIZE, wholeCount(engine, name, subquery)) : null;
+        int rows = chunk == null ? ROWS : Chunk.SIZE;
         boolean judged = where != null && !where.isBlank();
         boolean ordered = orderBy != null && !orderBy.isEmpty();
         boolean computed = select != null && !select.isEmpty();
         if (!judged && !ordered && !computed) {
-            QueryResult r = run(engine, "SELECT " + p.alias() + ".* FROM " + p.head(engine, ROWS), ROWS);
-            return new TableSample(p.name(), r.columns(), r.rows(), null, null, null);
+            QueryResult r = run(engine, "SELECT " + p.alias() + ".* FROM " + p.head(engine, rows), rows);
+            return new TableSample(p.name(), r.columns(), r.rows(), null, null, null, chunk);
         }
         if (judged) {
             WhereGuard.check(where);
@@ -114,11 +122,23 @@ public class SampleService {
         if (ordered) {
             sql.append(", DENSE_RANK() OVER (ORDER BY ").append(order).append(") - 1 AS ").append(RANK);
         }
-        QueryResult r = run(engine, sql + " FROM " + p.head(engine, ROWS), ROWS);
+        QueryResult r = run(engine, sql + " FROM " + p.head(engine, rows), rows);
         Part part = part(r, judged, computed ? select.size() : 0, ordered ? 1 : 0);
         List<Integer> rank = ordered ? part.keys.stream().map(k -> ((Number) k.get(0)).intValue()).toList() : null;
         return new TableSample(p.name(), part.columns, part.rows, judged ? part.keep : null, rank,
-                computed ? part.values : null);
+                computed ? part.values : null, chunk);
+    }
+
+    /** 나누기 전 첫 테이블의 전체 행 수. 세는 것도 오래 걸리면 null(화면은 쪽 수를 ?로 둔다). */
+    private static Long wholeCount(SqlEngine engine, String name, String subquery) {
+        String source = subquery != null && !subquery.isBlank()
+                ? "(" + FromChain.checkedSubquery(subquery) + "\n) \"SQLP_C\""
+                : JdbcEngine.quote(findTable(engine.listTables(), name).name());
+        try {
+            return ((Number) engine.execute("SELECT COUNT(*) FROM " + source, 1, Chunk.COUNT_TIMEOUT_SECONDS).rows().get(0).get(0)).longValue();
+        } catch (dev.sqlvisual.engine.SqlTimeoutException e) {
+            return null;
+        }
     }
 
     /** 서브쿼리 하나를 따로 실행한 결과. total은 전체 행 수. */

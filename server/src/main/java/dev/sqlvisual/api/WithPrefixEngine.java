@@ -103,6 +103,11 @@ final class WithPrefixEngine implements SqlEngine {
     }
 
     @Override
+    public String sliceRows(String quotedTable, long offset, int n) {
+        return inner.sliceRows(quotedTable, offset, n);
+    }
+
+    @Override
     public String oneRow() {
         return inner.oneRow();
     }

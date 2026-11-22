@@ -25,6 +25,9 @@ public class ApiExceptionHandler {
         if (e.output() != null && !e.output().isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("error", e.getMessage(), "output", e.output()));
         }
+        if (e instanceof dev.sqlvisual.engine.SqlTimeoutException) {
+            return ResponseEntity.badRequest().body(Map.of("error", e.getMessage(), "timeout", true));
+        }
         return ResponseEntity.badRequest().body(Map.of("error", e.getMessage()));
     }
 

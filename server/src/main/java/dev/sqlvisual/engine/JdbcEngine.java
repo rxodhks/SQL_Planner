@@ -160,6 +160,9 @@ public abstract class JdbcEngine implements SqlEngine {
                 return readResult(rs, maxRows, started);
             }
         } catch (SQLException e) {
+            if (timeoutSeconds > 0 && SqlTimeoutException.isTimeout(e)) {
+                throw new SqlTimeoutException(e);
+            }
             throw new SqlEngineException(e.getMessage(), e);
         }
     }

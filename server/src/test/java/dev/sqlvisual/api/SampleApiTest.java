@@ -616,6 +616,33 @@ class SampleApiTest {
     }
 
     @Test
+    void chunkModeReadsTheChosenThousandRowsAndCountsTheWholeTable() throws Exception {
+        manager.current().execute("DROP TABLE IF EXISTS S_BIG", 10);
+        manager.current().execute("CREATE TABLE S_BIG(ID NUMBER, V NUMBER)", 10);
+        manager.current().execute("INSERT INTO S_BIG SELECT X, MOD(X, 3) FROM SYSTEM_RANGE(1, 2500)", 10);
+        manager.current().commit();
+        mvc.perform(post("/api/sample/table?chunk=1").contentType(MediaType.APPLICATION_JSON).content("{\"table\":\"S_BIG\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows.length()").value(1000))
+                .andExpect(jsonPath("$.rows[0][0]").value(1001))
+                .andExpect(jsonPath("$.chunk.index").value(1))
+                .andExpect(jsonPath("$.chunk.size").value(1000))
+                .andExpect(jsonPath("$.chunk.total").value(2500));
+        mvc.perform(post("/api/sample/table?chunk=2").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"table\":\"S_BIG\",\"where\":\"V = 0\",\"alias\":\"b\"}"))
+                .andExpect(jsonPath("$.rows.length()").value(500))
+                .andExpect(jsonPath("$.keep.length()").value(500));
+        mvc.perform(post("/api/sample/group?chunk=0").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"left\":\"S_BIG\",\"groupBy\":[\"V\"],\"aggregates\":[\"COUNT(*)\"]}"))
+                .andExpect(jsonPath("$.groups[0].size").value(334));
+        mvc.perform(post("/api/sample/table").contentType(MediaType.APPLICATION_JSON).content("{\"table\":\"S_BIG\"}"))
+                .andExpect(jsonPath("$.rows.length()").value(5))
+                .andExpect(jsonPath("$.chunk").doesNotExist());
+        mvc.perform(post("/api/sample/table?chunk=-1").contentType(MediaType.APPLICATION_JSON).content("{\"table\":\"S_BIG\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
     void subqueryCanAskForMoreRowsUpToFifty() throws Exception {
         call("/api/sample/subquery", "{\"sql\":\"SELECT X FROM SYSTEM_RANGE(1, 100)\",\"rows\":30}")
                 .andExpect(status().isOk())

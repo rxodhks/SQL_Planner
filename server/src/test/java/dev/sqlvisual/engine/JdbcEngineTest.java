@@ -100,6 +100,22 @@ class JdbcEngineTest {
     }
 
     @Test
+    void aQueryThatRunsPastItsTimeLimitIsReportedAsATimeout() {
+        assertThatThrownBy(() -> engine.execute(
+                "SELECT COUNT(*) FROM SYSTEM_RANGE(1, 100000) a, SYSTEM_RANGE(1, 100000) b WHERE MOD(a.X * b.X, 7) = 3", 10, 1))
+                .isInstanceOf(SqlTimeoutException.class)
+                .hasMessage(SqlTimeoutException.MESSAGE);
+    }
+
+    @Test
+    void slicesReadTheChosenThousandRows() {
+        insertMany(2500);
+        String slice = engine.sliceRows("t", 1000, 1000);
+        assertThat(engine.execute("SELECT MIN(id), MAX(id), COUNT(*) FROM " + slice + " s", 10).rows())
+                .containsExactly(List.of(1001L, 2000L, 1000L));
+    }
+
+    @Test
     void readsAnyPageOfALargeResultInOrder() {
         insertMany(2500);
         String sql = "SELECT id FROM t ORDER BY id";
