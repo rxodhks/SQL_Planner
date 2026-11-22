@@ -406,3 +406,27 @@ describe('App resizable areas', () => {
     }
   })
 })
+
+describe('App: 큰 테이블을 나눠 계산하기', () => {
+  it('전체 계산이 시간을 넘기면 1~1,000행 구간으로 다시 묻고, 구간을 넘길 수 있다', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([{ name: 'BIG', columns: [{ name: 'ID', type: 'NUMBER' }] }])
+    vi.mocked(api.listRelations).mockResolvedValue([])
+    vi.mocked(api.sampleTable).mockImplementation(async (_t, _f, chunk) => {
+      if (chunk === undefined || chunk === null) throw Object.assign(new Error('정해 둔 시간 안에 계산이 끝나지 않아 멈췄습니다'), { timeout: true })
+      return { table: 'BIG', columns: ['ID'], rows: [[chunk * 1000 + 1]], chunk: { index: chunk ?? 0, size: 1000, total: 3500 } }
+    })
+    render(<App />)
+    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'SELECT * FROM big' }, selection: { anchor: 17 }, userEvent: 'input.type' })
+    })
+    const canvas = within(screen.getByRole('region', { name: '변화' }))
+    await waitFor(() => expect(canvas.getByText('1 / 4')).toBeInTheDocument(), { timeout: 3000 })
+    expect(api.sampleTable).toHaveBeenCalledWith('BIG', undefined, 0)
+    await userEvent.click(canvas.getByRole('button', { name: '다음 구간' }))
+    await waitFor(() => expect(canvas.getByText('2 / 4')).toBeInTheDocument(), { timeout: 3000 })
+    expect(api.sampleTable).toHaveBeenCalledWith('BIG', undefined, 1)
+  })
+})

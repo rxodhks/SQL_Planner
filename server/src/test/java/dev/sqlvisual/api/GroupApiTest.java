@@ -81,6 +81,56 @@ class GroupApiTest {
         return ((Number) v).intValue();
     }
 
+    @SuppressWarnings("unchecked")
+    private static List<Object> flags(String b, String field) {
+        return groups(b).stream().map(g -> g.get(field)).toList();
+    }
+
+    @Test
+    void distinctOverGroupsMarksGroupsWithTheSameResult() throws Exception {
+        String b = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],\"distinctOn\":[\"COUNT(*)\"]}");
+        assertThat(flags(b, "duplicate")).as(b).containsExactly(false, false, true, true);
+        assertThat(JsonPath.<Integer>read(b, "$.survivors")).isEqualTo(2);
+        assertThat(JsonPath.<Integer>read(b, "$.finalGroups")).isEqualTo(2);
+    }
+
+    @Test
+    void limitAfterGroupingCutsTheSortedGroups() throws Exception {
+        String b = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],\"limit\":{\"count\":2,\"offset\":0}}");
+        assertThat(flags(b, "cut")).as(b).containsExactly(false, false, true, true);
+        assertThat(JsonPath.<Integer>read(b, "$.survivors")).isEqualTo(5);
+        assertThat(JsonPath.<Integer>read(b, "$.finalGroups")).isEqualTo(2);
+
+        String d = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],\"distinctOn\":[\"COUNT(*)\"],"
+                + "\"limit\":{\"count\":1,\"offset\":0}}");
+        assertThat(flags(d, "cut")).as(d).containsExactly(false, true, null, null);
+        assertThat(JsonPath.<Integer>read(d, "$.finalGroups")).isEqualTo(1);
+
+        String p = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],\"limit\":{\"count\":50,\"offset\":0,\"percent\":true}}");
+        assertThat(flags(p, "cut")).as(p).containsExactly(false, false, false, true);
+        assertThat(JsonPath.<Integer>read(p, "$.finalGroups")).isEqualTo(3);
+
+        String t = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],"
+                + "\"orderBy\":[{\"expr\":\"COUNT(*)\",\"dir\":\"DESC\"}],\"limit\":{\"count\":2,\"offset\":0,\"ties\":true}}");
+        assertThat(flags(t, "cut")).as(t).containsExactly(false, false, false, false);
+    }
+
+    @Test
+    void windowFunctionsAreComputedOverTheGroupedRows() throws Exception {
+        String b = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],"
+                + "\"windows\":[\"RANK() OVER (ORDER BY COUNT(*) DESC)\"]}");
+        assertThat(groups(b).stream().map(g -> ((List<Object>) g.get("windowValues")).get(0)).map(GroupApiTest::num).toList())
+                .as(b).containsExactly(1, 2, 2, 2);
+    }
+
+    @Test
+    void havingWithoutGroupByOrAggregatesInSelectMakesOneGroup() throws Exception {
+        String b = body("{" + ORDERS + ",\"groupBy\":[],\"aggregates\":[],\"having\":\"COUNT(*) > 5\"}");
+        assertThat(groups(b)).as(b).hasSize(1);
+        assertThat(num(groups(b).get(0).get("size"))).isEqualTo(7);
+        assertThat(groups(b).get(0).get("keep")).isEqualTo(true);
+    }
+
     @Test
     void biggestGroupsComeFirstWithTheirRowsAndWholeTableTotals() throws Exception {
         String b = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\",\"SUM(o.ORDER_NO)\"]}");

@@ -18,7 +18,7 @@ const LINK_W = 56
  * delete·change·insert: 데이터 변경 미리보기(빨강·노랑·초록).
  * cut·skip·gap: 행 개수 제한에서 잘리는 행, OFFSET으로 건너뛰는 행, 사이에 생략한 행.
  */
-type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null' | 'delete' | 'change' | 'insert' | 'cut' | 'skip' | 'gap' | 'subtotal' | 'total'
+type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null' | 'delete' | 'change' | 'insert' | 'cut' | 'skip' | 'gap' | 'subtotal' | 'total' | 'duplicate'
 /** group: GROUP BY에서 속한 그룹 번호(색), dropped: HAVING에서 빠지는 그룹, cellClass: 칸마다 덧붙일 클래스 */
 type RowView = { key: string; cells: CellValue[]; tone: Tone; group?: number; dropped?: boolean; cellClass?: (string | undefined)[] }
 type TableView = {
@@ -252,6 +252,12 @@ function limitText(limit: LimitShape, data: LimitSample): string {
   return `${s}: 전체 ${data.total}행 중 앞의 ${data.resultCount}행만 남고 나머지는 잘립니다`
 }
 
+/** 행이 많은 표(데이터를 나눠 계산하는 구간)는 스크롤 안에서 보이는 행만 그린다. */
+const VIRTUAL_FROM = 60
+const ROW_HEIGHT = 25
+const SCROLL_HEIGHT = 360
+const OVERSCAN = 20
+
 function Table({
   view,
   label,
@@ -266,6 +272,45 @@ function Table({
   /** WHERE 판정을 기다리는 표: 행이 걸러질 준비로 살짝 출렁인다 */
   awaiting?: boolean
 }) {
+  const [scrollTop, setScrollTop] = useState(0)
+  if (view.rows.length > VIRTUAL_FROM) {
+    const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN)
+    const last = Math.min(view.rows.length, Math.ceil((scrollTop + SCROLL_HEIGHT) / ROW_HEIGHT) + OVERSCAN)
+    const cell = (r: RowView) =>
+      r.cells.map((v, i) => (
+        <td key={i} className={[v === null ? 'null' : '', i === view.keyColumn ? 'key' : '', pickClass(view.pick, i) ?? '', view.fresh?.[i] ? 'col-new' : '', r.cellClass?.[i] ?? ''].join(' ').trim() || undefined} title={show(v)}>
+          {show(v)}
+        </td>
+      ))
+    return (
+      <motion.div className="live-table live-table-virtual" layout initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>
+        <div className="live-table-name">{title}</div>
+        <div className="live-scroll" style={{ maxHeight: SCROLL_HEIGHT }} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
+          <table aria-label={label} aria-busy={view.busy} aria-rowcount={view.rows.length + 1}>
+            <thead>
+              <tr>
+                {view.columns.map((c, i) => (
+                  <th key={`${c}-${i}`} scope="col" title={c} className={[pickClass(view.pick, i), view.fresh?.[i] ? 'col-new' : ''].join(' ').trim() || undefined}>
+                    {c}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {first > 0 && <tr aria-hidden="true" style={{ height: first * ROW_HEIGHT }} />}
+              {view.rows.slice(first, last).map((r) => (
+                <tr key={r.key} className={[`tone-${r.tone}`, r.group !== undefined ? `grp-${r.group % 4}` : '', r.dropped ? 'dropped' : ''].join(' ').trim()}>
+                  {cell(r)}
+                </tr>
+              ))}
+              {last < view.rows.length && <tr aria-hidden="true" style={{ height: (view.rows.length - last) * ROW_HEIGHT }} />}
+            </tbody>
+          </table>
+        </div>
+        {view.error && <p className="live-error">대표 행을 가져오지 못했습니다: {view.error}</p>}
+      </motion.div>
+    )
+  }
   const skeleton = view.busy && view.rows.length === 0
   return (
     <motion.div
@@ -329,6 +374,25 @@ function Table({
       </table>
       {view.error && <p className="live-error">대표 행을 가져오지 못했습니다: {view.error}</p>}
     </motion.div>
+  )
+}
+
+/** 데이터를 나눠 계산하는 구간을 넘기는 버튼(첫 테이블 이름 옆) */
+function ChunkPager({ name, chunk, onChunk }: { name: string; chunk: { index: number; size: number; total: number | null }; onChunk?: (index: number) => void }) {
+  const pages = chunk.total === null ? null : Math.max(1, Math.ceil(chunk.total / chunk.size))
+  const last = pages === null ? null : pages - 1
+  return (
+    <nav className="chunk-pager" aria-label={`${name} 구간`}>
+      <button type="button" aria-label="이전 구간" disabled={chunk.index === 0 || !onChunk} onClick={() => onChunk?.(chunk.index - 1)}>
+        ‹
+      </button>
+      <span>
+        {chunk.index + 1} / {pages ?? '?'}
+      </span>
+      <button type="button" aria-label="다음 구간" disabled={!onChunk || (last !== null && chunk.index >= last)} onClick={() => onChunk?.(chunk.index + 1)}>
+        ›
+      </button>
+    </nav>
   )
 }
 
@@ -410,11 +474,13 @@ type Props = {
   statement?: string | null
   /** statement가 PL/SQL 블록(BEGIN … END;)이면 true */
   plsql?: boolean
+  /** 데이터를 나눠 계산하는 중 다른 구간으로 넘길 때 */
+  onChunk?: (index: number) => void
   tables?: TableInfo[]
 }
 
 /** 입력에 따라 바로 변하는 캔버스. 구조는 즉시, 값은 대표 행이 오면 채운다. */
-export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [] }: Props) {
+export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [], onChunk }: Props) {
   return (
     <MotionConfig reducedMotion="user">
       <div className="live-canvas">
@@ -424,7 +490,7 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
           <Hint>테이블 목록을 불러오는 중입니다</Hint>
         ) : (
           <>
-            {body(shape, samples, onExample)}
+            {body(shape, samples, onExample, onChunk)}
             {statement && <Rehearse key={statement} shape={shape} statement={statement} plsql={plsql} tables={tables} />}
           </>
         )}
@@ -1183,7 +1249,7 @@ function subqueryText(q: SubqueryUse, data: SubquerySample | null): string {
   }
 }
 
-function body(shape: QueryShape, samples: Samples, onExample: string | null) {
+function body(shape: QueryShape, samples: Samples, onExample: string | null, onChunk?: (index: number) => void) {
   if (shape.state === 'empty') return <Hint>FROM 뒤에 테이블 이름을 쓰면 여기에 나타납니다</Hint>
   if (shape.state === 'dml') return dmlBody(shape, samples.preview)
   if (shape.state === 'ddl') return ddlBody(shape, samples)
@@ -1352,16 +1418,22 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       left = { ...left, columns: grouped.left.columns, pick: pickFlags(grouped.left.columns, picked?.base ?? null), rows: keyed(members, 'g'), busy: false }
     }
     const keyNames = distinct && shape.output ? shape.output.items.map((i) => i.label) : grouped.keys
+    const windowLabels = group?.windows?.map((w) => w.label) ?? []
     groupView = {
-      columns: [...keyNames, ...grouped.aggregates, distinct ? '합쳐진 행' : '모인 행'],
+      columns: [...keyNames, ...grouped.aggregates, ...windowLabels, distinct ? '합쳐진 행' : '모인 행'],
       rows: keyed(
         grouped.groups.map((gr, gi) => {
           const rolled = gr.rolled ?? null
           const all = !!rolled && rolled.length > 0 && rolled.every(Boolean)
           const some = !!rolled && rolled.some(Boolean)
           return {
-            cells: [...gr.keys.map((k, i) => (rolled?.[i] ? (all ? '총계' : '소계') : k)), ...gr.values, `${gr.size}행 → 1행`],
-            tone: (all ? 'total' : some ? 'subtotal' : 'plain') as Tone,
+            cells: [
+              ...gr.keys.map((k, i) => (rolled?.[i] ? (all ? '총계' : '소계') : k)),
+              ...gr.values,
+              ...windowLabels.map((_, i) => gr.windowValues?.[i] ?? null),
+              `${gr.size}행 → 1행`,
+            ],
+            tone: (all ? 'total' : some ? 'subtotal' : gr.duplicate ? 'duplicate' : gr.cut ? 'cut' : 'plain') as Tone,
             group: rolledUp ? undefined : gi,
             dropped: gr.keep === false,
           }
@@ -1421,8 +1493,11 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
         tone: 'info',
       }
     } else if (grouped) {
+      const size = grouped.groups[0]?.size ?? 0
       groupStatus = group.implicit
-        ? { text: `집계 함수만 있어 모든 행(${grouped.groups[0]?.size ?? 0}행)이 한 행으로 접힙니다`, tone: 'info' }
+        ? group.aggregates.length === 0
+          ? { text: `GROUP BY 없이 HAVING을 써서 모든 행(${size}행)이 한 그룹이 되고, HAVING이 그 그룹을 남길지 정합니다`, tone: 'info' }
+          : { text: `집계 함수만 있어 모든 행(${size}행)이 한 행으로 접힙니다`, tone: 'info' }
         : {
             text: `GROUP BY: 전체 ${grouped.totalGroups}개 그룹 중 ${grouped.groups.length}개를 보여 줍니다. 그룹 결과는 전체 데이터로 계산한 값입니다`,
             tone: 'info',
@@ -1438,6 +1513,36 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       }
     } else {
       groupStatus = { text: '같은 값끼리 모으는 중', tone: 'wait' }
+    }
+  }
+
+  // 그룹 결과에 이어지는 단계: DISTINCT, 분석 함수, 행 개수 제한
+  const groupSteps: string[] = []
+  if (grouped && group && !group.sets) {
+    if (group.windows?.length) {
+      groupSteps.push(`분석 함수 ${group.windows.map((w) => w.label).join(', ')}: 그룹으로 접은 결과 행을 놓고 계산합니다(새 컬럼)`)
+    }
+    if (group.distinctOn?.length) {
+      const dup = grouped.groups.filter((gr) => gr.duplicate).length
+      const left = grouped.survivors != null ? ` 중복을 뺀 그룹은 ${grouped.survivors}개입니다` : ''
+      groupSteps.push(
+        dup > 0
+          ? `DISTINCT: 보여 준 그룹 중 ${dup}개는 앞 그룹과 SELECT 결과가 같아 한 번만 남습니다(줄 그은 행).${left}`
+          : `DISTINCT: 보여 준 그룹은 SELECT 결과가 모두 달라 그대로 남습니다.${left}`,
+      )
+    }
+  }
+  const gl = grouped ? (group?.limit ?? (distinct ? shape.limit : null)) : null
+  if (grouped && gl) {
+    if (!gl.complete) {
+      groupSteps.push('행 개수 제한 입력 대기')
+    } else {
+      const head = gl.syntax === 'LIMIT' ? `LIMIT ${gl.count ?? ''}` : gl.count === null ? `OFFSET ${gl.offset}` : `FETCH FIRST ${gl.count}${gl.percent ? ' PERCENT' : ''}${gl.ties ? ' WITH TIES' : ''}`
+      const what = distinct ? '중복을 뺀 결과' : '정렬한 그룹'
+      const skip = gl.offset > 0 ? `앞의 ${gl.offset}개를 건너뛰고 ` : ''
+      const keep = gl.count === null ? '나머지' : gl.percent ? `${gl.count}%` : `앞의 ${gl.count}개`
+      const final = grouped.finalGroups != null ? `. 최종 ${grouped.finalGroups}행` : ''
+      groupSteps.push(`${head}: ${what} 중 ${skip}${keep}만 남고 나머지는 잘립니다(빨간 점선 아래 흐린 행)${final}`)
     }
   }
 
@@ -1528,8 +1633,10 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   if (output?.window && !limit && left) {
     const wl = samples.windowed
     const win = output.window
-    if (group || distinct) {
-      windowStatus = { text: 'GROUP BY·DISTINCT와 함께 쓴 분석 함수 값은 DB가 실행한 최종 결과 표에 나옵니다', tone: 'info' }
+    if (group) {
+      windowStatus = null
+    } else if (distinct) {
+      windowStatus = { text: '분석 함수는 DISTINCT로 중복을 빼기 전의 모든 행으로 계산합니다. 그 값은 DB가 실행한 최종 결과 표에 나옵니다', tone: 'info' }
     } else if (output.blocked) {
       windowStatus = { text: `데이터를 바꿀 수 있는 식(${output.blocked})은 입력 중에 미리 계산하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
     } else if (output.unsupported) {
@@ -1711,7 +1818,19 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           caption: `전체 ${res.data.total}행${res.data.rows.length < res.data.total ? ` 중 앞의 ${res.data.rows.length}행` : ''}`,
         }
       : null
-  const resultError = res.status === 'error' ? res.error : null
+  const resultTimeout = res.status === 'error' && !!res.timeout
+  const resultError = res.status === 'error' && !res.timeout ? res.error : null
+  // 데이터를 나눠 계산하는 중: 첫 테이블 표에 구간 버튼과 안내
+  const chunkInfo = samples.base.status === 'ready' ? (samples.base.data.chunk ?? null) : null
+  const chunkLine = chunkInfo
+    ? (() => {
+        const from = chunkInfo.index * chunkInfo.size + 1
+        const to = from + (samples.base.status === 'ready' ? samples.base.data.rows.length : chunkInfo.size) - 1
+        const total = chunkInfo.total === null ? '전체 행 수는 세지 못했습니다' : `전체 ${chunkInfo.total.toLocaleString('ko-KR')}행`
+        const name = left?.name ?? ''
+        return `전체로 계산하면 정해 둔 시간을 넘겨, ${name}를 1,000행씩 나눠 계산합니다: 지금 ${from.toLocaleString('ko-KR')}~${to.toLocaleString('ko-KR')}행 (${total}). 위 숫자와 그룹은 이 구간의 값입니다`
+      })()
+    : null
 
   const awaitBase = awaiting && !join
   const awaitCombined = awaiting && !!join
@@ -1728,7 +1847,19 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
               key={chained ? 'chain' : `base-${left.name}`}
               view={left}
               label={chained ? `${left.name} 앞에서 이은 결과` : `${sameNames && left.alias ? `${left.name} ${left.alias}` : left.name} 대표 행`}
-              title={chained ? <>{left.name} <span className="alias">앞에서 이은 결과</span></> : title(left.name, left.alias)}
+              title={
+                chained ? (
+                  <>
+                    {left.name} <span className="alias">앞에서 이은 결과</span>
+                  </>
+                ) : chunkInfo ? (
+                  <>
+                    {title(left.name, left.alias)} <ChunkPager name={left.name} chunk={chunkInfo} onChunk={onChunk} />
+                  </>
+                ) : (
+                  title(left.name, left.alias)
+                )
+              }
               awaiting={awaitBase}
             />
           )}
@@ -1887,6 +2018,8 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       </div>
       <div className="live-status" aria-live="polite">
         {resultError && <p className="live-error">SQL 오류: {resultError}</p>}
+        {chunkLine && <p className="live-info">{chunkLine}</p>}
+        {resultTimeout && <p className="live-info">최종 결과: 전체 데이터로는 정해 둔 시간 안에 끝나지 않아 여기서는 보여 주지 않습니다. 실행 버튼으로 결과 칸에서 확인하세요</p>}
         {status && <p className={status.tone === 'error' ? 'live-error' : 'live-wait'}>{status.text}</p>}
         {joinLines.map((text) => (
           <p key={text} className="live-info">
@@ -1929,6 +2062,11 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           </p>
         )}
         {havingStatus && <p className={havingStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{havingStatus.text}</p>}
+        {groupSteps.map((t) => (
+          <p key={t} className={t.endsWith('입력 대기') ? 'live-wait' : 'live-info'}>
+            {t}
+          </p>
+        ))}
         {hierarchyStatus && (
           <p className={hierarchyStatus.tone === 'error' ? 'live-error' : hierarchyStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{hierarchyStatus.text}</p>
         )}

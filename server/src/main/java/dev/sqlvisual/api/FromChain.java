@@ -91,6 +91,10 @@ final class FromChain {
             alias = item.alias() == null || item.alias().isBlank() ? source : WhereGuard.alias(item.alias());
         }
         if (first) {
+            // 데이터를 나눠 계산하는 중이면 첫 테이블은 지금 구간만 읽는다.
+            if (Chunk.active()) {
+                return new Part(name, Chunk.slice(source), alias, true, null, null);
+            }
             return new Part(name, source, alias, derived, null, null);
         }
         String kind = item.kind() == null ? "INNER" : item.kind().trim().toUpperCase(Locale.ROOT);

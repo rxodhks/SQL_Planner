@@ -32,22 +32,43 @@ public class GroupService {
                                String leftColumn, String rightColumn, String joinKind,
                                String leftAlias, String rightAlias, String where, List<String> groupBy,
                                List<String> aggregates, String having, List<SampleService.OrderItem> orderBy,
-                               List<List<Integer>> groupingSets) {
+                               List<List<Integer>> groupingSets, List<String> windows, List<String> distinctOn,
+                               GroupLimit limit) {
+    }
+
+    /** 그룹으로 접은 뒤의 행 개수 제한(FETCH·LIMIT·OFFSET). count가 null이면 OFFSET만. */
+    public record GroupLimit(Integer count, Integer offset, Boolean percent, Boolean ties) {
     }
 
     /**
      * keep: HAVING이 있을 때 그룹이 남는지. members: 그 그룹의 대표 행(왼쪽 열 다음 오른쪽 열).
      * rolled: ROLLUP·CUBE·GROUPING SETS일 때 기준마다 묶지 않은(소계로 합친) 것인지. 보통 GROUP BY는 null.
      */
+    /**
+     * windowValues: 그룹으로 접은 행에서 계산한 분석 함수 값, duplicate: DISTINCT로 앞 그룹과 결과가 같아 빠지는지,
+     * cut: 행 개수 제한으로 잘리는지(DISTINCT로 빠진 그룹은 세지 않는다).
+     */
     public record Group(List<Object> keys, List<Object> values, long size, Boolean keep, List<List<Object>> members,
-                        List<Boolean> rolled) {
+                        List<Boolean> rolled, List<Object> windowValues, Boolean duplicate, Boolean cut) {
         Group(List<Object> keys, List<Object> values, long size, Boolean keep, List<List<Object>> members) {
-            this(keys, values, size, keep, members, null);
+            this(keys, values, size, keep, members, null, null, null, null);
+        }
+
+        Group(List<Object> keys, List<Object> values, long size, Boolean keep, List<List<Object>> members, List<Boolean> rolled) {
+            this(keys, values, size, keep, members, rolled, null, null, null);
         }
     }
 
+    /**
+     * survivors: HAVING·DISTINCT를 거친 그룹 수, finalGroups: 행 개수 제한까지 거친 최종 행 수(WITH TIES는 null).
+     * HAVING·DISTINCT·제한이 없으면 둘 다 null.
+     */
     public record GroupSample(SampleService.Side left, SampleService.Side right, List<String> keys,
-                              List<String> aggregates, int totalGroups, List<Group> groups) {
+                              List<String> aggregates, int totalGroups, List<Group> groups, Long survivors, Long finalGroups) {
+        GroupSample(SampleService.Side left, SampleService.Side right, List<String> keys, List<String> aggregates,
+                    int totalGroups, List<Group> groups) {
+            this(left, right, keys, aggregates, totalGroups, groups, null, null);
+        }
     }
 
     private final EngineManager manager;
@@ -59,8 +80,25 @@ public class GroupService {
     public GroupSample group(GroupRequest req) {
         List<String> keys = req.groupBy() == null ? List.of() : req.groupBy();
         List<String> aggregates = req.aggregates() == null ? List.of() : req.aggregates();
-        if (keys.isEmpty() && aggregates.isEmpty()) {
+        if (keys.isEmpty() && aggregates.isEmpty() && (req.having() == null || req.having().isBlank())) {
             throw new SqlEngineException("GROUP BY 기준이나 집계 함수가 필요합니다");
+        }
+        List<String> windows = req.windows() == null ? List.of() : req.windows();
+        List<String> distinctOn = req.distinctOn() == null ? List.of() : req.distinctOn();
+        for (String w : windows) {
+            checked(w, "분석 함수가 비어 있습니다");
+        }
+        for (String d : distinctOn) {
+            checked(d, "DISTINCT 항목이 비어 있습니다");
+        }
+        GroupLimit limit = req.limit();
+        if (limit != null) {
+            if ((limit.count() != null && limit.count() < 0) || (limit.offset() != null && limit.offset() < 0)) {
+                throw new SqlEngineException("행 개수는 0 이상이어야 합니다");
+            }
+            if (Boolean.TRUE.equals(limit.percent()) && limit.count() != null && limit.count() > 100) {
+                throw new SqlEngineException("PERCENT는 0에서 100 사이여야 합니다");
+            }
         }
         for (String k : keys) {
             checked(k, "GROUP BY 기준이 비어 있습니다");
@@ -109,13 +147,52 @@ public class GroupService {
             cols.add("CASE WHEN (" + req.having() + "\n) THEN 1 ELSE 0 END AS \"SQLP_KEEP\"");
         }
         cols.add("COUNT(*) OVER () AS \"SQLP_TOTAL\"");
-        StringBuilder groupSql = new StringBuilder("SELECT " + String.join(", ", cols) + " FROM " + from + where);
+        String keepExpr = having ? "CASE WHEN (" + req.having() + "\n) THEN 1 ELSE 0 END" : "1";
+        String groupOrder = keys.isEmpty() ? "COUNT(*)"
+                : ordered ? order : "COUNT(*) DESC, " + String.join(", ", keys.stream().map(GroupService::expr).toList());
+        for (int i = 0; i < windows.size(); i++) {
+            cols.add(expr(windows.get(i)) + " AS \"SQLP_W" + (i + 1) + "\"");
+        }
+        boolean distinct = !distinctOn.isEmpty();
+        if (distinct) {
+            // 결과(SELECT 항목)가 같은 그룹 중 정렬 순서로 첫 그룹만 남는다. HAVING으로 빠진 그룹끼리는 따로 센다.
+            cols.add("ROW_NUMBER() OVER (PARTITION BY " + keepExpr + ", " + String.join(", ", distinctOn.stream().map(GroupService::expr).toList())
+                    + " ORDER BY " + groupOrder + ") AS \"SQLP_DN\"");
+        }
+        boolean ties = limit != null && Boolean.TRUE.equals(limit.ties());
+        if (ties) {
+            cols.add("RANK() OVER (PARTITION BY " + keepExpr + " ORDER BY " + groupOrder + ") AS \"SQLP_RANK\"");
+        }
+        String groupBy = keys.isEmpty() ? "" : " GROUP BY " + String.join(", ", keys.stream().map(GroupService::expr).toList());
+        String body = " FROM " + from + where + groupBy;
+        StringBuilder groupSql = new StringBuilder("SELECT " + String.join(", ", cols) + body);
         if (!keys.isEmpty()) {
-            groupSql.append(" GROUP BY ").append(String.join(", ", keys.stream().map(GroupService::expr).toList()));
-            groupSql.append(" ORDER BY ").append(ordered ? order
-                    : "COUNT(*) DESC, " + String.join(", ", keys.stream().map(GroupService::expr).toList()));
+            groupSql.append(" ORDER BY ").append(groupOrder);
         }
         QueryResult g = engine.execute(groupSql.toString(), GROUPS, SampleService.TIMEOUT_SECONDS);
+
+        // HAVING·DISTINCT를 거친 그룹 수: 행 개수 제한과 PERCENT의 기준
+        Long survivors = null;
+        if (having || distinct || limit != null) {
+            String inner = "SELECT " + keepExpr + " AS \"SQLP_KEEP\""
+                    + (distinct ? ", ROW_NUMBER() OVER (PARTITION BY " + keepExpr + ", "
+                    + String.join(", ", distinctOn.stream().map(GroupService::expr).toList()) + " ORDER BY " + groupOrder + ") AS \"SQLP_DN\"" : "")
+                    + body;
+            QueryResult c = engine.execute("SELECT COUNT(*) FROM (" + inner + ") \"SQLP_G\" WHERE \"SQLP_KEEP\" = 1"
+                    + (distinct ? " AND \"SQLP_DN\" = 1" : ""), 1, SampleService.TIMEOUT_SECONDS);
+            survivors = ((Number) c.rows().get(0).get(0)).longValue();
+        }
+        int offset = limit == null || limit.offset() == null ? 0 : limit.offset();
+        Long keepCount = null;
+        if (limit != null && limit.count() != null) {
+            keepCount = Boolean.TRUE.equals(limit.percent())
+                    ? (long) Math.ceil(survivors * limit.count() / 100.0)
+                    : limit.count().longValue();
+        }
+        Long finalGroups = survivors == null ? null
+                : limit == null ? survivors
+                : ties ? null
+                : Math.max(0, Math.min(survivors - offset, keepCount == null ? Long.MAX_VALUE : keepCount));
 
         // 2) 대표 행: 기준 값을 함께 읽어 그룹마다 MEMBERS개까지 고른다.
         StringBuilder memberSql = new StringBuilder("SELECT " + select);
@@ -145,20 +222,40 @@ public class GroupService {
 
         int k = keys.size();
         int a = aggregates.size();
+        int totalAt = k + a + 1 + (having ? 1 : 0);
+        int w = windows.size();
         List<Group> groups = new ArrayList<>();
         int total = 0;
+        long position = 0;
+        Object cutRank = null;
         for (List<Object> row : g.rows()) {
             List<Object> keyValues = row.subList(0, k);
             List<List<Object>> members = byKey.getOrDefault(normalize(keyValues), List.of());
             Boolean keep = having ? ((Number) row.get(k + a + 1)).intValue() == 1 : null;
-            groups.add(new Group(keyValues, row.subList(k, k + a), ((Number) row.get(k + a)).longValue(), keep, members));
-            total = ((Number) row.get(row.size() - 1)).intValue();
+            List<Object> windowValues = w > 0 ? row.subList(totalAt + 1, totalAt + 1 + w) : null;
+            Boolean duplicate = distinct ? ((Number) row.get(totalAt + 1 + w)).intValue() > 1 : null;
+            Boolean cut = null;
+            if (limit != null && !Boolean.FALSE.equals(keep) && !Boolean.TRUE.equals(duplicate)) {
+                // 정렬된 순서대로 살아남은 그룹을 세며 OFFSET 앞과 개수 뒤를 자른다. WITH TIES는 마지막 그룹과 순위가 같으면 남긴다.
+                position++;
+                Object rank = ties ? row.get(row.size() - 1) : null;
+                boolean before = position <= offset;
+                boolean within = keepCount == null || position <= offset + keepCount;
+                if (ties && within && position == offset + keepCount) {
+                    cutRank = rank;
+                }
+                boolean tied = ties && !within && cutRank != null && cutRank.equals(rank);
+                cut = before || !(within || tied);
+            }
+            groups.add(new Group(keyValues, row.subList(k, k + a), ((Number) row.get(k + a)).longValue(), keep, members, null,
+                    windowValues, duplicate, cut));
+            total = ((Number) row.get(totalAt)).intValue();
         }
         SampleService.Side leftSide = new SampleService.Side(FromChain.names(leftParts), memberCols.subList(0, mid));
         SampleService.Side rightSide = joined
                 ? new SampleService.Side(parts.get(parts.size() - 1).name(), memberCols.subList(mid + 1, memberCols.size()))
                 : null;
-        return new GroupSample(leftSide, rightSide, keys, aggregates, total, groups);
+        return new GroupSample(leftSide, rightSide, keys, aggregates, total, groups, survivors, finalGroups);
     }
 
     /** 화면에 보여 줄 ROLLUP·CUBE·GROUPING SETS의 행 수 */

@@ -101,6 +101,12 @@ export type GroupShape = {
   implicit: boolean
   call: string | null
   joinCall: string | null
+  /** SELECT DISTINCT와 함께 쓰면 SELECT 항목: 그룹 결과에서 이 값이 같은 그룹은 한 번만 남는다 */
+  distinctOn?: string[] | null
+  /** 그룹으로 접은 뒤의 행 개수 제한(FETCH·LIMIT·OFFSET) */
+  limit?: LimitShape | null
+  /** SELECT의 분석 함수: 그룹으로 접은 행에서 계산한다 */
+  windows?: { label: string; expr: string }[]
 }
 
 /**
@@ -1197,13 +1203,12 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
   } else if (aggregates.length > 0) {
     group = { keys: [], sets: null, aggregates, having, complete: true, blocked: null, implicit: true, call: baseRead.call, joinCall }
   } else if (having) {
-    noteOnce(later('HAVING'))
+    // SELECT에 집계가 없어도 HAVING이 있으면 모든 행이 한 그룹이 되고, HAVING이 그 그룹을 남길지 정한다.
+    group = { keys: [], sets: null, aggregates: [], having, complete: true, blocked: null, implicit: true, call: baseRead.call, joinCall }
   }
   let distinct = distinctWord
-  if (distinct && group) {
-    noteOnce(later('GROUP BY와 함께 쓴 DISTINCT'))
-    distinct = false
-  }
+  const distinctOverGroup = distinct && !!group
+  if (distinctOverGroup) distinct = false
   // ROWNUM 조건: GROUP BY·DISTINCT는 WHERE를 그대로 DB에 보내므로 그때는 떼어 내지 않는다.
   if (where && where.complete && !group && !distinct && !limit) {
     const r = readRownum(doc, whereCt)
@@ -1214,15 +1219,18 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
       where = r.rest ? { ...where, text: r.rest, blocked: blockedWord(r.rest) } : null
     }
   }
+  // 그룹으로 접은 뒤에 자른다. DISTINCT만 쓴 경우도 중복을 뺀 결과를 자르므로 그룹 요청에 함께 보낸다.
   if (limit && group) {
-    noteOnce(later('GROUP BY와 함께 쓴 행 개수 제한'))
-    limit = null
-  } else if (limit && distinct) {
-    noteOnce(later('DISTINCT와 함께 쓴 행 개수 제한'))
+    group = { ...group, limit }
     limit = null
   }
   const merged = joins.flatMap((j) => j.using)
   let output = readOutput(doc, ts.slice(distinctWord ? 2 : 1, fromIdx), selectItems, scope, merged, baseRead.call, joinCall)
+  if (group && output) {
+    if (distinctOverGroup) group = { ...group, distinctOn: output.items.filter((it) => !/\bOVER\s*\(/i.test(it.expr)).map((it) => it.expr) }
+    const windows = output.items.filter((it) => /\bOVER\s*\(/i.test(it.expr)).map((it) => ({ label: it.label, expr: it.expr }))
+    if (windows.length) group = { ...group, windows }
+  }
   const picked = pick(selectItems, base, prior.map((p) => p.table), join?.table ?? null)
   // USING·NATURAL로 합친 컬럼은 한정자 없이 쓸 수 있다. DB에 보낼 식에서는 같은 뜻의 COALESCE(…)로 바꾼다.
   if (merged.length > 0) {

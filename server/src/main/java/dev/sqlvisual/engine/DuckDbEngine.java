@@ -55,4 +55,9 @@ public class DuckDbEngine extends JdbcEngine {
     public String firstRows(String quotedTable, int n) {
         return "(SELECT * FROM " + quotedTable + " LIMIT " + n + ")";
     }
+
+    @Override
+    public String sliceRows(String quotedTable, long offset, int n) {
+        return "(SELECT * FROM " + quotedTable + " LIMIT " + n + " OFFSET " + offset + ")";
+    }
 }

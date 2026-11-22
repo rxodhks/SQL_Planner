@@ -63,6 +63,11 @@ public interface SqlEngine {
         return "(SELECT * FROM " + quotedTable + " WHERE ROWNUM <= " + n + ")";
     }
 
+    /** 테이블의 offset행 뒤 n행(데이터를 나눠 계산할 때 한 구간). */
+    default String sliceRows(String quotedTable, long offset, int n) {
+        return "(SELECT * FROM " + quotedTable + " OFFSET " + offset + " ROWS FETCH NEXT " + n + " ROWS ONLY)";
+    }
+
     /** 한 행짜리 테이블. 오라클·H2는 DUAL. */
     default String oneRow() {
         return "DUAL";
