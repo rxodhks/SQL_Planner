@@ -232,14 +232,42 @@ public abstract class JdbcEngine implements SqlEngine {
 
     @Override
     public synchronized QueryResult execute(String sql, int maxRows, int timeoutSeconds) {
+        boolean aside = timeoutSeconds > 0 && uncommitted && abortsTransactionOnError();
+        if (aside) {
+            try {
+                return run(sql, maxRows, timeoutSeconds, true);
+            } catch (SqlTimeoutException e) {
+                throw e;
+            } catch (SqlEngineException e) {
+                // 따로 연 연결은 커밋한 것만 본다. 아직 커밋하지 않은 테이블·컬럼을 찾지 못한 것이면
+                // 사용자의 연결에서 다시 실행한다(이름을 찾지 못한 오류는 트랜잭션을 취소하지 않는다).
+                if (!notFoundYet(e)) {
+                    throw e;
+                }
+            }
+        }
+        return run(sql, maxRows, timeoutSeconds, false);
+    }
+
+    @Override
+    public synchronized QueryResult executeOwn(String sql, int maxRows, int timeoutSeconds) {
+        return run(sql, maxRows, timeoutSeconds, false);
+    }
+
+    /** 따로 연 연결이 커밋하지 않은 이름을 찾지 못한 오류인지(DuckDB: Catalog Error·Binder Error) */
+    private static boolean notFoundYet(SqlEngineException e) {
+        String m = e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
+        return m.startsWith("catalog error") || m.startsWith("binder error");
+    }
+
+    private QueryResult run(String sql, int maxRows, int timeoutSeconds, boolean aside) {
         Connection main = requireConnection();
         String statementText = stripTrailingSemicolon(sql == null ? "" : sql);
         if (statementText.isEmpty()) {
             throw new SqlEngineException(EMPTY_SQL);
         }
-        // 시간 제한을 둔 실행은 화면이 스스로 하는 계산(표본·개수)이다. 오류로 트랜잭션이 취소되는 DB에서
+        // 시간 제한을 둔 실행은 화면이 스스로 하는 계산(표본)이다. 오류로 트랜잭션이 취소되는 DB에서
         // 커밋하지 않은 변경이 있으면, 그 변경을 건드리지 않게 따로 연 연결에서 실행한다(커밋된 데이터로 계산).
-        boolean aside = timeoutSeconds > 0 && uncommitted && abortsTransactionOnError();
         Connection c;
         try {
             c = aside ? reader(main) : main;

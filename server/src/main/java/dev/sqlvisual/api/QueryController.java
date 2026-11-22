@@ -103,7 +103,7 @@ public class QueryController {
     @PostMapping("/api/query/count")
     public CountResponse count(@RequestBody CountRequest request) {
         Paged p = current(request == null ? null : request.id());
-        QueryResult r = p.engine().execute("SELECT COUNT(*) FROM (\n" + p.sql() + "\n) \"SQLP_COUNT\"", 1, COUNT_TIMEOUT_SECONDS);
+        QueryResult r = p.engine().executeOwn("SELECT COUNT(*) FROM (\n" + p.sql() + "\n) \"SQLP_COUNT\"", 1, COUNT_TIMEOUT_SECONDS);
         return new CountResponse(((Number) r.rows().get(0).get(0)).longValue());
     }
 

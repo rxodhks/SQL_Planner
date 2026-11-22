@@ -160,4 +160,18 @@ class DuckDbEngineTest {
         assertThatThrownBy(() -> engine.execute("SELEC 1", 10)).hasMessageNotContaining(JdbcEngine.CANCELLED_BY_ERROR);
         assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
     }
+
+    @Test
+    void automaticQueriesUseCommittedDataButStillSeeTablesNotCommittedYet() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        engine.commit();
+        engine.execute("INSERT INTO t VALUES (2, 'b', 1, NULL)", 10);
+        // 자동 계산은 커밋한 데이터로, 사용자 조회에 딸린 계산은 사용자와 같은 트랜잭션으로
+        assertThat(engine.execute("SELECT count(*) FROM t", 10, 3).rows()).containsExactly(List.of(1L));
+        assertThat(engine.executeOwn("SELECT count(*) FROM t", 10, 60).rows()).containsExactly(List.of(2L));
+        // 아직 커밋하지 않은 테이블은 사용자의 연결에서 다시 계산한다
+        engine.execute("CREATE TABLE fresh AS SELECT 7 AS v", 10);
+        assertThat(engine.execute("SELECT v FROM fresh", 10, 3).rows()).containsExactly(List.of(7));
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
+    }
 }

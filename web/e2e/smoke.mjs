@@ -645,8 +645,10 @@ await check('H2: 전체 계산이 시간을 넘기는 큰 테이블은 1,000행�
   // 같은 테이블이면 구간을 이어 쓰고, 최종 결과도 그 구간으로 계산한다: 1,001~2,000행에서 v마다 100행
   await setSql('SELECT b.v, COUNT(*) AS n FROM e2e_big b GROUP BY b.v ORDER BY b.v')
   await canvas.getByText('E2E_BIG 1,001~2,000행 구간으로 계산 · 10행').waitFor({ timeout: 30000 })
+  // 최종 결과 표는 앞의 몇 행만 보여 준다(전체 10행). 보이는 행은 모두 이 구간의 v마다 100행
+  await canvas.getByText(/구간으로 계산 · 10행 중 앞의 \d+행/).waitFor()
   const finalRows = await canvas.getByRole('table', { name: '최종 결과' }).locator('tbody tr').allInnerTexts()
-  expect(finalRows.length === 10 && finalRows.every((r) => /\t100$/.test(r.trim()) || r.trim().endsWith('100')), JSON.stringify(finalRows))
+  expect(finalRows.length > 0 && finalRows.every((r) => r.trim().endsWith('100')), JSON.stringify(finalRows))
   await canvas.getByText(/위 숫자·그룹과 최종 결과는 이 구간의 값입니다$/).waitFor()
   await run('DROP TABLE e2e_big')
 })
