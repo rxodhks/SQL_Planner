@@ -35,6 +35,48 @@ public abstract class JdbcEngine implements SqlEngine {
     private static final String EMPTY_SQL = "실행할 SQL이 없습니다";
 
     private Connection connection;
+    /**
+     * 커밋하지 않은 변경이 있을 수 있는지. 세이브포인트가 없는 DB(DuckDB)에서 되돌리며 미리보기는
+     * 트랜잭션 전체를 되돌리므로, 이것이 true이면 사용자의 변경까지 지워지지 않게 거절한다.
+     */
+    private boolean uncommitted;
+
+    /** 드라이버가 시간 제한(setQueryTimeout)을 지키지 않을 때 시간이 되면 문장을 취소하는 감시자 */
+    private static final java.util.concurrent.ScheduledExecutorService WATCHDOG =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "sqlp-query-watchdog");
+                t.setDaemon(true);
+                return t;
+            });
+
+    /** 드라이버가 setQueryTimeout을 지키는지. 지키지 않으면 감시자가 시간이 되면 문장을 취소한다. */
+    protected boolean honorsQueryTimeout() {
+        return true;
+    }
+
+    private static final java.util.regex.Pattern READ_START = java.util.regex.Pattern.compile(
+            "(?is)[\\s(]*(SELECT|VALUES|PIVOT|UNPIVOT|FROM|SHOW|DESCRIBE|EXPLAIN|SUMMARIZE|TABLE)\\b.*");
+    private static final java.util.regex.Pattern WITH_START = java.util.regex.Pattern.compile("(?is)[\\s(]*WITH\\b.*");
+    private static final java.util.regex.Pattern WRITE_WORD = java.util.regex.Pattern.compile(
+            "(?i)\\b(INSERT|UPDATE|DELETE|MERGE)\\b");
+
+    /**
+     * 이 문장이 데이터를 바꿨을 수 있는지. 행을 돌려주지 않으면 바꾼 것으로 본다. 행을 돌려줘도
+     * 조회로 시작하지 않으면(INSERT … RETURNING 등) 바꾼 것으로, WITH로 시작하면 안에 INSERT·UPDATE·DELETE·MERGE가 있을 때 바꾼 것으로 본다.
+     */
+    static boolean mayChangeData(String sql, boolean returnedRows) {
+        if (!returnedRows) {
+            return true;
+        }
+        String text = sql.replaceAll("'(?:[^']|'')*'", "''");
+        if (READ_START.matcher(text).matches()) {
+            return false;
+        }
+        if (WITH_START.matcher(text).matches()) {
+            return WRITE_WORD.matcher(text).find();
+        }
+        return true;
+    }
 
     protected abstract String jdbcUrl(ConnectionInfo info);
 
@@ -71,6 +113,7 @@ public abstract class JdbcEngine implements SqlEngine {
             // 이미 끊긴 연결이면 닫기만 실패한다. 상태는 아래에서 지운다.
         } finally {
             connection = null;
+            uncommitted = false;
         }
     }
 
@@ -138,12 +181,26 @@ public abstract class JdbcEngine implements SqlEngine {
             throw new SqlEngineException(EMPTY_SQL);
         }
         long started = System.nanoTime();
+        java.util.concurrent.atomic.AtomicBoolean stopped = new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.ScheduledFuture<?> guard = null;
         try (Statement st = c.createStatement()) {
             if (timeoutSeconds > 0) {
+                boolean set = false;
                 try {
                     st.setQueryTimeout(timeoutSeconds);
+                    set = true;
                 } catch (SQLException unsupported) {
-                    // 시간 제한을 지원하지 않는 드라이버는 그대로 실행한다.
+                    // 시간 제한을 지원하지 않는 드라이버는 아래 감시자가 멈춘다.
+                }
+                if (!set || !honorsQueryTimeout()) {
+                    guard = WATCHDOG.schedule(() -> {
+                        stopped.set(true);
+                        try {
+                            st.cancel();
+                        } catch (SQLException ignored) {
+                            // 이미 끝난 문장이면 취소할 것이 없다.
+                        }
+                    }, timeoutSeconds, java.util.concurrent.TimeUnit.SECONDS);
                 }
             }
             try {
@@ -152,6 +209,9 @@ public abstract class JdbcEngine implements SqlEngine {
                 // 일부 드라이버(DuckDB)는 지원하지 않는다. 읽을 때 maxRows에서 멈추므로 괜찮다.
             }
             boolean isQuery = st.execute(statementText);
+            if (mayChangeData(statementText, isQuery)) {
+                uncommitted = true;
+            }
             if (!isQuery) {
                 int count = Math.max(st.getUpdateCount(), 0);
                 return new QueryResult(List.of(), List.of(), false, count, elapsedMs(started));
@@ -160,10 +220,14 @@ public abstract class JdbcEngine implements SqlEngine {
                 return readResult(rs, maxRows, started);
             }
         } catch (SQLException e) {
-            if (timeoutSeconds > 0 && SqlTimeoutException.isTimeout(e)) {
+            if (timeoutSeconds > 0 && (stopped.get() || SqlTimeoutException.isTimeout(e))) {
                 throw new SqlTimeoutException(e);
             }
             throw new SqlEngineException(e.getMessage(), e);
+        } finally {
+            if (guard != null) {
+                guard.cancel(false);
+            }
         }
     }
 
@@ -171,6 +235,7 @@ public abstract class JdbcEngine implements SqlEngine {
     public synchronized void commit() {
         try {
             requireConnection().commit();
+            uncommitted = false;
         } catch (SQLException e) {
             throw new SqlEngineException(e.getMessage(), e);
         }
@@ -180,6 +245,7 @@ public abstract class JdbcEngine implements SqlEngine {
     public synchronized void rollback() {
         try {
             requireConnection().rollback();
+            uncommitted = false;
         } catch (SQLException e) {
             throw new SqlEngineException(e.getMessage(), e);
         }
@@ -305,6 +371,7 @@ public abstract class JdbcEngine implements SqlEngine {
                 }
             }
             c.commit();
+            uncommitted = false;
             return count;
         } catch (SQLException | RuntimeException e) {
             undoImport(c, table, created);
@@ -427,11 +494,16 @@ public abstract class JdbcEngine implements SqlEngine {
             });
         }
         closePaged();
-        java.sql.Savepoint sp;
+        boolean wasUncommitted = uncommitted;
+        // 세이브포인트가 없으면(DuckDB) 트랜잭션 전체를 되돌린다. 그때는 커밋하지 않은 변경이 없어야 한다.
+        java.sql.Savepoint sp = null;
         try {
             sp = c.setSavepoint("SQLP_REHEARSE");
-        } catch (SQLException e) {
-            throw new SqlEngineException("이 DB는 세이브포인트를 쓸 수 없어 되돌리며 미리보기를 할 수 없습니다: " + e.getMessage(), e);
+        } catch (SQLException | UnsupportedOperationException e) {
+            if (wasUncommitted) {
+                throw new SqlEngineException("커밋하지 않은 변경이 있어 되돌리며 미리보기를 할 수 없습니다. "
+                        + "이 DB는 세이브포인트가 없어 되돌릴 때 그 변경까지 지워지기 때문입니다. 커밋하거나 롤백한 뒤 다시 시도하세요", e);
+            }
         }
         Map<String, Snapshot> before = new java.util.LinkedHashMap<>();
         QueryResult r;
@@ -446,13 +518,16 @@ public abstract class JdbcEngine implements SqlEngine {
             }
         } catch (SQLException e) {
             undo(c, sp);
+            uncommitted = wasUncommitted;
             throw new SqlEngineException(e.getMessage(), e);
         } catch (RuntimeException e) {
             undo(c, sp);
+            uncommitted = wasUncommitted;
             throw e;
         }
         List<String> output = quietOutput(c);
         undo(c, sp);
+        uncommitted = wasUncommitted;
         List<Rehearsal.TableChange> changes = new ArrayList<>();
         for (String n : names) {
             changes.add(diff(n, before.get(n), after.get(n)));
@@ -460,10 +535,16 @@ public abstract class JdbcEngine implements SqlEngine {
         return new Rehearsal(r.updateCount(), output, changes);
     }
 
-    /** 세이브포인트까지 되돌린다. 되돌리지 못하면 반드시 알린다(데이터가 바뀐 채로 남았을 수 있다). */
+    /**
+     * 세이브포인트까지(없으면 트랜잭션 전체를) 되돌린다. 되돌리지 못하면 반드시 알린다(데이터가 바뀐 채로 남았을 수 있다).
+     */
     private static void undo(Connection c, java.sql.Savepoint sp) {
         try {
-            c.rollback(sp);
+            if (sp == null) {
+                c.rollback();
+            } else {
+                c.rollback(sp);
+            }
         } catch (SQLException e) {
             throw new SqlEngineException("실행한 뒤 되돌리지 못했습니다. 롤백 버튼으로 되돌리세요: " + e.getMessage(), e);
         }

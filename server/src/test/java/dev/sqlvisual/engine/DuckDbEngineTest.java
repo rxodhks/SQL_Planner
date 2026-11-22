@@ -3,12 +3,14 @@ package dev.sqlvisual.engine;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DuckDbEngineTest {
 
@@ -70,5 +72,49 @@ class DuckDbEngineTest {
     @Test
     void kindIsDuckDb() {
         assertThat(engine.kind()).isEqualTo(EngineKind.DUCKDB);
+    }
+
+    @Test
+    void rehearsalWithoutSavepointsRollsBackTheWholeTransactionWhenNothingIsPending() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL), (2, 'b', 2, NULL)", 10);
+        engine.commit();
+        Rehearsal r = engine.rehearse("DELETE FROM t WHERE id = 2", List.of("T"), 1000);
+        assertThat(r.updateCount()).isEqualTo(1);
+        assertThat(r.tables().get(0).removedCount()).isEqualTo(1);
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
+        // 되돌린 뒤에도 커밋하지 않은 변경이 없는 상태로 남는다
+        assertThat(engine.rehearse("DELETE FROM t", List.of("T"), 1000).tables().get(0).removedCount()).isEqualTo(2);
+    }
+
+    @Test
+    void rehearsalRefusesWhileThereAreUncommittedChangesAndKeepsThem() {
+        engine.commit();
+        engine.execute("INSERT INTO t VALUES (9, 'z', 1, NULL)", 10);
+        assertThatThrownBy(() -> engine.rehearse("DELETE FROM t", List.of("T"), 1000))
+                .isInstanceOf(SqlEngineException.class)
+                .hasMessageStartingWith("커밋하지 않은 변경이 있어 되돌리며 미리보기를 할 수 없습니다");
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(1L));
+        engine.commit();
+        assertThat(engine.rehearse("DELETE FROM t", List.of("T"), 1000).tables().get(0).removedCount()).isEqualTo(1);
+        engine.execute("INSERT INTO t VALUES (10, 'y', 1, NULL)", 10);
+        engine.rollback();
+        assertThat(engine.rehearse("DELETE FROM t", List.of("T"), 1000).updateCount()).isEqualTo(1);
+    }
+
+    @Test
+    @Timeout(60)
+    void aLongQueryStopsAtItsTimeLimitAndTheConnectionStaysUsable() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        engine.commit();
+        long started = System.nanoTime();
+        assertThatThrownBy(() -> engine.execute(
+                "SELECT count(*) FROM range(1000000000) a, range(100000) b WHERE (a.range * b.range) % 7 = 3", 10, 1))
+                .isInstanceOf(SqlTimeoutException.class)
+                .hasMessage(SqlTimeoutException.MESSAGE);
+        assertThat((System.nanoTime() - started) / 1_000_000_000.0).isLessThan(15);
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(1L));
+        engine.execute("INSERT INTO t VALUES (2, 'b', 1, NULL)", 10);
+        engine.commit();
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
     }
 }

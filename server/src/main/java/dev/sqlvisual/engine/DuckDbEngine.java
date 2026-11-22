@@ -46,6 +46,12 @@ public class DuckDbEngine extends JdbcEngine {
         };
     }
 
+    /** DuckDB 드라이버는 setQueryTimeout을 받아도 지키지 않으므로, 시간이 되면 문장을 취소한다. */
+    @Override
+    protected boolean honorsQueryTimeout() {
+        return false;
+    }
+
     @Override
     public String oneRow() {
         return "(SELECT 1 AS \"SQLP_ONE\")";

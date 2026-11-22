@@ -847,6 +847,26 @@ await check('DuckDB: LIMIT도 DB가 센 남는 행 수로', async () => {
   expect(first.includes('1500') && first.includes('2250'), [first, ...sampleLog].join('\n'))
 })
 
+await check('DuckDB: 되돌리며 미리보기(세이브포인트 없이 트랜잭션째), 커밋하지 않은 변경이 있으면 거절', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await tools.getByRole('button', { name: '커밋' }).click()
+  await page.waitForTimeout(500)
+  await setSql('DELETE FROM sales WHERE id <= 10')
+  await canvas.getByRole('button', { name: '되돌리며 미리보기' }).click()
+  await canvas.getByText(/실제로 실행해 본 결과\(모두 되돌렸습니다\): sales 1,?500행 → 1,?490행/i).waitFor({ timeout: 15000 })
+  await run('SELECT count(*) AS n FROM sales')
+  expect((await cellTexts(0))[1] === '1500', `되돌린 뒤 행 수 ${(await cellTexts(0)).join('|')}`)
+  // 커밋하지 않은 변경이 있으면 그 변경까지 지워지므로 거절한다
+  await run('INSERT INTO sales VALUES (9999, 0, 1)')
+  await setSql('DELETE FROM sales WHERE id <= 20')
+  await canvas.getByRole('button', { name: '되돌리며 미리보기' }).click()
+  await canvas.getByText(/되돌리며 미리보기 오류: 커밋하지 않은 변경이 있어 되돌리며 미리보기를 할 수 없습니다/).waitFor({ timeout: 15000 })
+  await run('SELECT count(*) AS n FROM sales')
+  expect((await cellTexts(0))[1] === '1501', `거절한 뒤 행 수 ${(await cellTexts(0)).join('|')}`)
+  await tools.getByRole('button', { name: '롤백' }).click()
+  await page.waitForTimeout(500)
+})
+
 await check('DuckDB: USING과 인라인 뷰도 DuckDB가 판정', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('SELECT * FROM sales s JOIN (SELECT grp, COUNT(*) AS n FROM sales GROUP BY grp) g USING (grp)')
