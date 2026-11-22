@@ -81,10 +81,11 @@ describe('RelationPanel', () => {
     renderPanel()
     const diagram = screen.getByRole('group', { name: '관계도 그림' })
     await userEvent.click(await within(diagram).findByRole('button', { name: 'ORDERS 컬럼 1개 더 보기' }))
-    const orders = within(diagram).getByText('ORDERS').closest('.table-node') as HTMLElement
-    expect(await within(orders).findByText('ORDER_ID')).toBeInTheDocument()
-    await userEvent.click(within(orders).getByRole('button', { name: 'ORDERS 관계 컬럼만 보기' }))
-    await waitFor(() => expect(within(orders).queryByText('ORDER_ID')).not.toBeInTheDocument())
+    // 새 배치가 오면 관계도를 새로 그리므로 상자는 매번 다시 찾는다.
+    const orders = () => within(diagram).getByText('ORDERS').closest('.table-node') as HTMLElement
+    await waitFor(() => expect(within(orders()).getByText('ORDER_ID')).toBeInTheDocument())
+    await userEvent.click(within(orders()).getByRole('button', { name: 'ORDERS 관계 컬럼만 보기' }))
+    await waitFor(() => expect(within(orders()).queryByText('ORDER_ID')).not.toBeInTheDocument())
   })
 
   it('a selected table shows only its own group in the diagram', async () => {
@@ -98,6 +99,27 @@ describe('RelationPanel', () => {
     expect((await within(diagram).findByText('HOLIDAYS')).closest('.table-node')).toHaveClass('selected')
     await waitFor(() => expect(within(diagram).queryByText('ORDERS')).not.toBeInTheDocument())
     expect(within(diagram).queryByText('CUSTOMERS')).not.toBeInTheDocument()
+  })
+
+  it('places the view for the new layout after switching to a group, not the old one', async () => {
+    const viewportOf = () => {
+      const el = screen.getByRole('group', { name: '관계도 그림' }).querySelector('.react-flow__viewport') as HTMLElement
+      return el.style.transform
+    }
+    const props = { tables, relations, groups, onSelect: () => {}, onChanged: () => {} }
+    // 처음부터 ORDERS를 고른 채 그렸을 때의 위치
+    const fresh = render(<RelationPanel {...props} selected="ORDERS" />)
+    await waitFor(() => expect(screen.getByRole('group', { name: '관계도 그림' }).querySelector('[data-relation]')).not.toBeNull())
+    const expected = viewportOf()
+    fresh.unmount()
+
+    // 전체를 그린 뒤 ORDERS로 바꿔도 같은 위치여야 한다
+    const { rerender } = render(<RelationPanel {...props} selected={null} />)
+    const diagram = screen.getByRole('group', { name: '관계도 그림' })
+    await within(diagram).findByText('HOLIDAYS')
+    rerender(<RelationPanel {...props} selected="ORDERS" />)
+    await waitFor(() => expect(within(diagram).queryByText('HOLIDAYS')).not.toBeInTheDocument())
+    await waitFor(() => expect(viewportOf()).toBe(expected))
   })
 
   it('a selected table lists only the relations inside its group', async () => {
