@@ -106,6 +106,14 @@ public class GroupService {
         for (String a : aggregates) {
             checked(a, "집계 식이 비어 있습니다");
         }
+        // SELECT DISTINCT에 분석 함수가 있으면: 분석 함수는 행마다 먼저 계산하고, 그 결과가 같은 행을 합친다.
+        // GROUP BY에는 분석 함수를 쓸 수 없으므로, 행마다 계산한 표를 만든 뒤 그 열로 모은다.
+        boolean windowKeys = keys.stream().anyMatch(GroupService::hasWindow);
+        if (windowKeys && (!aggregates.isEmpty() || !windows.isEmpty() || !distinctOn.isEmpty()
+                || (req.having() != null && !req.having().isBlank())
+                || (req.groupingSets() != null && !req.groupingSets().isEmpty()))) {
+            throw new SqlEngineException("분석 함수는 GROUP BY 기준으로 쓸 수 없습니다");
+        }
         boolean judged = req.where() != null && !req.where().isBlank();
         boolean having = req.having() != null && !req.having().isBlank();
         if (judged) {
@@ -116,6 +124,7 @@ public class GroupService {
         }
         boolean ordered = req.orderBy() != null && !req.orderBy().isEmpty();
         String order = ordered ? SampleService.orderClause(req.orderBy(), null) : null;
+        List<String> groupByRefs;
 
         SqlEngine engine = WithPrefixEngine.of(manager.current(), req.with());
         List<TableInfo> tables = engine.listTables();
@@ -135,9 +144,36 @@ public class GroupService {
         }
 
         // 1) 그룹: 기준 값, 집계 값, 행 수, HAVING 판정, 전체 그룹 수
+        List<String> keyRefs = new ArrayList<>();
+        String rowsFrom = " FROM " + from + where;
+        if (windowKeys) {
+            // 행마다 계산한 표: 기준은 SQLP_G1.., 정렬 기준은 SQLP_K1..(orderClause가 쓰는 이름)
+            List<String> inner = new ArrayList<>();
+            for (int i = 0; i < keys.size(); i++) {
+                inner.add(expr(keys.get(i)) + " AS \"SQLP_G" + (i + 1) + "\"");
+                keyRefs.add("\"SQLP_D\".\"SQLP_G" + (i + 1) + "\"");
+            }
+            List<String> orderRefs = new ArrayList<>();
+            if (ordered) {
+                for (int i = 0; i < req.orderBy().size(); i++) {
+                    inner.add(expr(req.orderBy().get(i).expr()) + " AS \"SQLP_K" + (i + 1) + "\"");
+                    orderRefs.add("\"SQLP_D\".\"SQLP_K" + (i + 1) + "\"");
+                }
+            }
+            rowsFrom = " FROM (SELECT " + String.join(", ", inner) + rowsFrom + ") \"SQLP_D\"";
+            // DISTINCT의 ORDER BY는 SELECT 항목으로 정해지므로 함께 모아도 묶음이 늘지 않는다.
+            groupByRefs = new ArrayList<>(keyRefs);
+            groupByRefs.addAll(orderRefs);
+            order = ordered ? SampleService.orderClause(req.orderBy(), "\"SQLP_D\".") : null;
+        } else {
+            for (String k : keys) {
+                keyRefs.add(expr(k));
+            }
+            groupByRefs = keyRefs;
+        }
         List<String> cols = new ArrayList<>();
         for (int i = 0; i < keys.size(); i++) {
-            cols.add(expr(keys.get(i)) + " AS \"SQLP_K" + (i + 1) + "\"");
+            cols.add(keyRefs.get(i) + " AS \"SQLP_K" + (i + 1) + "\"");
         }
         for (int i = 0; i < aggregates.size(); i++) {
             cols.add(expr(aggregates.get(i)) + " AS \"SQLP_A" + (i + 1) + "\"");
@@ -149,7 +185,7 @@ public class GroupService {
         cols.add("COUNT(*) OVER () AS \"SQLP_TOTAL\"");
         String keepExpr = having ? "CASE WHEN (" + req.having() + "\n) THEN 1 ELSE 0 END" : "1";
         String groupOrder = keys.isEmpty() ? "COUNT(*)"
-                : ordered ? order : "COUNT(*) DESC, " + String.join(", ", keys.stream().map(GroupService::expr).toList());
+                : ordered ? order : "COUNT(*) DESC, " + String.join(", ", keyRefs);
         for (int i = 0; i < windows.size(); i++) {
             cols.add(expr(windows.get(i)) + " AS \"SQLP_W" + (i + 1) + "\"");
         }
@@ -163,8 +199,8 @@ public class GroupService {
         if (ties) {
             cols.add("RANK() OVER (PARTITION BY " + keepExpr + " ORDER BY " + groupOrder + ") AS \"SQLP_RANK\"");
         }
-        String groupBy = keys.isEmpty() ? "" : " GROUP BY " + String.join(", ", keys.stream().map(GroupService::expr).toList());
-        String body = " FROM " + from + where + groupBy;
+        String groupBy = keys.isEmpty() ? "" : " GROUP BY " + String.join(", ", groupByRefs);
+        String body = rowsFrom + groupBy;
         StringBuilder groupSql = new StringBuilder("SELECT " + String.join(", ", cols) + body);
         if (!keys.isEmpty()) {
             groupSql.append(" ORDER BY ").append(groupOrder);
@@ -339,6 +375,13 @@ public class GroupService {
             throw new SqlEngineException(emptyMessage);
         }
         WhereGuard.check(expr);
+    }
+
+    private static final java.util.regex.Pattern OVER = java.util.regex.Pattern.compile("(?i)\\bOVER\\s*\\(");
+
+    /** 분석 함수(… OVER (…))가 들어 있는 식인지. 문자열 속 글자는 보지 않는다. */
+    static boolean hasWindow(String e) {
+        return OVER.matcher(e.replaceAll("'(?:[^']|'')*'", "''")).find();
     }
 
     /** 끝의 -- 주석이 닫는 괄호를 삼키지 않게 줄을 바꾼다. */

@@ -375,8 +375,12 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       ...(lim.ties ? { ties: true } : {}),
     }
     out.limited = { key: `${version}␟limit␟${JSON.stringify(limit)}`, kind: 'limit', limit }
-  } else if (!lim && sel && selReady && !sel.unsupported && sel.window && sel.window.complete && rowsSettled) {
+  } else if (
+    (!lim || shape.distinct) && sel && selReady && !sel.unsupported && sel.window && sel.window.complete &&
+    (rowsSettled || (shape.distinct && !shape.group && !whereWaiting && base.kind === 'table' && joinDone))
+  ) {
     // 분석 함수는 대표 행 몇 개가 아니라 전체 결과로 계산해야 값이 맞다.
+    // DISTINCT가 있어도 분석 함수는 중복을 빼기 전 행으로 먼저 계산하므로 같은 요청이다(행 개수 제한은 중복을 뺀 뒤에 건다).
     const win: WindowSampleRequest = {
       ...fromPart(shape, joinReq, sel.call),
       ...(whereReady ? { where: w!.text } : {}),

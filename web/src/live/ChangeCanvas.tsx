@@ -1461,7 +1461,13 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
     } else if (samples.grouped.status === 'error') {
       groupStatus = { text: `DISTINCT 계산 오류: ${samples.grouped.error}`, tone: 'info' }
     } else if (grouped) {
-      groupStatus = { text: `DISTINCT: 같은 값의 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 ${grouped.totalGroups}행입니다`, tone: 'info' }
+      const windowed = out.items.filter((i) => /\bOVER\s*\(/i.test(i.expr)).map((i) => i.label)
+      groupStatus = {
+        text: windowed.length
+          ? `DISTINCT: 분석 함수 값(${windowed.join(', ')})까지 모두 같은 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 ${grouped.totalGroups}행입니다`
+          : `DISTINCT: 같은 값의 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 ${grouped.totalGroups}행입니다`,
+        tone: 'info',
+      }
     } else {
       groupStatus = { text: '같은 값의 행을 합치는 중', tone: 'wait' }
     }
@@ -1635,8 +1641,6 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
     const win = output.window
     if (group) {
       windowStatus = null
-    } else if (distinct) {
-      windowStatus = { text: '분석 함수는 DISTINCT로 중복을 빼기 전의 모든 행으로 계산합니다. 그 값은 DB가 실행한 최종 결과 표에 나옵니다', tone: 'info' }
     } else if (output.blocked) {
       windowStatus = { text: `데이터를 바꿀 수 있는 식(${output.blocked})은 입력 중에 미리 계산하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
     } else if (output.unsupported) {
@@ -1656,7 +1660,10 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
         rows: keyed(rows, 'w'),
         caption: `전체 ${wl.data.total}행${wl.data.rows.length < wl.data.total ? ` 중 앞의 ${wl.data.rows.length}행` : ''}`,
       }
-      windowStatus = { text: windowText(win, wl.data), tone: 'info' }
+      windowStatus = {
+        text: windowText(win, wl.data) + (distinct ? '. DISTINCT는 이 값을 계산한 다음에 중복을 뺍니다' : ''),
+        tone: 'info',
+      }
     } else if (wl.status === 'error') {
       windowStatus = { text: `분석 함수 계산 오류: ${wl.error}`, tone: 'info' }
     } else if (wl.status === 'loading') {

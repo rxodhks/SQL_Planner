@@ -616,7 +616,12 @@ await check('H2: GROUP BY와 함께 쓴 DISTINCT·행 개수 제한·분석 함�
   expect(heads.some((h) => h.trim() === 'rk'), heads.join('|'))
   await setSql('SELECT 1 FROM h2_orders HAVING COUNT(*) > 100')
   await canvas.getByText(/GROUP BY 없이 HAVING을 써서 모든 행\(\d+행\)이 한 그룹이 되고/).waitFor({ timeout: 15000 })
-  await canvas.getByText('HAVING: 보여 준 그룹 1개 중 1개가 빠졌습니다').waitFor()
+  await canvas.getByText('HAVING: 보여 준 그룹 1개 중 1개가 빠졌습니다').waitFor()  // DISTINCT만 쓰고 분석 함수: 행마다 먼저 계산한 표 → 그 값까지 같은 행을 합친 표
+  await setSql('SELECT DISTINCT customer_id, COUNT(*) OVER (PARTITION BY customer_id) AS cnt FROM h2_orders')
+  await canvas.getByText(/DISTINCT는 이 값을 계산한 다음에 중복을 뺍니다$/).waitFor({ timeout: 15000 })
+  await canvas.getByText(/^DISTINCT: 분석 함수 값\(cnt\)까지 모두 같은 행이 한 행으로 합쳐집니다\. 중복을 뺀 결과는 전체 \d+행입니다$/).waitFor({ timeout: 15000 })
+  const merged = await canvas.getByRole('table', { name: '중복 제거 결과' }).locator('th').allInnerTexts()
+  expect(merged.map((h) => h.trim().toLowerCase()).join('|').startsWith('customer_id|cnt|'), merged.join('|'))
 })
 
 await check('H2: 전체 계산이 시간을 넘기는 큰 테이블은 1,000행씩 나눠 계산하고 구간을 넘김', async () => {

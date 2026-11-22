@@ -841,6 +841,61 @@ describe('ChangeCanvas DISTINCT', () => {
   })
 })
 
+describe('ChangeCanvas DISTINCT + 분석 함수', () => {
+  const win = 'COUNT(*) OVER (PARTITION BY o.CUSTOMER_ID)'
+  const output: OutputShape = {
+    items: [
+      { expr: 'o.CUSTOMER_ID', label: 'CUSTOMER_ID', computed: false },
+      { expr: win, label: 'CNT', computed: true },
+    ],
+    complete: true,
+    blocked: null,
+    unsupported: null,
+    call: 'o',
+    joinCall: null,
+    scalarSubquery: false,
+    window: { label: 'CNT', func: 'COUNT', partition: ['o.CUSTOMER_ID'], order: [], frame: false, complete: true },
+  }
+  const windowed = ready({
+    total: 3,
+    partitions: 2,
+    rows: [
+      { values: ['C01', 2], partition: ['C01'] },
+      { values: ['C01', 2], partition: ['C01'] },
+      { values: ['C02', 1], partition: ['C02'] },
+    ],
+  })
+  const groups: GroupSample = {
+    left: { table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'] },
+    right: null,
+    keys: ['o.CUSTOMER_ID', win],
+    aggregates: [],
+    totalGroups: 2,
+    groups: [
+      { keys: ['C01', 2], values: [], size: 2, keep: null, members: [['1001', 'C01'], ['1004', 'C01']] },
+      { keys: ['C02', 1], values: [], size: 1, keep: null, members: [['1002', 'C02']] },
+    ],
+  }
+
+  it('분석 함수를 행마다 먼저 계산한 표를 보여 준 뒤, 그 값까지 같은 행을 합친다', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { output, distinct: true }), { ...none, base: ready(ordersSample), windowed, grouped: ready(groups) })
+    expect(rowsOf('분석 함수 결과').map(cells)).toEqual([
+      ['C01', '2'],
+      ['C01', '2'],
+      ['C02', '1'],
+    ])
+    expect(screen.getByText(/값은 전체 3행으로 DB가 계산했습니다\. DISTINCT는 이 값을 계산한 다음에 중복을 뺍니다$/)).toBeInTheDocument()
+    const result = screen.getByRole('table', { name: '중복 제거 결과' })
+    expect(within(result).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['CUSTOMER_ID', 'CNT', '합쳐진 행'])
+    expect(rowsOf('중복 제거 결과').map(cells)).toEqual([
+      ['C01', '2', '2행 → 1행'],
+      ['C02', '1', '1행 → 1행'],
+    ])
+    expect(screen.getByText('DISTINCT: 분석 함수 값(CNT)까지 모두 같은 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 2행입니다')).toBeInTheDocument()
+    expect(screen.queryByText(/최종 결과 표에 나옵니다/)).toBeNull()
+  })
+})
+
 describe('ChangeCanvas 행 개수 제한', () => {
   const output: OutputShape = {
     items: [
