@@ -72,12 +72,18 @@ public abstract class JdbcEngine implements SqlEngine {
 
     /** 오류 뒤 트랜잭션이 취소된 상태인지 확인한다. */
     protected boolean transactionAborted(Connection c) {
-        try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT 1")) {
-            return false;
-        } catch (SQLException e) {
-            String m = e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
-            return m.contains("transaction is aborted");
+        // 멈춘 직후에는 확인 문장도 다른 이유(남은 중단 표시)로 실패할 수 있어 한 번 더 확인한다.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery("SELECT 1")) {
+                return false;
+            } catch (SQLException e) {
+                String m = e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
+                if (m.contains("transaction is aborted")) {
+                    return true;
+                }
+            }
         }
+        return false;
     }
 
     private Connection reader(Connection main) throws SQLException {
@@ -244,6 +250,7 @@ public abstract class JdbcEngine implements SqlEngine {
         long started = System.nanoTime();
         java.util.concurrent.atomic.AtomicBoolean stopped = new java.util.concurrent.atomic.AtomicBoolean();
         java.util.concurrent.ScheduledFuture<?> guard = null;
+        SQLException failure;
         try (Statement st = c.createStatement()) {
             if (timeoutSeconds > 0) {
                 boolean set = false;
@@ -281,26 +288,28 @@ public abstract class JdbcEngine implements SqlEngine {
                 return readResult(rs, maxRows, started);
             }
         } catch (SQLException e) {
-            // 오류로 트랜잭션이 취소됐으면 롤백해 연결을 다시 쓸 수 있게 한다. 커밋하지 않은 변경이 있었으면 함께 취소됐다고 알린다.
-            boolean lost = false;
-            if (!aside && abortsTransactionOnError() && transactionAborted(main)) {
-                try {
-                    main.rollback();
-                } catch (SQLException ignored) {
-                    // 롤백도 안 되면 다음 실행이 같은 오류를 보여 준다.
-                }
-                lost = wasUncommitted;
-                uncommitted = false;
-            }
-            if (timeoutSeconds > 0 && (stopped.get() || SqlTimeoutException.isTimeout(e))) {
-                throw new SqlTimeoutException(e);
-            }
-            throw new SqlEngineException(lost ? e.getMessage() + "\n" + CANCELLED_BY_ERROR : e.getMessage(), e);
+            failure = e;
         } finally {
             if (guard != null) {
                 guard.cancel(false);
             }
         }
+        // 문장을 닫은 뒤에 확인한다. 오류로 트랜잭션이 취소됐으면 롤백해 연결을 다시 쓸 수 있게 하고,
+        // 커밋하지 않은 변경이 있었으면 함께 취소됐다고 알린다.
+        boolean lost = false;
+        if (!aside && abortsTransactionOnError() && transactionAborted(main)) {
+            try {
+                main.rollback();
+            } catch (SQLException ignored) {
+                // 롤백도 안 되면 다음 실행이 같은 오류를 보여 준다.
+            }
+            lost = wasUncommitted;
+            uncommitted = false;
+        }
+        if (timeoutSeconds > 0 && (stopped.get() || SqlTimeoutException.isTimeout(failure))) {
+            throw new SqlTimeoutException(failure);
+        }
+        throw new SqlEngineException(lost ? failure.getMessage() + "\n" + CANCELLED_BY_ERROR : failure.getMessage(), failure);
     }
 
     @Override
