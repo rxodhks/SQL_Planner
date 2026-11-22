@@ -683,6 +683,11 @@ await check('화면: 페이지가 창보다 넓어지지 않음(넓은 캔버스
   expect(size.page <= size.window, `페이지 ${size.page}px > 창 ${size.window}px`)
   const relations = await page.getByRole('region', { name: '관계도' }).boundingBox()
   expect(relations && relations.x + relations.width <= size.window + 1, `관계도가 잘림: ${JSON.stringify(relations)}`)
+  // 테이블 왼쪽 여백과 관계도 오른쪽 여백이 같아 가운데로 놓임(둘 다 비어 있지 않음)
+  const tables = await page.getByRole('region', { name: '테이블' }).boundingBox()
+  const left = Math.round(tables.x)
+  const right = Math.round(size.window - (relations.x + relations.width))
+  expect(left === right && left >= 8, `왼쪽 여백 ${left}px, 오른쪽 여백 ${right}px`)
 })
 
 await check('화면: 경계선을 끌어 영역 크기 조절, 새로고침해도 유지, 더블클릭하면 기본 크기', async () => {
