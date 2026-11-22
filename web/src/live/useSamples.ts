@@ -47,7 +47,7 @@ export type Load<T> =
   | { status: 'idle' }
   | { status: 'loading' }
   | { status: 'ready'; data: T }
-  | { status: 'error'; error: string }
+  | { status: 'error'; error: string; timeout?: boolean }
 
 /**
  * filtered: WHERE·ORDER BY를 DB가 판정한 대표 행. JOIN이 완성됐으면 JoinSample, 아니면 TableSample.
@@ -85,7 +85,7 @@ export type Samples = {
   change: Load<MergePreview | InsertMultiPreview>
 }
 
-type Request =
+type Request = (
   | { key: string; kind: 'table'; table: string; filter?: SampleFilter }
   | { key: string; kind: 'join'; join: JoinSampleRequest }
   | { key: string; kind: 'group'; group: GroupSampleRequest }
@@ -98,6 +98,7 @@ type Request =
   | { key: string; kind: 'constraint'; constraint: ConstraintRequest }
   | { key: string; kind: 'merge'; merge: MergeRequest }
   | { key: string; kind: 'insertMulti'; insertMulti: InsertMultiRequest }
+) & { chunk?: number }
 
 /** 지금 화면에 필요한 요청들. 키에 version을 넣어 데이터가 바뀌면 새로 묻는다. */
 type Wanted = {
@@ -421,16 +422,43 @@ const LOADING = { status: 'loading' } as const
  * 입력이 SAMPLE_DELAY_MS 멈춘 뒤 아직 없는 것만 묻고, 받은 것은 키별로 기억한다.
  * 늦게 온 옛 응답은 자기 키에만 저장되므로 지금 화면을 덮지 않는다.
  */
+/** 실패한 요청. 시간 초과면 timeout을 붙인다(화면이 데이터를 나눠 다시 계산한다). */
+function failed(e: unknown): { status: 'error'; error: string; timeout?: boolean } {
+  const error = e instanceof Error ? e.message : String(e)
+  return (e as { timeout?: unknown } | null)?.timeout === true ? { status: 'error', error, timeout: true } : { status: 'error', error }
+}
+
+/** 첫 테이블을 쓰는 요청에 구간 번호를 붙인다(조인으로 잇는 테이블 자체의 표본은 그대로). */
+function withChunk(w: Wanted, chunk: number | null): Wanted {
+  if (chunk === null) return w
+  const add = (r: Request | undefined) =>
+    r && (r.kind === 'table' || r.kind === 'join' || r.kind === 'group' || r.kind === 'limit' || r.kind === 'window') ? { ...r, chunk, key: `${r.key}␟chunk${chunk}` } : r
+  return {
+    ...w,
+    base: add(w.base),
+    join: add(w.join),
+    filtered: add(w.filtered),
+    grouped: add(w.grouped),
+    preview: add(w.preview),
+    projected: add(w.projected),
+    limited: add(w.limited),
+    chain: add(w.chain),
+    windowed: add(w.windowed),
+  }
+}
+
 export function useSamples(
   shape: QueryShape,
   enabled: boolean,
   version: number,
   subqueries: ReadonlyMap<string, Load<SubquerySample>> = NO_SUBQUERIES,
+  /** 데이터를 나눠 계산할 때 첫 테이블의 구간 번호(0부터). null이면 전체로 계산한다. */
+  chunk: number | null = null,
 ): Samples {
   type Any = TableSample | JoinSample | GroupSample | DmlPreview | LimitSample | SetOpSample | WindowSample | SubquerySample | AddColumnPreview | ConstraintPreview | MergePreview | InsertMultiPreview
   const [cache, setCache] = useState<ReadonlyMap<string, Load<Any>>>(() => new Map())
   const inflight = useRef(new Set<string>())
-  const wanted = requestsFor(shape, version)
+  const wanted = withChunk(requestsFor(shape, version), chunk)
   const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result, wanted.hierarchy, wanted.hierarchyStats, wanted.ddl, wanted.change].filter(
     (r): r is Request => !!r,
   )
@@ -451,11 +479,11 @@ export function useSamples(
             : r.kind === 'setop'
             ? sampleSetOp(r.setop)
             : r.kind === 'window'
-            ? sampleWindow(r.window)
+            ? (r.chunk !== undefined ? sampleWindow(r.window, r.chunk) : sampleWindow(r.window))
             : r.kind === 'join'
-            ? sampleJoin(r.join)
+            ? (r.chunk !== undefined ? sampleJoin(r.join, r.chunk) : sampleJoin(r.join))
             : r.kind === 'limit'
-              ? sampleLimit(r.limit)
+              ? (r.chunk !== undefined ? sampleLimit(r.limit, r.chunk) : sampleLimit(r.limit))
               : r.kind === 'dml'
               ? previewDml(r.dml)
               : r.kind === 'addColumn'
@@ -467,14 +495,16 @@ export function useSamples(
               : r.kind === 'insertMulti'
               ? previewInsertMulti(r.insertMulti)
               : r.kind === 'group'
-              ? sampleGroup(r.group)
-              : r.filter
-                ? sampleTable(r.table, r.filter)
-                : sampleTable(r.table)
+              ? (r.chunk !== undefined ? sampleGroup(r.group, r.chunk) : sampleGroup(r.group))
+              : r.chunk !== undefined
+                ? sampleTable(r.table, r.filter, r.chunk)
+                : r.filter
+                  ? sampleTable(r.table, r.filter)
+                  : sampleTable(r.table)
         promise
           .then((data) => setCache((prev) => new Map(prev).set(r.key, { status: 'ready', data })))
           .catch((e: unknown) =>
-            setCache((prev) => new Map(prev).set(r.key, { status: 'error', error: e instanceof Error ? e.message : String(e) })),
+            setCache((prev) => new Map(prev).set(r.key, failed(e))),
           )
           .finally(() => inflight.current.delete(r.key))
       }

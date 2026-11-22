@@ -486,3 +486,46 @@
   flex-basis: 100%;
   margin: 0;
 }
+
+/* 큰 테이블을 나눠 계산하는 구간: 스크롤 안에서 보이는 행만 그린다 */
+.live-scroll {
+  overflow: auto;
+}
+
+.live-scroll tr {
+  height: 25px;
+}
+
+.live-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface-editor);
+}
+
+.chunk-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+}
+
+.chunk-pager button {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  line-height: 1;
+}
+
+.chunk-pager button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

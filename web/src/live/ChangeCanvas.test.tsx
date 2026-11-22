@@ -1511,3 +1511,37 @@ describe('ChangeCanvas: 되돌리며 미리보기 (나)', () => {
     expect(screen.queryByRole('button', { name: '되돌리며 미리보기' })).not.toBeInTheDocument()
   })
 })
+
+describe('ChangeCanvas: 큰 테이블을 1,000행씩 나눠 보기', () => {
+  const chunkSample = (index: number, total: number | null) => ({
+    ...ordersSample,
+    rows: Array.from({ length: 1000 }, (_, i) => [String(index * 1000 + i + 1), 'C01']),
+    chunk: { index, size: 1000, total },
+  })
+
+  it('표 안에 현재·전체 페이지와 넘기는 버튼, 보이는 행만 그린다', async () => {
+    const onChunk = vi.fn()
+    render(<ChangeCanvas shape={select(table(ORDERS, 'o'))} samples={{ ...none, base: ready(chunkSample(0, 30_000)) }} connected onChunk={onChunk} />)
+    const pager = screen.getByRole('navigation', { name: 'ORDERS 구간' })
+    expect(within(pager).getByText('1 / 30')).toBeInTheDocument()
+    expect(within(pager).getByRole('button', { name: '이전 구간' })).toBeDisabled()
+    await userEvent.click(within(pager).getByRole('button', { name: '다음 구간' }))
+    expect(onChunk).toHaveBeenCalledWith(1)
+    expect(screen.getByText('전체로 계산하면 정해 둔 시간을 넘겨, ORDERS를 1,000행씩 나눠 계산합니다: 지금 1~1,000행 (전체 30,000행). 위 숫자와 그룹은 이 구간의 값입니다')).toBeInTheDocument()
+    const drawn = within(screen.getByRole('table', { name: 'ORDERS 대표 행' })).getAllByRole('row').length
+    expect(drawn).toBeLessThan(120)
+  })
+
+  it('마지막 구간에서는 다음이 꺼지고, 전체 행 수를 못 세면 ?', () => {
+    render(<ChangeCanvas shape={select(table(ORDERS, 'o'))} samples={{ ...none, base: ready(chunkSample(29, 30_000)) }} connected onChunk={() => {}} />)
+    expect(screen.getByRole('button', { name: '다음 구간' })).toBeDisabled()
+    render(<ChangeCanvas shape={select(table(ORDERS, 'o'))} samples={{ ...none, base: ready(chunkSample(2, null)) }} connected onChunk={() => {}} />)
+    expect(screen.getByText('3 / ?')).toBeInTheDocument()
+  })
+
+  it('최종 결과가 시간을 넘기면 SQL 오류가 아니라 실행 버튼 안내', () => {
+    show(select(table(ORDERS, 'o')), { ...none, base: ready(ordersSample), result: { status: 'error', error: '정해 둔 시간 안에 계산이 끝나지 않아 멈췄습니다', timeout: true } })
+    expect(screen.queryByText(/^SQL 오류/)).not.toBeInTheDocument()
+    expect(screen.getByText('최종 결과: 전체 데이터로는 정해 둔 시간 안에 끝나지 않아 여기서는 보여 주지 않습니다. 실행 버튼으로 결과 칸에서 확인하세요')).toBeInTheDocument()
+  })
+})

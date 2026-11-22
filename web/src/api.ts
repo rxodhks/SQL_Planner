@@ -31,9 +31,12 @@ export type QueryPage = { columns: string[]; rows: CellValue[][]; page: number; 
 /** 서버가 알려 준 오류. output은 오류 전까지 DBMS_OUTPUT으로 출력한 줄. */
 export class ApiError extends Error {
   output: string[] | null
-  constructor(message: string, output: string[] | null = null) {
+  /** 정해 둔 시간 안에 계산이 끝나지 않아 DB가 멈췄는지(그러면 데이터를 나눠 다시 계산한다) */
+  timeout: boolean
+  constructor(message: string, output: string[] | null = null, timeout = false) {
     super(message)
     this.output = output
+    this.timeout = timeout
   }
 }
 
@@ -67,7 +70,8 @@ async function call<T>(path: string, method: 'GET' | 'POST' | 'DELETE', body?: u
           : `요청이 실패했습니다 (${response.status})`
     const output =
       data && typeof data === 'object' && 'output' in data && Array.isArray(data.output) ? (data.output as string[]) : null
-    throw new ApiError(message, output)
+    const timeout = !!data && typeof data === 'object' && 'timeout' in data && data.timeout === true
+    throw new ApiError(message, output, timeout)
   }
   return data as T
 }
@@ -135,6 +139,8 @@ export type TableSample = {
   rank?: (number | null)[] | null
   /** SELECT 식을 함께 보냈을 때 행마다 DB가 계산한 값(식 순서대로) */
   values?: CellValue[][] | null
+  /** 데이터를 나눠 계산하는 중이면 지금 구간(rows는 구간의 모든 행). total은 첫 테이블 전체 행 수(못 셌으면 null) */
+  chunk?: { index: number; size: number; total: number | null } | null
 }
 
 /** ORDER BY 항목 하나. dir·nulls를 비우면 DB 기본값 */
@@ -189,9 +195,11 @@ export type JoinSample = {
   rightOnlyValues?: CellValue[][] | null
 }
 
-export const sampleTable = (table: string, filter?: SampleFilter) =>
-  call<TableSample>('/api/sample/table', 'POST', filter ? { table, ...filter } : { table })
-export const sampleJoin = (request: JoinSampleRequest) => call<JoinSample>('/api/sample/join', 'POST', request)
+/** chunk: 데이터를 나눠 계산할 때 첫 테이블의 몇 번째 1,000행 구간인지 */
+const chunked = (path: string, chunk?: number | null) => (chunk === undefined || chunk === null ? path : `${path}?chunk=${chunk}`)
+export const sampleTable = (table: string, filter?: SampleFilter, chunk?: number | null) =>
+  call<TableSample>(chunked('/api/sample/table', chunk), 'POST', filter ? { table, ...filter } : { table })
+export const sampleJoin = (request: JoinSampleRequest, chunk?: number | null) => call<JoinSample>(chunked('/api/sample/join', chunk), 'POST', request)
 
 /** GROUP BY로 묻는 것. 조인이 있으면 right·컬럼·joinKind까지. */
 export type GroupSampleRequest = {
@@ -254,7 +262,8 @@ export type GroupSample = {
   finalGroups?: number | null
 }
 
-export const sampleGroup = (request: GroupSampleRequest) => call<GroupSample>('/api/sample/group', 'POST', request)
+export const sampleGroup = (request: GroupSampleRequest, chunk?: number | null) =>
+  call<GroupSample>(chunked('/api/sample/group', chunk), 'POST', request)
 
 /** 데이터 변경 미리보기로 묻는 것. INSERT는 values 또는 select. */
 export type DmlPreviewRequest = {
@@ -398,7 +407,8 @@ export type LimitSample = {
   sorted: CellValue[][] | null
 }
 
-export const sampleLimit = (request: LimitSampleRequest) => call<LimitSample>('/api/sample/limit', 'POST', request)
+export const sampleLimit = (request: LimitSampleRequest, chunk?: number | null) =>
+  call<LimitSample>(chunked('/api/sample/limit', chunk), 'POST', request)
 
 /** 서브쿼리를 따로 실행한 결과: 앞쪽 몇 행과 전체 행 수 */
 export type SubquerySample = { columns: string[]; rows: CellValue[][]; total: number }
@@ -420,4 +430,5 @@ export type WindowSampleRequest = Omit<LimitSampleRequest, 'count' | 'offset' | 
 }
 export type WindowRow = { values: CellValue[]; partition: CellValue[] }
 export type WindowSample = { total: number; partitions: number; rows: WindowRow[] }
-export const sampleWindow = (req: WindowSampleRequest) => call<WindowSample>('/api/sample/window', 'POST', req)
+export const sampleWindow = (req: WindowSampleRequest, chunk?: number | null) =>
+  call<WindowSample>(chunked('/api/sample/window', chunk), 'POST', req)

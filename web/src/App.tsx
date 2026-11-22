@@ -97,7 +97,20 @@ export default function App() {
     () => (derived.size > 0 ? readShape(sqlText, selection.to, tables ?? [], derived) : firstShape),
     [derived, firstShape, sqlText, selection.to, tables],
   )
-  const samples = useSamples(shape, canSample, dataVersion, subqueries)
+  // 전체로 계산하면 정해 둔 시간을 넘기는 큰 테이블: 첫 테이블을 1,000행씩 나눈 구간으로 계산한다.
+  const headTable = shape.state === 'select' && shape.base.kind === 'table' ? shape.base.table.name : null
+  const [chunk, setChunk] = useState<{ table: string; index: number; version: number } | null>(null)
+  const activeChunk = chunk && chunk.table === headTable && chunk.version === dataVersion ? chunk.index : null
+  const samples = useSamples(shape, canSample, dataVersion, subqueries, activeChunk)
+  const timedOut = [samples.base, samples.filtered, samples.join, samples.grouped, samples.limited, samples.windowed, samples.projected, samples.preview, samples.chain].some(
+    (l) => l.status === 'error' && l.timeout,
+  )
+  useEffect(() => {
+    if (timedOut && activeChunk === null && headTable) setChunk({ table: headTable, index: 0, version: dataVersion })
+  }, [timedOut, activeChunk, headTable, dataVersion])
+  const changeChunk = useCallback((index: number) => {
+    setChunk((c) => (c ? { ...c, index } : c))
+  }, [])
   const joinOnExample = useMemo(() => {
     if (shape.state !== 'select' || shape.base.kind !== 'table' || shape.join?.table.kind !== 'table') return null
     const named = (slot: { table: { name: string }; alias: string | null }) => ({ name: slot.table.name, alias: slot.alias })
@@ -369,6 +382,7 @@ export default function App() {
                       statement={cursorPiece?.text ?? null}
                       plsql={cursorPiece?.kind === 'plsql'}
                       tables={tables ?? []}
+                      onChunk={changeChunk}
                     />
                   </div>
                 </section>

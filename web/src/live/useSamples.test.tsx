@@ -948,3 +948,27 @@ describe('useSamples: 그룹 결과의 DISTINCT·행 개수 제한·분석 함�
     expect(api.sampleLimit).not.toHaveBeenCalled()
   })
 })
+
+describe('useSamples: 데이터를 나눠 계산하기', () => {
+  it('구간 번호가 있으면 첫 테이블을 쓰는 요청에만 붙인다', async () => {
+    vi.mocked(api.sampleTable).mockResolvedValue({ table: 'ORDERS', columns: [], rows: [] })
+    vi.mocked(api.sampleGroup).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: null, keys: [], aggregates: [], totalGroups: 0, groups: [] })
+    const shape = {
+      ...only(ORDERS),
+      group: { keys: ['CUSTOMER_ID'], sets: null, aggregates: ['COUNT(*)'], having: null, complete: true, blocked: null, implicit: false, call: null, joinCall: null },
+    } as QueryShape
+    renderHook(() => useSamples(shape, true, 0, undefined, 3))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleTable).toHaveBeenCalledWith('ORDERS', undefined, 3)
+    expect(api.sampleGroup).toHaveBeenCalledWith(expect.objectContaining({ groupBy: ['CUSTOMER_ID'] }), 3)
+  })
+
+  it('시간 초과 오류는 timeout으로 표시한다', async () => {
+    vi.mocked(api.sampleTable).mockRejectedValue(Object.assign(new Error('정해 둔 시간 안에 계산이 끝나지 않아 멈췄습니다'), { timeout: true }))
+    const { result } = renderHook(() => useSamples(only(ORDERS), true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(result.current.base).toEqual({ status: 'error', error: '정해 둔 시간 안에 계산이 끝나지 않아 멈췄습니다', timeout: true })
+  })
+})

@@ -604,6 +604,25 @@ await check('H2: GROUP BY와 함께 쓴 DISTINCT·행 개수 제한·분석 함�
   await canvas.getByText('HAVING: 보여 준 그룹 1개 중 1개가 빠졌습니다').waitFor()
 })
 
+await check('H2: 전체 계산이 시간을 넘기는 큰 테이블은 1,000행씩 나눠 계산하고 구간을 넘김', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await run('CREATE TABLE e2e_big AS SELECT X AS id, MOD(X, 10) AS v FROM SYSTEM_RANGE(1, 20000)')
+  await page.waitForTimeout(800)
+  await setSql('SELECT b.v, COUNT(*) FROM e2e_big b WHERE (SELECT COUNT(*) FROM e2e_big x WHERE x.v = b.v) > 0 GROUP BY b.v')
+  const pager = canvas.getByRole('navigation', { name: 'E2E_BIG 구간' })
+  await pager.getByText('1 / 20').waitFor({ timeout: 30000 })
+  await canvas.getByText(/E2E_BIG를 1,000행씩 나눠 계산합니다: 지금 1~1,000행 \(전체 20,000행\)/).waitFor()
+  await canvas.getByText(/최종 결과: 전체 데이터로는 정해 둔 시간 안에 끝나지 않아/).waitFor({ timeout: 15000 })
+  // 구간 안에서 그룹을 계산했다: v마다 100행
+  await canvas.getByRole('table', { name: '그룹 결과' }).waitFor({ timeout: 15000 })
+  const groupText = await canvas.getByRole('table', { name: '그룹 결과' }).innerText()
+  expect(/100행 → 1행/.test(groupText), groupText)
+  await pager.getByRole('button', { name: '다음 구간' }).click()
+  await pager.getByText('2 / 20').waitFor({ timeout: 30000 })
+  await canvas.getByText(/지금 1,001~2,000행/).waitFor({ timeout: 15000 })
+  await run('DROP TABLE e2e_big')
+})
+
 await check('H2: 구조를 바꾸는 문장도 실행하지 않고 바뀔 모습을 보여 줌', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('ALTER TABLE h2_orders ADD CONSTRAINT fk_c FOREIGN KEY (customer_id) REFERENCES h2_customers (customer_id)')
