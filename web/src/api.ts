@@ -213,6 +213,12 @@ export type GroupSampleRequest = {
   orderBy?: OrderItem[]
   /** ROLLUP·CUBE·GROUPING SETS를 펼친 묶음들(groupBy의 위치 번호) */
   groupingSets?: number[][]
+  /** 그룹으로 접은 행에서 계산할 분석 함수 */
+  windows?: string[]
+  /** SELECT DISTINCT의 항목: 그룹 결과에서 이 값이 같은 그룹은 한 번만 남는다 */
+  distinctOn?: string[]
+  /** 그룹으로 접은 뒤의 행 개수 제한 */
+  limit?: { count: number | null; offset: number; percent?: boolean; ties?: boolean }
 }
 
 /**
@@ -227,6 +233,12 @@ export type GroupRow = {
   members: CellValue[][]
   /** ROLLUP·CUBE·GROUPING SETS: 기준마다 소계로 합쳤는지 */
   rolled?: boolean[] | null
+  /** 그룹으로 접은 행에서 계산한 분석 함수 값 */
+  windowValues?: CellValue[] | null
+  /** DISTINCT로 앞 그룹과 결과가 같아 빠지는지 */
+  duplicate?: boolean | null
+  /** 행 개수 제한으로 잘리는지 */
+  cut?: boolean | null
 }
 
 export type GroupSample = {
@@ -236,6 +248,10 @@ export type GroupSample = {
   aggregates: string[]
   totalGroups: number
   groups: GroupRow[]
+  /** HAVING·DISTINCT를 거친 그룹 수(둘 다 없고 제한도 없으면 null) */
+  survivors?: number | null
+  /** 행 개수 제한까지 거친 최종 행 수(WITH TIES는 null) */
+  finalGroups?: number | null
 }
 
 export const sampleGroup = (request: GroupSampleRequest) => call<GroupSample>('/api/sample/group', 'POST', request)

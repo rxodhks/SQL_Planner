@@ -499,6 +499,41 @@ describe('ChangeCanvas GROUP BY', () => {
   }
   const withGroup = (f: Samples['grouped']): Samples => ({ ...none, base: ready(ordersSample), grouped: f })
 
+  const three: GroupSample = {
+    ...grouped,
+    groups: [
+      { keys: ['C01'], values: [12, 99], size: 12, keep: null, members: [], windowValues: [1], duplicate: false, cut: false },
+      { keys: ['C02'], values: [3, 7], size: 3, keep: null, members: [], windowValues: [2], duplicate: false, cut: true },
+      { keys: ['C03'], values: [3, 5], size: 3, keep: null, members: [], windowValues: [2], duplicate: true, cut: null },
+    ],
+    survivors: 4,
+    finalGroups: 1,
+  }
+
+  it('분석 함수 값은 그룹 결과의 새 컬럼으로', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { group: g({ windows: [{ label: 'RNK', expr: 'RANK() OVER (ORDER BY COUNT(*))' }] }) }), withGroup(ready(three)))
+    const result = screen.getByRole('table', { name: '그룹 결과' })
+    expect(within(result).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['o.CUSTOMER_ID', 'COUNT(*)', 'SUM(o.ORDER_ID)', 'RNK', '모인 행'])
+    expect(rowsOf('그룹 결과').map(cells)[1]).toEqual(['C02', '3', '7', '2', '3행 → 1행'])
+    expect(screen.getByText('분석 함수 RNK: 그룹으로 접은 결과 행을 놓고 계산합니다(새 컬럼)')).toBeInTheDocument()
+  })
+
+  it('DISTINCT로 빠지는 그룹과 행 개수 제한으로 잘리는 그룹', () => {
+    const limit = { count: 1, offset: 0, syntax: 'FETCH' as const, complete: true, issue: null }
+    show(select(table(ORDERS, 'o'), null, null, null, { group: g({ distinctOn: ['COUNT(*)'], limit }) }), withGroup(ready(three)))
+    const tones = rowsOf('그룹 결과').map((r) => r.className.match(/tone-\w+/)?.[0])
+    expect(tones).toEqual(['tone-plain', 'tone-cut', 'tone-duplicate'])
+    expect(screen.getByText('DISTINCT: 보여 준 그룹 중 1개는 앞 그룹과 SELECT 결과가 같아 한 번만 남습니다(줄 그은 행). 중복을 뺀 그룹은 4개입니다')).toBeInTheDocument()
+    expect(screen.getByText('FETCH FIRST 1: 정렬한 그룹 중 앞의 1개만 남고 나머지는 잘립니다(빨간 점선 아래 흐린 행). 최종 1행')).toBeInTheDocument()
+  })
+
+  it('GROUP BY 없이 HAVING만 쓰면 모든 행이 한 그룹', () => {
+    const one: GroupSample = { ...grouped, keys: [], aggregates: [], totalGroups: 1, groups: [{ keys: [], values: [], size: 7, keep: false, members: [] }] }
+    show(select(table(ORDERS, 'o'), null, null, null, { group: g({ keys: [], aggregates: [], implicit: true, having: { text: 'COUNT(*) > 9', complete: true, blocked: null } }) }), withGroup(ready(one)))
+    expect(screen.getByText('GROUP BY 없이 HAVING을 써서 모든 행(7행)이 한 그룹이 되고, HAVING이 그 그룹을 남길지 정합니다')).toBeInTheDocument()
+    expect(screen.getByText('HAVING: 보여 준 그룹 1개 중 1개가 빠졌습니다')).toBeInTheDocument()
+  })
+
   it('대표 행을 그룹끼리 모아 같은 색으로, 아래에 그룹마다 한 행', () => {
     show(select(table(ORDERS, 'o'), null, null, null, { group: g() }), withGroup(ready(grouped)))
     const members = rowsOf('ORDERS 대표 행')

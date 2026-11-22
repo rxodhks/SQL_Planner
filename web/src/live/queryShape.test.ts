@@ -157,11 +157,11 @@ describe('readShape: 문장과 주석', () => {
 })
 
 describe('readShape: 단계 그림 대신 최종 결과로 보여 주는 부분', () => {
-  it('GROUP BY 없이 쓴 HAVING은 안내하되 조인은 그대로', () => {
+  it('GROUP BY 없이 쓴 HAVING은 조인 결과 전체를 한 그룹으로', () => {
     const s = base('SELECT * FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id HAVING COUNT(*) > 1')
     expect(s.join?.on).toEqual({ left: 'CUSTOMER_ID', right: 'CUSTOMER_ID' })
-    expect(s.note).toBe('HAVING: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
-    expect(s.group).toBeNull()
+    expect(s.note).toBeNull()
+    expect(s.group).toMatchObject({ keys: [], implicit: true, having: { text: 'COUNT(*) > 1' } })
   })
 
   it('ORDER BY는 행 집합을 바꾸지 않으므로 안내하지 않는다', () => {
@@ -643,10 +643,11 @@ describe('readShape: DISTINCT', () => {
     expect(base('SELECT COUNT(DISTINCT CUSTOMER_ID) FROM orders').distinct).toBe(false)
   })
 
-  it('GROUP BY와 함께 쓰면 아직 안내만', () => {
+  it('GROUP BY와 함께 쓰면 그룹 결과에서 중복을 뺀다', () => {
     const s = base('SELECT DISTINCT CUSTOMER_ID FROM orders GROUP BY CUSTOMER_ID')
     expect(s.distinct).toBe(false)
-    expect(s.note).toBe('GROUP BY와 함께 쓴 DISTINCT: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+    expect(s.group?.distinctOn).toEqual(['CUSTOMER_ID'])
+    expect(s.note).toBeNull()
   })
 })
 
@@ -721,13 +722,14 @@ describe('readShape: 행 개수 제한', () => {
     )
   })
 
-  it('GROUP BY·DISTINCT와 함께 쓰면 아직 안내만', () => {
+  it('GROUP BY·DISTINCT와 함께 쓰면 그룹(중복을 뺀 결과)을 자른다', () => {
     const g = base('SELECT CUSTOMER_ID, COUNT(*) FROM orders GROUP BY CUSTOMER_ID FETCH FIRST 2 ROWS ONLY')
     expect(g.limit).toBeNull()
-    expect(g.note).toBe('GROUP BY와 함께 쓴 행 개수 제한: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+    expect(g.group?.limit).toMatchObject({ count: 2 })
+    expect(g.note).toBeNull()
     const d = base('SELECT DISTINCT CUSTOMER_ID FROM orders FETCH FIRST 2 ROWS ONLY')
-    expect(d.limit).toBeNull()
-    expect(d.note).toBe('DISTINCT와 함께 쓴 행 개수 제한: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+    expect(d.limit).toMatchObject({ count: 2 })
+    expect(d.note).toBeNull()
   })
 })
 
@@ -1254,5 +1256,36 @@ describe('readShape: MERGE·INSERT ALL/FIRST', () => {
       ],
     })
     expect(read('INSERT ALL INTO orders VALUES (1) SELECT * FROM')).toMatchObject({ state: 'insertMulti', complete: false })
+  })
+})
+
+describe('readShape: GROUP BY와 함께 쓴 DISTINCT·행 개수 제한·분석 함수, GROUP BY 없는 HAVING', () => {
+  it('DISTINCT는 그룹 결과에서 SELECT 항목이 같은 그룹을 한 번만 남긴다', () => {
+    const s = base('SELECT DISTINCT COUNT(*) FROM orders GROUP BY customer_id')
+    expect(s.group?.distinctOn).toEqual(['COUNT(*)'])
+    expect(s.distinct).toBe(false)
+    expect(s.note).toBeNull()
+  })
+
+  it('행 개수 제한은 정렬한 그룹을 자른다', () => {
+    const s = base('SELECT customer_id, COUNT(*) FROM orders GROUP BY customer_id ORDER BY 2 DESC FETCH FIRST 2 ROWS ONLY')
+    expect(s.group?.limit).toMatchObject({ count: 2, offset: 0, syntax: 'FETCH', complete: true })
+    expect(s.limit).toBeNull()
+    expect(s.note).toBeNull()
+    const d = base('SELECT DISTINCT customer_id FROM orders FETCH FIRST 2 ROWS ONLY')
+    expect(d.distinct).toBe(true)
+    expect(d.limit).toMatchObject({ count: 2 })
+    expect(d.note).toBeNull()
+  })
+
+  it('분석 함수는 그룹으로 접은 행에서 계산한다', () => {
+    const s = base('SELECT customer_id, COUNT(*), RANK() OVER (ORDER BY COUNT(*) DESC) AS r FROM orders GROUP BY customer_id')
+    expect(s.group?.windows).toEqual([{ label: 'r', expr: 'RANK() OVER (ORDER BY COUNT(*) DESC)' }])
+  })
+
+  it('SELECT에 집계가 없어도 HAVING이 있으면 모든 행이 한 그룹', () => {
+    const s = base('SELECT 1 FROM orders HAVING COUNT(*) > 1')
+    expect(s.group).toMatchObject({ keys: [], aggregates: [], implicit: true, having: { text: 'COUNT(*) > 1', complete: true } })
+    expect(s.note).toBeNull()
   })
 })

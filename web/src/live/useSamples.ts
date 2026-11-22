@@ -335,6 +335,12 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
   if (g && g.complete && !g.blocked && !whereWaiting && base.kind === 'table' && (!j || joinReq)) {
     const call = g.call ?? (whereReady ? w!.baseCall : null) ?? null
     const having = g.having && g.having.complete && !g.having.blocked && g.having.text ? g.having.text : null
+    // 그룹(또는 DISTINCT로 중복을 뺀 결과)을 자르는 행 개수 제한. 다 썼을 때만 보낸다.
+    const gl = g.limit ?? (shape.distinct ? shape.limit : null)
+    const groupLimit =
+      gl && gl.complete && !gl.issue && gl.syntax !== 'ROWNUM'
+        ? { count: gl.count, offset: gl.offset, ...(gl.percent ? { percent: true } : {}), ...(gl.ties ? { ties: true } : {}) }
+        : null
     const group: GroupSampleRequest = {
       ...fromPart(shape, joinReq, call),
       ...(whereReady ? { where: w!.text } : {}),
@@ -343,6 +349,9 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       ...(having ? { having } : {}),
       ...(orderReady ? { orderBy: o!.items } : {}),
       ...(g.sets ? { groupingSets: g.sets.groups } : {}),
+      ...(g.windows?.length ? { windows: g.windows.map((w) => w.expr) } : {}),
+      ...(g.distinctOn?.length ? { distinctOn: g.distinctOn } : {}),
+      ...(groupLimit ? { limit: groupLimit } : {}),
     }
     out.grouped = { key: `${version}␟group␟${JSON.stringify(group)}`, kind: 'group', group }
   }

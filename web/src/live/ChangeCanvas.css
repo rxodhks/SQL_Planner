@@ -385,6 +385,13 @@
   }
 }
 
+/* DISTINCT: 앞 그룹과 결과가 같아 빠지는 그룹은 흐리게 줄을 긋는다(잘림과 구분해 노란 줄) */
+.live-table tr.tone-duplicate td {
+  opacity: 0.45;
+  text-decoration: line-through;
+  text-decoration-color: rgba(229, 181, 74, 0.8);
+}
+
 /* 행 개수 제한: 잘리는 행은 흐려지며 줄이 그어지고, 건너뛰는 행은 흐리게, 생략한 사이는 ⋯ */
 .live-table tr.tone-cut td {
   opacity: 0.38;

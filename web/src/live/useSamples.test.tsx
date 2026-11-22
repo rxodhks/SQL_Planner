@@ -913,3 +913,38 @@ describe('useSamples: MERGE·INSERT ALL', () => {
     })
   })
 })
+
+describe('useSamples: 그룹 결과의 DISTINCT·행 개수 제한·분석 함수', () => {
+  it('그룹 요청에 함께 보낸다', async () => {
+    vi.mocked(api.sampleGroup).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: null, keys: [], aggregates: [], totalGroups: 0, groups: [] })
+    const shape = {
+      ...only(ORDERS),
+      group: {
+        keys: ['CUSTOMER_ID'], sets: null, aggregates: ['COUNT(*)'], having: null, complete: true, blocked: null, implicit: false, call: null, joinCall: null,
+        distinctOn: ['COUNT(*)'], windows: [{ label: 'R', expr: 'RANK() OVER (ORDER BY COUNT(*))' }],
+        limit: { count: 2, offset: 1, syntax: 'FETCH', complete: true, issue: null, ties: true },
+      },
+    } as QueryShape
+    renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).toHaveBeenCalledWith(expect.objectContaining({
+      groupBy: ['CUSTOMER_ID'], distinctOn: ['COUNT(*)'], windows: ['RANK() OVER (ORDER BY COUNT(*))'], limit: { count: 2, offset: 1, ties: true },
+    }))
+  })
+
+  it('DISTINCT만 쓴 문장의 행 개수 제한도 중복을 뺀 결과에 적용한다', async () => {
+    vi.mocked(api.sampleGroup).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: null, keys: [], aggregates: [], totalGroups: 0, groups: [] })
+    const shape = {
+      ...only(ORDERS),
+      distinct: true,
+      output: { items: [{ expr: 'CUSTOMER_ID', label: 'CUSTOMER_ID', computed: false }], complete: true, blocked: null, call: null, joinCall: null, unsupported: null, scalarSubquery: false, window: null },
+      limit: { count: 2, offset: 0, syntax: 'FETCH', complete: true, issue: null },
+    } as QueryShape
+    renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).toHaveBeenCalledWith(expect.objectContaining({ groupBy: ['CUSTOMER_ID'], limit: { count: 2, offset: 0 } }))
+    expect(api.sampleLimit).not.toHaveBeenCalled()
+  })
+})

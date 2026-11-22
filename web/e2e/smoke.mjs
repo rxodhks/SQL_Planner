@@ -589,6 +589,21 @@ await check('H2: WHERE 없는 DELETE는 실행 전에 묻고, 취소하면 아�
   expect((await cellTexts(0))[1] === '10', '취소했는데 행이 지워짐')
 })
 
+await check('H2: GROUP BY와 함께 쓴 DISTINCT·행 개수 제한·분석 함수, GROUP BY 없는 HAVING도 그룹 표 위에', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT customer_id, COUNT(*) FROM h2_orders GROUP BY customer_id ORDER BY customer_id FETCH FIRST 1 ROWS ONLY')
+  await canvas.getByText(/FETCH FIRST 1: 정렬한 그룹 중 앞의 1개만 남고 나머지는 잘립니다.*최종 1행/).waitFor({ timeout: 15000 })
+  await setSql('SELECT DISTINCT COUNT(*) FROM h2_orders GROUP BY customer_id')
+  await canvas.getByText(/^DISTINCT: 보여 준 그룹/).waitFor({ timeout: 15000 })
+  await setSql('SELECT customer_id, COUNT(*), RANK() OVER (ORDER BY COUNT(*) DESC) AS rk FROM h2_orders GROUP BY customer_id')
+  await canvas.getByText(/분석 함수 rk: 그룹으로 접은 결과 행을 놓고 계산합니다/).waitFor({ timeout: 15000 })
+  const heads = await canvas.getByRole('table', { name: '그룹 결과' }).locator('th').allInnerTexts()
+  expect(heads.some((h) => h.trim() === 'rk'), heads.join('|'))
+  await setSql('SELECT 1 FROM h2_orders HAVING COUNT(*) > 100')
+  await canvas.getByText(/GROUP BY 없이 HAVING을 써서 모든 행\(\d+행\)이 한 그룹이 되고/).waitFor({ timeout: 15000 })
+  await canvas.getByText('HAVING: 보여 준 그룹 1개 중 1개가 빠졌습니다').waitFor()
+})
+
 await check('H2: 구조를 바꾸는 문장도 실행하지 않고 바뀔 모습을 보여 줌', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('ALTER TABLE h2_orders ADD CONSTRAINT fk_c FOREIGN KEY (customer_id) REFERENCES h2_customers (customer_id)')

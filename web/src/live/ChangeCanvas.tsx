@@ -18,7 +18,7 @@ const LINK_W = 56
  * delete·change·insert: 데이터 변경 미리보기(빨강·노랑·초록).
  * cut·skip·gap: 행 개수 제한에서 잘리는 행, OFFSET으로 건너뛰는 행, 사이에 생략한 행.
  */
-type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null' | 'delete' | 'change' | 'insert' | 'cut' | 'skip' | 'gap' | 'subtotal' | 'total'
+type Tone = 'plain' | 'match' | 'lonely' | 'dim' | 'null' | 'delete' | 'change' | 'insert' | 'cut' | 'skip' | 'gap' | 'subtotal' | 'total' | 'duplicate'
 /** group: GROUP BY에서 속한 그룹 번호(색), dropped: HAVING에서 빠지는 그룹, cellClass: 칸마다 덧붙일 클래스 */
 type RowView = { key: string; cells: CellValue[]; tone: Tone; group?: number; dropped?: boolean; cellClass?: (string | undefined)[] }
 type TableView = {
@@ -1352,16 +1352,22 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       left = { ...left, columns: grouped.left.columns, pick: pickFlags(grouped.left.columns, picked?.base ?? null), rows: keyed(members, 'g'), busy: false }
     }
     const keyNames = distinct && shape.output ? shape.output.items.map((i) => i.label) : grouped.keys
+    const windowLabels = group?.windows?.map((w) => w.label) ?? []
     groupView = {
-      columns: [...keyNames, ...grouped.aggregates, distinct ? '합쳐진 행' : '모인 행'],
+      columns: [...keyNames, ...grouped.aggregates, ...windowLabels, distinct ? '합쳐진 행' : '모인 행'],
       rows: keyed(
         grouped.groups.map((gr, gi) => {
           const rolled = gr.rolled ?? null
           const all = !!rolled && rolled.length > 0 && rolled.every(Boolean)
           const some = !!rolled && rolled.some(Boolean)
           return {
-            cells: [...gr.keys.map((k, i) => (rolled?.[i] ? (all ? '총계' : '소계') : k)), ...gr.values, `${gr.size}행 → 1행`],
-            tone: (all ? 'total' : some ? 'subtotal' : 'plain') as Tone,
+            cells: [
+              ...gr.keys.map((k, i) => (rolled?.[i] ? (all ? '총계' : '소계') : k)),
+              ...gr.values,
+              ...windowLabels.map((_, i) => gr.windowValues?.[i] ?? null),
+              `${gr.size}행 → 1행`,
+            ],
+            tone: (all ? 'total' : some ? 'subtotal' : gr.duplicate ? 'duplicate' : gr.cut ? 'cut' : 'plain') as Tone,
             group: rolledUp ? undefined : gi,
             dropped: gr.keep === false,
           }
@@ -1421,8 +1427,11 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
         tone: 'info',
       }
     } else if (grouped) {
+      const size = grouped.groups[0]?.size ?? 0
       groupStatus = group.implicit
-        ? { text: `집계 함수만 있어 모든 행(${grouped.groups[0]?.size ?? 0}행)이 한 행으로 접힙니다`, tone: 'info' }
+        ? group.aggregates.length === 0
+          ? { text: `GROUP BY 없이 HAVING을 써서 모든 행(${size}행)이 한 그룹이 되고, HAVING이 그 그룹을 남길지 정합니다`, tone: 'info' }
+          : { text: `집계 함수만 있어 모든 행(${size}행)이 한 행으로 접힙니다`, tone: 'info' }
         : {
             text: `GROUP BY: 전체 ${grouped.totalGroups}개 그룹 중 ${grouped.groups.length}개를 보여 줍니다. 그룹 결과는 전체 데이터로 계산한 값입니다`,
             tone: 'info',
@@ -1438,6 +1447,36 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
       }
     } else {
       groupStatus = { text: '같은 값끼리 모으는 중', tone: 'wait' }
+    }
+  }
+
+  // 그룹 결과에 이어지는 단계: DISTINCT, 분석 함수, 행 개수 제한
+  const groupSteps: string[] = []
+  if (grouped && group && !group.sets) {
+    if (group.windows?.length) {
+      groupSteps.push(`분석 함수 ${group.windows.map((w) => w.label).join(', ')}: 그룹으로 접은 결과 행을 놓고 계산합니다(새 컬럼)`)
+    }
+    if (group.distinctOn?.length) {
+      const dup = grouped.groups.filter((gr) => gr.duplicate).length
+      const left = grouped.survivors != null ? ` 중복을 뺀 그룹은 ${grouped.survivors}개입니다` : ''
+      groupSteps.push(
+        dup > 0
+          ? `DISTINCT: 보여 준 그룹 중 ${dup}개는 앞 그룹과 SELECT 결과가 같아 한 번만 남습니다(줄 그은 행).${left}`
+          : `DISTINCT: 보여 준 그룹은 SELECT 결과가 모두 달라 그대로 남습니다.${left}`,
+      )
+    }
+  }
+  const gl = grouped ? (group?.limit ?? (distinct ? shape.limit : null)) : null
+  if (grouped && gl) {
+    if (!gl.complete) {
+      groupSteps.push('행 개수 제한 입력 대기')
+    } else {
+      const head = gl.syntax === 'LIMIT' ? `LIMIT ${gl.count ?? ''}` : gl.count === null ? `OFFSET ${gl.offset}` : `FETCH FIRST ${gl.count}${gl.percent ? ' PERCENT' : ''}${gl.ties ? ' WITH TIES' : ''}`
+      const what = distinct ? '중복을 뺀 결과' : '정렬한 그룹'
+      const skip = gl.offset > 0 ? `앞의 ${gl.offset}개를 건너뛰고 ` : ''
+      const keep = gl.count === null ? '나머지' : gl.percent ? `${gl.count}%` : `앞의 ${gl.count}개`
+      const final = grouped.finalGroups != null ? `. 최종 ${grouped.finalGroups}행` : ''
+      groupSteps.push(`${head}: ${what} 중 ${skip}${keep}만 남고 나머지는 잘립니다(빨간 점선 아래 흐린 행)${final}`)
     }
   }
 
@@ -1528,8 +1567,10 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
   if (output?.window && !limit && left) {
     const wl = samples.windowed
     const win = output.window
-    if (group || distinct) {
-      windowStatus = { text: 'GROUP BY·DISTINCT와 함께 쓴 분석 함수 값은 DB가 실행한 최종 결과 표에 나옵니다', tone: 'info' }
+    if (group) {
+      windowStatus = null
+    } else if (distinct) {
+      windowStatus = { text: '분석 함수는 DISTINCT로 중복을 빼기 전의 모든 행으로 계산합니다. 그 값은 DB가 실행한 최종 결과 표에 나옵니다', tone: 'info' }
     } else if (output.blocked) {
       windowStatus = { text: `데이터를 바꿀 수 있는 식(${output.blocked})은 입력 중에 미리 계산하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
     } else if (output.unsupported) {
@@ -1929,6 +1970,11 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null) {
           </p>
         )}
         {havingStatus && <p className={havingStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{havingStatus.text}</p>}
+        {groupSteps.map((t) => (
+          <p key={t} className={t.endsWith('입력 대기') ? 'live-wait' : 'live-info'}>
+            {t}
+          </p>
+        ))}
         {hierarchyStatus && (
           <p className={hierarchyStatus.tone === 'error' ? 'live-error' : hierarchyStatus.tone === 'wait' ? 'live-wait' : 'live-info'}>{hierarchyStatus.text}</p>
         )}
