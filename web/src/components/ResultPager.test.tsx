@@ -90,6 +90,88 @@ describe('결과 페이지 나누기', () => {
     expect(firstNumber()).toBe('1')
   })
 
+  const pageOf = (page: number, total: number) => {
+    const start = page * 1000 + 1
+    const n = Math.min(1000, total - page * 1000)
+    return { columns: ['ID'], rows: rowsFrom(start, Math.max(n, 0)), page, hasMore: start + n - 1 < total }
+  }
+  const button = (name: string) => within(pager()).getByRole('button', { name })
+  const pageInput = () => within(pager()).getByRole('spinbutton', { name: '페이지 번호' })
+
+  it('맨 처음·100·10·1 앞, 1·10·100 뒤·맨 끝 버튼이 기호로 차례대로 놓임', async () => {
+    vi.mocked(api.queryCount).mockResolvedValue({ total: 250_000 })
+    render(<ResultGrid state={{ kind: 'done', result: big() }} />)
+    await waitFor(() => expect(within(pager()).getByText('/ 250')).toBeInTheDocument())
+    const buttons = within(pager()).getAllByRole('button')
+    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual([
+      '첫 페이지', '100페이지 앞', '10페이지 앞', '이전 페이지', '다음 페이지', '10페이지 뒤', '100페이지 뒤', '마지막 페이지',
+    ])
+    expect(buttons.map((b) => b.textContent)).toEqual(['⇤', '⋘', '«', '‹', '›', '»', '⋙', '⇥'])
+    // 기호만 보이므로 마우스를 올리면 뜻이 보인다
+    expect(buttons.every((b) => b.getAttribute('title') === b.getAttribute('aria-label'))).toBe(true)
+    // 첫 페이지에서는 앞으로 가는 버튼이 모두 꺼짐
+    for (const name of ['첫 페이지', '100페이지 앞', '10페이지 앞', '이전 페이지']) expect(button(name)).toBeDisabled()
+    for (const name of ['다음 페이지', '10페이지 뒤', '100페이지 뒤', '마지막 페이지']) expect(button(name)).toBeEnabled()
+  })
+
+  it('10·100페이지 뒤와 앞, 맨 끝과 맨 처음으로 이동', async () => {
+    vi.mocked(api.queryCount).mockResolvedValue({ total: 250_000 })
+    vi.mocked(api.queryPage).mockImplementation(async (_id, page) => pageOf(page, 250_000))
+    render(<ResultGrid state={{ kind: 'done', result: big() }} />)
+    await waitFor(() => expect(within(pager()).getByText('/ 250')).toBeInTheDocument())
+
+    await userEvent.click(button('10페이지 뒤'))
+    await waitFor(() => expect(firstNumber()).toBe('10001'))
+    expect(pageInput()).toHaveValue(11)
+
+    await userEvent.click(button('100페이지 뒤'))
+    await waitFor(() => expect(firstNumber()).toBe('110001'))
+    expect(pageInput()).toHaveValue(111)
+
+    await userEvent.click(button('10페이지 앞'))
+    await waitFor(() => expect(firstNumber()).toBe('100001'))
+    expect(pageInput()).toHaveValue(101)
+
+    await userEvent.click(button('100페이지 앞'))
+    await waitFor(() => expect(firstNumber()).toBe('1'))
+    expect(pageInput()).toHaveValue(1)
+
+    await userEvent.click(button('마지막 페이지'))
+    await waitFor(() => expect(firstNumber()).toBe('249001'))
+    expect(pageInput()).toHaveValue(250)
+    for (const name of ['다음 페이지', '10페이지 뒤', '100페이지 뒤', '마지막 페이지']) expect(button(name)).toBeDisabled()
+
+    await userEvent.click(button('첫 페이지'))
+    await waitFor(() => expect(firstNumber()).toBe('1'))
+    expect(api.queryPage).toHaveBeenCalledWith('p1', 249)
+  })
+
+  it('남은 페이지가 10·100보다 적으면 끝(또는 처음) 페이지까지만 이동', async () => {
+    vi.mocked(api.queryCount).mockResolvedValue({ total: 5500 })
+    vi.mocked(api.queryPage).mockImplementation(async (_id, page) => pageOf(page, 5500))
+    render(<ResultGrid state={{ kind: 'done', result: big() }} />)
+    await waitFor(() => expect(within(pager()).getByText('/ 6')).toBeInTheDocument())
+    await userEvent.click(button('10페이지 뒤'))
+    expect(api.queryPage).toHaveBeenLastCalledWith('p1', 5)
+    await waitFor(() => expect(pageInput()).toHaveValue(6))
+    await userEvent.click(button('100페이지 앞'))
+    await waitFor(() => expect(firstNumber()).toBe('1'))
+  })
+
+  it('전체 행 수를 모르면 마지막 페이지는 꺼지고, 10페이지 뒤가 끝을 지나면 그 자리에 머물며 알려 줌', async () => {
+    vi.mocked(api.queryCount).mockRejectedValue(new Error('timeout'))
+    vi.mocked(api.queryPage).mockImplementation(async (_id, page) => pageOf(page, 3500))
+    render(<ResultGrid state={{ kind: 'done', result: big() }} />)
+    await waitFor(() => expect(within(pager()).getByText('/ ?')).toBeInTheDocument())
+    expect(button('마지막 페이지')).toBeDisabled()
+    expect(button('10페이지 뒤')).toBeEnabled()
+    await userEvent.click(button('10페이지 뒤'))
+    expect(api.queryPage).toHaveBeenCalledWith('p1', 10)
+    await waitFor(() => expect(within(pager()).getByRole('alert')).toHaveTextContent('11페이지는 없습니다'))
+    expect(firstNumber()).toBe('1')
+    expect(pageInput()).toHaveValue(1)
+  })
+
   it('1,000행 이하이거나 나눌 수 없는 결과에는 페이지 표시가 없음', () => {
     render(<ResultGrid state={{ kind: 'done', result: big({ truncated: false, pageId: null, rows: rowsFrom(1, 3) }) }} />)
     expect(screen.queryByRole('navigation', { name: '결과 페이지' })).not.toBeInTheDocument()

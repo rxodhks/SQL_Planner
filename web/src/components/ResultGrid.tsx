@@ -98,6 +98,13 @@ function Grid({ result, paged = true }: { result: QueryResult; paged?: boolean }
     setLoading(true)
     queryPage(pageId, page).then(
       (r) => {
+        // 전체 행 수를 모를 때 끝을 지나쳐 빈 페이지가 오면 지금 페이지에 머문다.
+        if (r.rows.length === 0 && r.page > 0) {
+          setError(`${nf.format(r.page + 1)}페이지는 없습니다. 결과가 그 앞에서 끝납니다`)
+          setTyped(String(view.page + 1))
+          setLoading(false)
+          return
+        }
         const next = { page: r.page, rows: r.rows, hasMore: r.hasMore }
         setCache((m) => new Map(m).set(r.page, next))
         setView(next)
@@ -112,6 +119,21 @@ function Grid({ result, paged = true }: { result: QueryResult; paged?: boolean }
       },
     )
   }
+
+  // [이름, 기호, 갈 페이지(0부터)]. 남은 페이지가 모자라면 go가 처음·끝 페이지로 맞춘다.
+  const back: [string, string, number][] = [
+    ['첫 페이지', '⇤', 0],
+    ['100페이지 앞', '⋘', view.page - 100],
+    ['10페이지 앞', '«', view.page - 10],
+    ['이전 페이지', '‹', view.page - 1],
+  ]
+  // 마지막 페이지는 전체 행 수를 알아야 갈 수 있다.
+  const forward: [string, string, number | null][] = [
+    ['다음 페이지', '›', view.page + 1],
+    ['10페이지 뒤', '»', view.page + 10],
+    ['100페이지 뒤', '⋙', view.page + 100],
+    ['마지막 페이지', '⇥', lastIndex],
+  ]
 
   const offset = view.page * PAGE_SIZE
   const count = pageId
@@ -156,9 +178,11 @@ function Grid({ result, paged = true }: { result: QueryResult; paged?: boolean }
       </div>
       {pageId && (
         <nav className="result-pager" aria-label="결과 페이지" aria-busy={loading}>
-          <button type="button" aria-label="이전 페이지" disabled={view.page === 0 || loading} onClick={() => go(view.page - 1)}>
-            ‹
-          </button>
+          {back.map(([label, symbol, target]) => (
+            <button key={label} type="button" aria-label={label} title={label} disabled={view.page === 0 || loading} onClick={() => go(target)}>
+              {symbol}
+            </button>
+          ))}
           <input
             type="number"
             aria-label="페이지 번호"
@@ -176,9 +200,18 @@ function Grid({ result, paged = true }: { result: QueryResult; paged?: boolean }
             onBlur={() => setTyped(String(view.page + 1))}
           />
           <span className="pages">/ {pages ?? (total === 'unknown' ? '?' : '…')}</span>
-          <button type="button" aria-label="다음 페이지" disabled={!canNext || loading} onClick={() => go(view.page + 1)}>
-            ›
-          </button>
+          {forward.map(([label, symbol, target]) => (
+            <button
+              key={label}
+              type="button"
+              aria-label={label}
+              title={label}
+              disabled={!canNext || loading || target === null}
+              onClick={() => target !== null && go(target)}
+            >
+              {symbol}
+            </button>
+          ))}
           {error && (
             <span role="alert" className="pager-error">
               {error}

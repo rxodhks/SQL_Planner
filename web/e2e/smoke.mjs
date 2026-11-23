@@ -807,6 +807,42 @@ async function switchEngine(radioName, fill) {
   return dialog
 }
 
+/**
+ * 결과 칸의 10·100페이지 앞뒤, 맨 끝, 맨 처음 버튼. 첫 열이 1부터 1씩 늘어나는 결과에서
+ * 누를 때마다 첫 행 번호·첫 값·페이지 입력이 기대한 페이지와 맞는지 본다.
+ */
+async function checkJumps(total) {
+  const pages = Math.ceil(total / 1000)
+  const nav = resultPanel.getByRole('navigation', { name: '결과 페이지' })
+  await nav.getByText(`/ ${pages}`).waitFor({ timeout: 60000 })
+  const firstRow = resultPanel.locator('table.grid tbody tr').first()
+  const landOn = async (name, pageNo) => {
+    await nav.getByRole('button', { name }).click()
+    const want = String((pageNo - 1) * 1000 + 1)
+    for (const until = Date.now() + 30000; Date.now() < until; ) {
+      const cells = (await firstRow.innerText()).split('\t').map((c) => c.trim())
+      if (cells[0] === want) {
+        expect(cells[1] === want, `${name}: 첫 값 ${cells.join('|')}`)
+        expect((await nav.getByRole('spinbutton', { name: '페이지 번호' }).inputValue()) === String(pageNo), `${name}: 페이지 입력`)
+        return
+      }
+      await page.waitForTimeout(200)
+    }
+    throw new Error(`${name} → ${pageNo}페이지로 가지 않음: ${await firstRow.innerText()}`)
+  }
+  await landOn('10페이지 뒤', 11)
+  await landOn('100페이지 뒤', 111)
+  await landOn('10페이지 앞', 101)
+  await landOn('100페이지 앞', 1)
+  await landOn('마지막 페이지', pages)
+  for (const name of ['다음 페이지', '10페이지 뒤', '100페이지 뒤', '마지막 페이지']) {
+    expect(await nav.getByRole('button', { name }).isDisabled(), `마지막 페이지에서 ${name} 꺼짐`)
+  }
+  const last = await resultPanel.locator('table.grid tbody tr').last().innerText()
+  expect(last.split('\t')[0].trim() === String(total), `마지막 행 ${last}`)
+  await landOn('첫 페이지', 1)
+}
+
 // ── 2. 내장 DuckDB ────────────────────────────────────────────────
 await check('DuckDB로 바꿔 분석 쿼리', async () => {
   await switchEngine(/내장 DuckDB/)
@@ -819,6 +855,11 @@ await check('DuckDB로 바꿔 분석 쿼리', async () => {
   expect(r[2] === '500', `grp 0 count ${r.join('|')}`)
   await run('SELECT * FROM sales ORDER BY id')
   await checkPages(1500, '1001')
+})
+
+await check('DuckDB: 25만 행 결과를 10·100페이지씩, 맨 끝·맨 처음으로 넘김', async () => {
+  await run('SELECT i AS n FROM range(1, 250001) t(i) ORDER BY i')
+  await checkJumps(250000)
 })
 
 await check('DuckDB: UTF-8 CSV 가져와 집계', async () => {
@@ -1219,6 +1260,12 @@ await check('1,500행 → 한 페이지 1,000행, 가운데 아래에서 2페이
   await run('SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 1500')
   await shot('07-pages')
   await checkPages(1500, '1001')
+})
+
+await check('25만 행 결과를 10·100페이지씩, 맨 끝·맨 처음으로 넘김', async () => {
+  await run('SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 250000')
+  await shot('07b-page-jumps')
+  await checkJumps(250000)
 })
 
 await check('연결 해제 후 Ctrl+Enter → 연결 안내', async () => {
