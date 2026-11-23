@@ -175,7 +175,11 @@ export type HierarchyShape = {
   sql: string | null
 }
 
-export type ResultShape = { sql: string; complete: boolean; blocked: string | null }
+/**
+ * head: 맨 바깥 FROM의 첫 테이블 이름이 sql 안에서 차지하는 자리([start, end))와 그 뒤 별칭 여부.
+ * 데이터를 나눠 계산할 때 이 자리만 지금 구간으로 바꿔 실행한다. 자리가 어긋날 수 있으면(주석·인라인 뷰·스키마 이름) 없다.
+ */
+export type ResultShape = { sql: string; complete: boolean; blocked: string | null; head?: { start: number; end: number; alias: boolean } }
 
 /** 집합 연산(UNION·INTERSECT·MINUS·EXCEPT)으로 이은 SELECT 하나 */
 export type SetBranch = { sql: string; complete: boolean }
@@ -830,7 +834,14 @@ function readResult(doc: string, ts: Tok[]): ResultShape {
     fromAt < ts.length - 1 &&
     looksComplete(ts) &&
     !(lastWord && (CLAUSE_END.has(lastWord) || ['BY', 'JOIN', 'ON', 'USING', 'AS', 'SELECT', 'FROM', 'DISTINCT'].includes(lastWord)))
-  return { sql, complete, blocked: blockedWord(sql) }
+  const out: ResultShape = { sql, complete, blocked: blockedWord(sql) }
+  const t = fromAt > 0 ? ts[fromAt + 1] : undefined
+  if (ts.length && t && isName(t) && t.parts.length === 1 && doc.slice(ts[0].from, ts[ts.length - 1].to) === sql) {
+    const next = ts[fromAt + 2]
+    const alias = !!next && (word(next) === 'AS' || isName(next))
+    out.head = { start: t.from - ts[0].from, end: t.to - ts[0].from, alias }
+  }
+  return out
 }
 
 const SET_WORDS = new Set(['UNION', 'INTERSECT', 'MINUS', 'EXCEPT'])

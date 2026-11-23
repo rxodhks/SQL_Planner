@@ -616,7 +616,12 @@ await check('H2: GROUP BY와 함께 쓴 DISTINCT·행 개수 제한·분석 함�
   expect(heads.some((h) => h.trim() === 'rk'), heads.join('|'))
   await setSql('SELECT 1 FROM h2_orders HAVING COUNT(*) > 100')
   await canvas.getByText(/GROUP BY 없이 HAVING을 써서 모든 행\(\d+행\)이 한 그룹이 되고/).waitFor({ timeout: 15000 })
-  await canvas.getByText('HAVING: 보여 준 그룹 1개 중 1개가 빠졌습니다').waitFor()
+  await canvas.getByText('HAVING: 보여 준 그룹 1개 중 1개가 빠졌습니다').waitFor()  // DISTINCT만 쓰고 분석 함수: 행마다 먼저 계산한 표 → 그 값까지 같은 행을 합친 표
+  await setSql('SELECT DISTINCT customer_id, COUNT(*) OVER (PARTITION BY customer_id) AS cnt FROM h2_orders')
+  await canvas.getByText(/DISTINCT는 이 값을 계산한 다음에 중복을 뺍니다$/).waitFor({ timeout: 15000 })
+  await canvas.getByText(/^DISTINCT: 분석 함수 값\(cnt\)까지 모두 같은 행이 한 행으로 합쳐집니다\. 중복을 뺀 결과는 전체 \d+행입니다$/).waitFor({ timeout: 15000 })
+  const merged = await canvas.getByRole('table', { name: '중복 제거 결과' }).locator('th').allInnerTexts()
+  expect(merged.map((h) => h.trim().toLowerCase()).join('|').startsWith('customer_id|cnt|'), merged.join('|'))
 })
 
 await check('H2: 전체 계산이 시간을 넘기는 큰 테이블은 1,000행씩 나눠 계산하고 구간을 넘김', async () => {
@@ -627,7 +632,9 @@ await check('H2: 전체 계산이 시간을 넘기는 큰 테이블은 1,000행�
   const pager = canvas.getByRole('navigation', { name: 'E2E_BIG 구간' })
   await pager.getByText('1 / 20').waitFor({ timeout: 30000 })
   await canvas.getByText(/E2E_BIG를 1,000행씩 나눠 계산합니다: 지금 1~1,000행 \(전체 20,000행\)/).waitFor()
-  await canvas.getByText(/최종 결과: 전체 데이터로는 정해 둔 시간 안에 끝나지 않아/).waitFor({ timeout: 15000 })
+  // 최종 결과도 첫 테이블 자리만 구간으로 바꿔 다시 계산한다(구간으로도 시간을 넘기면 그렇게 알린다)
+  await canvas.getByText(/E2E_BIG 1~1,000행 구간으로 계산 · \d+행|최종 결과: 이 구간으로도 정해 둔 시간 안에 끝나지 않아/).waitFor({ timeout: 30000 })
+  expect(await canvas.getByText(/최종 결과: 전체 데이터로는/).count() === 0, '구간 계산 중인데 전체 데이터 안내가 남음')
   // 구간 안에서 그룹을 계산했다: v마다 100행
   await canvas.getByRole('table', { name: '그룹 결과' }).waitFor({ timeout: 15000 })
   const groupText = await canvas.getByRole('table', { name: '그룹 결과' }).innerText()
@@ -635,6 +642,14 @@ await check('H2: 전체 계산이 시간을 넘기는 큰 테이블은 1,000행�
   await pager.getByRole('button', { name: '다음 구간' }).click()
   await pager.getByText('2 / 20').waitFor({ timeout: 30000 })
   await canvas.getByText(/지금 1,001~2,000행/).waitFor({ timeout: 15000 })
+  // 같은 테이블이면 구간을 이어 쓰고, 최종 결과도 그 구간으로 계산한다: 1,001~2,000행에서 v마다 100행
+  await setSql('SELECT b.v, COUNT(*) AS n FROM e2e_big b GROUP BY b.v ORDER BY b.v')
+  await canvas.getByText('E2E_BIG 1,001~2,000행 구간으로 계산 · 10행').waitFor({ timeout: 30000 })
+  // 최종 결과 표는 앞의 몇 행만 보여 준다(전체 10행). 보이는 행은 모두 이 구간의 v마다 100행
+  await canvas.getByText(/구간으로 계산 · 10행 중 앞의 \d+행/).waitFor()
+  const finalRows = await canvas.getByRole('table', { name: '최종 결과' }).locator('tbody tr').allInnerTexts()
+  expect(finalRows.length > 0 && finalRows.every((r) => r.trim().endsWith('100')), JSON.stringify(finalRows))
+  await canvas.getByText(/위 숫자·그룹과 최종 결과는 이 구간의 값입니다$/).waitFor()
   await run('DROP TABLE e2e_big')
 })
 
@@ -832,6 +847,26 @@ await check('DuckDB: LIMIT도 DB가 센 남는 행 수로', async () => {
   await canvas.getByText('LIMIT: 전체 1500행 중 앞의 2행만 남고 나머지는 잘립니다').waitFor({ timeout: 10000 })
   const first = await canvas.getByRole('table', { name: '행 개수 제한 결과' }).locator('tbody tr').first().innerText()
   expect(first.includes('1500') && first.includes('2250'), [first, ...sampleLog].join('\n'))
+})
+
+await check('DuckDB: 되돌리며 미리보기(세이브포인트 없이 트랜잭션째), 커밋하지 않은 변경이 있으면 거절', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await tools.getByRole('button', { name: '커밋' }).click()
+  await page.waitForTimeout(500)
+  await setSql('DELETE FROM sales WHERE id <= 10')
+  await canvas.getByRole('button', { name: '되돌리며 미리보기' }).click()
+  await canvas.getByText(/실제로 실행해 본 결과\(모두 되돌렸습니다\): sales 1,?500행 → 1,?490행/i).waitFor({ timeout: 15000 })
+  await run('SELECT count(*) AS n FROM sales')
+  expect((await cellTexts(0))[1] === '1500', `되돌린 뒤 행 수 ${(await cellTexts(0)).join('|')}`)
+  // 커밋하지 않은 변경이 있으면 그 변경까지 지워지므로 거절한다
+  await run('INSERT INTO sales VALUES (9999, 0, 1)')
+  await setSql('DELETE FROM sales WHERE id <= 20')
+  await canvas.getByRole('button', { name: '되돌리며 미리보기' }).click()
+  await canvas.getByText(/되돌리며 미리보기 오류: 커밋하지 않은 변경이 있어 되돌리며 미리보기를 할 수 없습니다/).waitFor({ timeout: 15000 })
+  await run('SELECT count(*) AS n FROM sales')
+  expect((await cellTexts(0))[1] === '1501', `거절한 뒤 행 수 ${(await cellTexts(0)).join('|')}`)
+  await tools.getByRole('button', { name: '롤백' }).click()
+  await page.waitForTimeout(500)
 })
 
 await check('DuckDB: USING과 인라인 뷰도 DuckDB가 판정', async () => {

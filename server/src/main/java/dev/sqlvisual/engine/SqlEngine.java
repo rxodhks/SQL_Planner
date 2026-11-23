@@ -24,6 +24,14 @@ public interface SqlEngine {
     QueryResult execute(String sql, int maxRows, int timeoutSeconds);
 
     /**
+     * 사용자가 실행한 조회에 딸린 계산(예: 결과의 전체 행 수)을 시간 제한을 두고 실행한다.
+     * 자동 계산과 달리 늘 사용자와 같은 연결·트랜잭션에서 실행해, 사용자가 본 결과와 맞는다.
+     */
+    default QueryResult executeOwn(String sql, int maxRows, int timeoutSeconds) {
+        return execute(sql, maxRows, timeoutSeconds);
+    }
+
+    /**
      * 읽기만 하는 조회의 page번째(0부터) 페이지. 같은 sql을 이어 읽으면 열어 둔 결과에서 계속 읽는다.
      * 지원하지 않는 엔진은 SqlEngineException.
      */

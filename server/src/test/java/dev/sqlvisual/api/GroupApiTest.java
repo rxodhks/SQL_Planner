@@ -124,6 +124,39 @@ class GroupApiTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void distinctWithAWindowFunctionComputesItPerRowThenMergesEqualRows() throws Exception {
+        // SELECT DISTINCT o.CUSTOMER_ID, COUNT(*) OVER (PARTITION BY o.CUSTOMER_ID) FROM S_ORDERS o
+        String key = "\"groupBy\":[\"o.CUSTOMER_ID\",\"COUNT(*) OVER (PARTITION BY o.CUSTOMER_ID)\"],\"aggregates\":[]";
+        String b = body("{" + ORDERS + "," + key + "}");
+        assertThat(JsonPath.<Integer>read(b, "$.totalGroups")).as(b).isEqualTo(5);
+        Map<String, Object> c1 = groups(b).get(0);
+        assertThat(((List<Object>) c1.get("keys")).get(0)).as(b).isEqualTo("C1");
+        assertThat(num(((List<Object>) c1.get("keys")).get(1))).isEqualTo(3);
+        assertThat(num(c1.get("size"))).isEqualTo(3);
+        assertThat((List<?>) c1.get("members")).as(b).hasSize(3);
+
+        // 행마다 값이 다른 분석 함수면 합쳐지는 행이 없다
+        String r = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\",\"ROW_NUMBER() OVER (ORDER BY o.ORDER_NO)\"],\"aggregates\":[]}");
+        assertThat(JsonPath.<Integer>read(r, "$.totalGroups")).as(r).isEqualTo(7);
+
+        // ORDER BY와 행 개수 제한도 중복을 뺀 결과에 건다
+        String l = body("{" + ORDERS + "," + key + ",\"orderBy\":[{\"expr\":\"COUNT(*) OVER (PARTITION BY o.CUSTOMER_ID)\",\"dir\":\"DESC\"}],"
+                + "\"limit\":{\"count\":2,\"offset\":0}}");
+        assertThat(JsonPath.<Integer>read(l, "$.survivors")).as(l).isEqualTo(5);
+        assertThat(JsonPath.<Integer>read(l, "$.finalGroups")).isEqualTo(2);
+        assertThat(((List<Object>) groups(l).get(0).get("keys")).get(0)).as(l).isEqualTo("C1");
+        assertThat(flags(l, "cut")).as(l).containsExactly(false, false, true, true);
+    }
+
+    @Test
+    void aWindowFunctionCannotBeAGroupByKeyWithAggregates() throws Exception {
+        call("{" + ORDERS + ",\"groupBy\":[\"ROW_NUMBER() OVER (ORDER BY o.ORDER_NO)\"],\"aggregates\":[\"COUNT(*)\"]}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("분석 함수는 GROUP BY 기준으로 쓸 수 없습니다"));
+    }
+
+    @Test
     void havingWithoutGroupByOrAggregatesInSelectMakesOneGroup() throws Exception {
         String b = body("{" + ORDERS + ",\"groupBy\":[],\"aggregates\":[],\"having\":\"COUNT(*) > 5\"}");
         assertThat(groups(b)).as(b).hasSize(1);

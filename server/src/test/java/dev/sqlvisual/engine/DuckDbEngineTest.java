@@ -3,12 +3,14 @@ package dev.sqlvisual.engine;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class DuckDbEngineTest {
 
@@ -70,5 +72,106 @@ class DuckDbEngineTest {
     @Test
     void kindIsDuckDb() {
         assertThat(engine.kind()).isEqualTo(EngineKind.DUCKDB);
+    }
+
+    @Test
+    void rehearsalWithoutSavepointsRollsBackTheWholeTransactionWhenNothingIsPending() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL), (2, 'b', 2, NULL)", 10);
+        engine.commit();
+        Rehearsal r = engine.rehearse("DELETE FROM t WHERE id = 2", List.of("T"), 1000);
+        assertThat(r.updateCount()).isEqualTo(1);
+        assertThat(r.tables().get(0).removedCount()).isEqualTo(1);
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
+        // 되돌린 뒤에도 커밋하지 않은 변경이 없는 상태로 남는다
+        assertThat(engine.rehearse("DELETE FROM t", List.of("T"), 1000).tables().get(0).removedCount()).isEqualTo(2);
+    }
+
+    @Test
+    void rehearsalRefusesWhileThereAreUncommittedChangesAndKeepsThem() {
+        engine.commit();
+        engine.execute("INSERT INTO t VALUES (9, 'z', 1, NULL)", 10);
+        assertThatThrownBy(() -> engine.rehearse("DELETE FROM t", List.of("T"), 1000))
+                .isInstanceOf(SqlEngineException.class)
+                .hasMessageStartingWith("커밋하지 않은 변경이 있어 되돌리며 미리보기를 할 수 없습니다");
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(1L));
+        engine.commit();
+        assertThat(engine.rehearse("DELETE FROM t", List.of("T"), 1000).tables().get(0).removedCount()).isEqualTo(1);
+        engine.execute("INSERT INTO t VALUES (10, 'y', 1, NULL)", 10);
+        engine.rollback();
+        assertThat(engine.rehearse("DELETE FROM t", List.of("T"), 1000).updateCount()).isEqualTo(1);
+    }
+
+    @Test
+    @Timeout(60)
+    void aLongQueryStopsAtItsTimeLimitAndTheConnectionStaysUsable() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        engine.commit();
+        long started = System.nanoTime();
+        assertThatThrownBy(() -> engine.execute(
+                "SELECT count(*) FROM range(1000000000) a, range(100000) b WHERE (a.range * b.range) % 7 = 3", 10, 1))
+                .isInstanceOf(SqlTimeoutException.class)
+                .hasMessage(SqlTimeoutException.MESSAGE);
+        assertThat((System.nanoTime() - started) / 1_000_000_000.0).isLessThan(15);
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(1L));
+        engine.execute("INSERT INTO t VALUES (2, 'b', 1, NULL)", 10);
+        engine.commit();
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
+    }
+
+    private static final String SLOW = "SELECT count(*) FROM range(1000000000) a, range(100000) b WHERE (a.range * b.range) % 7 = 3";
+
+    @Test
+    @Timeout(60)
+    void aStoppedAutomaticQueryLeavesUncommittedChangesAlone() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        engine.commit();
+        engine.execute("INSERT INTO t VALUES (2, 'b', 1, NULL)", 10);
+        assertThatThrownBy(() -> engine.execute(SLOW, 10, 1)).isInstanceOf(SqlTimeoutException.class);
+        // 자동 계산의 실행 중 오류도 사용자의 트랜잭션을 건드리지 않는다
+        assertThatThrownBy(() -> engine.execute("SELECT CAST('x' AS INTEGER)", 10, 3)).isInstanceOf(SqlEngineException.class);
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
+        engine.commit();
+        engine.rollback();
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
+    }
+
+    @Test
+    void aRuntimeErrorWithNothingPendingKeepsTheConnectionUsable() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        engine.commit();
+        assertThatThrownBy(() -> engine.execute("SELECT CAST('x' AS INTEGER)", 10))
+                .isInstanceOf(SqlEngineException.class)
+                .hasMessageNotContaining("커밋하지 않은 변경");
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(1L));
+    }
+
+    @Test
+    void aRuntimeErrorInTheUsersOwnStatementSaysTheUncommittedChangesWereCancelled() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        engine.commit();
+        engine.execute("INSERT INTO t VALUES (2, 'b', 1, NULL)", 10);
+        assertThatThrownBy(() -> engine.execute("SELECT CAST('x' AS INTEGER)", 10))
+                .isInstanceOf(SqlEngineException.class)
+                .hasMessageContaining(JdbcEngine.CANCELLED_BY_ERROR);
+        // 연결은 다시 쓸 수 있고, 커밋한 데이터만 남는다
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(1L));
+        // 문법 오류는 트랜잭션을 취소하지 않는다
+        engine.execute("INSERT INTO t VALUES (3, 'c', 1, NULL)", 10);
+        assertThatThrownBy(() -> engine.execute("SELEC 1", 10)).hasMessageNotContaining(JdbcEngine.CANCELLED_BY_ERROR);
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
+    }
+
+    @Test
+    void automaticQueriesUseCommittedDataButStillSeeTablesNotCommittedYet() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        engine.commit();
+        engine.execute("INSERT INTO t VALUES (2, 'b', 1, NULL)", 10);
+        // 자동 계산은 커밋한 데이터로, 사용자 조회에 딸린 계산은 사용자와 같은 트랜잭션으로
+        assertThat(engine.execute("SELECT count(*) FROM t", 10, 3).rows()).containsExactly(List.of(1L));
+        assertThat(engine.executeOwn("SELECT count(*) FROM t", 10, 60).rows()).containsExactly(List.of(2L));
+        // 아직 커밋하지 않은 테이블은 사용자의 연결에서 다시 계산한다
+        engine.execute("CREATE TABLE fresh AS SELECT 7 AS v", 10);
+        assertThat(engine.execute("SELECT v FROM fresh", 10, 3).rows()).containsExactly(List.of(7));
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
     }
 }

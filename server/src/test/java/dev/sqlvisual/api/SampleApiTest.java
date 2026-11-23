@@ -643,6 +643,41 @@ class SampleApiTest {
     }
 
     @Test
+    void finalResultInChunkModeReadsOnlyTheChunkOfTheFirstTable() throws Exception {
+        manager.current().execute("DROP TABLE IF EXISTS S_BIG", 10);
+        manager.current().execute("CREATE TABLE S_BIG(ID NUMBER, V NUMBER)", 10);
+        manager.current().execute("INSERT INTO S_BIG SELECT X, MOD(X, 3) FROM SYSTEM_RANGE(1, 2500)", 10);
+        manager.current().commit();
+        String grouped = "SELECT b.V, COUNT(*) AS N FROM S_BIG b GROUP BY b.V ORDER BY b.V";
+        int at = grouped.indexOf("S_BIG");
+        // 1,001~2,000행: V가 2인 행이 334개
+        mvc.perform(post("/api/sample/subquery?chunk=1").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sql\":\"" + grouped + "\",\"head\":{\"start\":" + at + ",\"end\":" + (at + 5) + ",\"alias\":true}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.total").value(3))
+                .andExpect(jsonPath("$.rows[2][1]").value(334))
+                .andExpect(jsonPath("$.chunk.index").value(1))
+                .andExpect(jsonPath("$.chunk.total").value(2500));
+        // 별칭 없이 테이블 이름으로 부르는 문장도 그대로 돈다
+        String plain = "SELECT COUNT(*) FROM s_big WHERE s_big.V = 2";
+        int p = plain.indexOf("s_big");
+        mvc.perform(post("/api/sample/subquery?chunk=0").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sql\":\"" + plain + "\",\"head\":{\"start\":" + p + ",\"end\":" + (p + 5) + ",\"alias\":false}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.rows[0][0]").value(333));
+        // 구간이 없으면 전체로
+        mvc.perform(post("/api/sample/subquery").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sql\":\"" + plain + "\",\"head\":{\"start\":" + p + ",\"end\":" + (p + 5) + ",\"alias\":false}}"))
+                .andExpect(jsonPath("$.rows[0][0]").value(833))
+                .andExpect(jsonPath("$.chunk").doesNotExist());
+        // 첫 테이블 자리가 테이블 이름이 아니면 거절
+        mvc.perform(post("/api/sample/subquery?chunk=0").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sql\":\"" + plain + "\",\"head\":{\"start\":7,\"end\":12,\"alias\":false}}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("구간으로 나눌 첫 테이블을 찾지 못했습니다"));
+    }
+
+    @Test
     void subqueryCanAskForMoreRowsUpToFifty() throws Exception {
         call("/api/sample/subquery", "{\"sql\":\"SELECT X FROM SYSTEM_RANGE(1, 100)\",\"rows\":30}")
                 .andExpect(status().isOk())

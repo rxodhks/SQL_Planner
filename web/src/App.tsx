@@ -102,9 +102,12 @@ export default function App() {
   const [chunk, setChunk] = useState<{ table: string; index: number; version: number } | null>(null)
   const activeChunk = chunk && chunk.table === headTable && chunk.version === dataVersion ? chunk.index : null
   const samples = useSamples(shape, canSample, dataVersion, subqueries, activeChunk)
-  const timedOut = [samples.base, samples.filtered, samples.join, samples.grouped, samples.limited, samples.windowed, samples.projected, samples.preview, samples.chain].some(
-    (l) => l.status === 'error' && l.timeout,
-  )
+  // 최종 결과는 첫 테이블 자리를 알 때만(그 자리를 구간으로 바꿔 다시 물을 수 있을 때) 나눠 계산하는 계기가 된다.
+  const resultChunkable = shape.state === 'select' && !!shape.result?.head
+  const timedOut = [
+    samples.base, samples.filtered, samples.join, samples.grouped, samples.limited, samples.windowed, samples.projected, samples.preview, samples.chain,
+    ...(resultChunkable ? [samples.result] : []),
+  ].some((l) => l.status === 'error' && l.timeout)
   useEffect(() => {
     if (timedOut && activeChunk === null && headTable) setChunk({ table: headTable, index: 0, version: dataVersion })
   }, [timedOut, activeChunk, headTable, dataVersion])

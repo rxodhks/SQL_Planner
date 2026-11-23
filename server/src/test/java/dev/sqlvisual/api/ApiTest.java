@@ -189,7 +189,7 @@ class ApiTest {
                 .andExpect(jsonPath("$.rows[0][0]").value(2001))
                 .andExpect(jsonPath("$.hasMore").value(false));
 
-        when(engine.execute(eq("SELECT COUNT(*) FROM (\nSELECT id FROM big\n) \"SQLP_COUNT\""), eq(1), eq(60)))
+        when(engine.executeOwn(eq("SELECT COUNT(*) FROM (\nSELECT id FROM big\n) \"SQLP_COUNT\""), eq(1), eq(60)))
                 .thenReturn(new QueryResult(List.of("C"), List.of(List.of(2001L)), false, null, 1));
         mvc.perform(post("/api/query/count").contentType(MediaType.APPLICATION_JSON).content("{\"id\":\"" + id + "\"}"))
                 .andExpect(status().isOk())

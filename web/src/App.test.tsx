@@ -429,4 +429,30 @@ describe('App: 큰 테이블을 나눠 계산하기', () => {
     await waitFor(() => expect(canvas.getByText('2 / 4')).toBeInTheDocument(), { timeout: 3000 })
     expect(api.sampleTable).toHaveBeenCalledWith('BIG', undefined, 1)
   })
+  it('최종 결과만 시간을 넘겨도 구간으로 나눠 계산하고, 최종 결과도 그 구간으로 묻는다', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([{ name: 'BIG', columns: [{ name: 'ID', type: 'NUMBER' }] }])
+    vi.mocked(api.listRelations).mockResolvedValue([])
+    vi.mocked(api.sampleTable).mockImplementation(async (_t, _f, chunk) =>
+      chunk === undefined || chunk === null
+        ? { table: 'BIG', columns: ['ID'], rows: [[1]] }
+        : { table: 'BIG', columns: ['ID'], rows: [[chunk * 1000 + 1]], chunk: { index: chunk, size: 1000, total: 3500 } },
+    )
+    vi.mocked(api.sampleGroup).mockResolvedValue({ left: { table: 'BIG', columns: ['ID'] }, right: null, keys: [], aggregates: ['COUNT(*)'], totalGroups: 1, groups: [] })
+    vi.mocked(api.sampleSubquery).mockImplementation(async (_sql, _w, _r, chunk) => {
+      if (!chunk) throw Object.assign(new Error('정해 둔 시간 안에 계산이 끝나지 않아 멈췄습니다'), { timeout: true })
+      return { columns: ['N'], rows: [[1000]], total: 1, chunk: { index: chunk.index, size: 1000, total: 3500 } }
+    })
+    render(<App />)
+    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    const sql = 'SELECT COUNT(*) AS n FROM big ORDER BY 1'
+    act(() => {
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: sql }, selection: { anchor: sql.length }, userEvent: 'input.type' })
+    })
+    const canvas = within(screen.getByRole('region', { name: '변화' }))
+    await waitFor(() => expect(canvas.getByText('BIG 1~1,000행 구간으로 계산 · 1행')).toBeInTheDocument(), { timeout: 3000 })
+    const at = sql.indexOf('big')
+    expect(api.sampleSubquery).toHaveBeenCalledWith(sql, null, undefined, { index: 0, head: { start: at, end: at + 3, alias: false } })
+  })
 })

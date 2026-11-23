@@ -52,6 +52,18 @@ class JdbcEngineTest {
     }
 
     @Test
+    void decidesWhetherAStatementMayHaveChangedData() {
+        assertThat(JdbcEngine.mayChangeData("UPDATE t SET a = 1", false)).isTrue();
+        assertThat(JdbcEngine.mayChangeData("CREATE TABLE x(a INT)", false)).isTrue();
+        assertThat(JdbcEngine.mayChangeData("SELECT * FROM t WHERE name = 'DELETE'", true)).isFalse();
+        assertThat(JdbcEngine.mayChangeData("  (SELECT 1) UNION (SELECT 2)", true)).isFalse();
+        assertThat(JdbcEngine.mayChangeData("FROM t", true)).isFalse();
+        assertThat(JdbcEngine.mayChangeData("WITH x AS (SELECT 1 a) SELECT * FROM x", true)).isFalse();
+        assertThat(JdbcEngine.mayChangeData("WITH x AS (SELECT 1 a) INSERT INTO t SELECT * FROM x", true)).isTrue();
+        assertThat(JdbcEngine.mayChangeData("INSERT INTO t VALUES (1) RETURNING id", true)).isTrue();
+    }
+
+    @Test
     void rehearsalRunsThenRollsBackAndReportsChangedRows() {
         insertTwo();
         engine.commit();

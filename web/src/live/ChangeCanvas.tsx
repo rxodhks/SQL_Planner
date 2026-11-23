@@ -1461,7 +1461,13 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
     } else if (samples.grouped.status === 'error') {
       groupStatus = { text: `DISTINCT 계산 오류: ${samples.grouped.error}`, tone: 'info' }
     } else if (grouped) {
-      groupStatus = { text: `DISTINCT: 같은 값의 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 ${grouped.totalGroups}행입니다`, tone: 'info' }
+      const windowed = out.items.filter((i) => /\bOVER\s*\(/i.test(i.expr)).map((i) => i.label)
+      groupStatus = {
+        text: windowed.length
+          ? `DISTINCT: 분석 함수 값(${windowed.join(', ')})까지 모두 같은 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 ${grouped.totalGroups}행입니다`
+          : `DISTINCT: 같은 값의 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 ${grouped.totalGroups}행입니다`,
+        tone: 'info',
+      }
     } else {
       groupStatus = { text: '같은 값의 행을 합치는 중', tone: 'wait' }
     }
@@ -1635,8 +1641,6 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
     const win = output.window
     if (group) {
       windowStatus = null
-    } else if (distinct) {
-      windowStatus = { text: '분석 함수는 DISTINCT로 중복을 빼기 전의 모든 행으로 계산합니다. 그 값은 DB가 실행한 최종 결과 표에 나옵니다', tone: 'info' }
     } else if (output.blocked) {
       windowStatus = { text: `데이터를 바꿀 수 있는 식(${output.blocked})은 입력 중에 미리 계산하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
     } else if (output.unsupported) {
@@ -1656,7 +1660,10 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
         rows: keyed(rows, 'w'),
         caption: `전체 ${wl.data.total}행${wl.data.rows.length < wl.data.total ? ` 중 앞의 ${wl.data.rows.length}행` : ''}`,
       }
-      windowStatus = { text: windowText(win, wl.data), tone: 'info' }
+      windowStatus = {
+        text: windowText(win, wl.data) + (distinct ? '. DISTINCT는 이 값을 계산한 다음에 중복을 뺍니다' : ''),
+        tone: 'info',
+      }
     } else if (wl.status === 'error') {
       windowStatus = { text: `분석 함수 계산 오류: ${wl.error}`, tone: 'info' }
     } else if (wl.status === 'loading') {
@@ -1810,12 +1817,21 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
 
   // 최종 결과: 문장 전체를 DB가 그대로 실행한 결과. 어떤 SELECT든 여기서 바뀌어 보인다.
   const res = samples.result
+  const resultChunk = res.status === 'ready' ? (res.data.chunk ?? null) : null
   const finalView =
     res.status === 'ready'
       ? {
           columns: res.data.columns,
           rows: keyed(res.data.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), 'f'),
-          caption: `전체 ${res.data.total}행${res.data.rows.length < res.data.total ? ` 중 앞의 ${res.data.rows.length}행` : ''}`,
+          caption: resultChunk
+            ? (() => {
+                const from = resultChunk.index * resultChunk.size + 1
+                const last = from + resultChunk.size - 1
+                const to = resultChunk.total === null ? last : Math.min(last, resultChunk.total)
+                const shown = res.data.rows.length < res.data.total ? ` 중 앞의 ${res.data.rows.length}행` : ''
+                return `${left?.name ?? ''} ${from.toLocaleString('ko-KR')}~${to.toLocaleString('ko-KR')}행 구간으로 계산 · ${res.data.total}행${shown}`
+              })()
+            : `전체 ${res.data.total}행${res.data.rows.length < res.data.total ? ` 중 앞의 ${res.data.rows.length}행` : ''}`,
         }
       : null
   const resultTimeout = res.status === 'error' && !!res.timeout
@@ -1828,9 +1844,24 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
         const to = from + (samples.base.status === 'ready' ? samples.base.data.rows.length : chunkInfo.size) - 1
         const total = chunkInfo.total === null ? '전체 행 수는 세지 못했습니다' : `전체 ${chunkInfo.total.toLocaleString('ko-KR')}행`
         const name = left?.name ?? ''
-        return `전체로 계산하면 정해 둔 시간을 넘겨, ${name}를 1,000행씩 나눠 계산합니다: 지금 ${from.toLocaleString('ko-KR')}~${to.toLocaleString('ko-KR')}행 (${total}). 위 숫자와 그룹은 이 구간의 값입니다`
+        const what = resultChunk ? '위 숫자·그룹과 최종 결과는' : '위 숫자와 그룹은'
+        return `전체로 계산하면 정해 둔 시간을 넘겨, ${name}를 1,000행씩 나눠 계산합니다: 지금 ${from.toLocaleString('ko-KR')}~${to.toLocaleString('ko-KR')}행 (${total}). ${what} 이 구간의 값입니다`
       })()
     : null
+
+  const windowTable = windowView && (
+    <Table
+      key="window"
+      view={{ columns: windowView.columns, fresh: windowView.fresh, rows: windowView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
+      label="분석 함수 결과"
+      placeholderRows={0}
+      title={
+        <span className="combined-title">
+          분석 함수 결과 <span className="alias">{windowView.caption}</span>
+        </span>
+      }
+    />
+  )
 
   const awaitBase = awaiting && !join
   const awaitCombined = awaiting && !!join
@@ -1923,6 +1954,8 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
               }
             />
           ))}
+          {/* DISTINCT와 함께 쓴 분석 함수는 중복을 빼기 전에 계산하므로 그 표가 먼저 */}
+          {distinct && windowTable}
           {groupView && (
             <Table
               key={distinct ? 'distinct' : 'grouped'}
@@ -1949,19 +1982,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
               }
             />
           )}
-          {windowView && (
-            <Table
-              key="window"
-              view={{ columns: windowView.columns, fresh: windowView.fresh, rows: windowView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
-              label="분석 함수 결과"
-              placeholderRows={0}
-              title={
-                <span className="combined-title">
-                  분석 함수 결과 <span className="alias">{windowView.caption}</span>
-                </span>
-              }
-            />
-          )}
+          {!distinct && windowTable}
           {projectedView && (
             <Table
               key="projected"
@@ -2019,7 +2040,11 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
       <div className="live-status" aria-live="polite">
         {resultError && <p className="live-error">SQL 오류: {resultError}</p>}
         {chunkLine && <p className="live-info">{chunkLine}</p>}
-        {resultTimeout && <p className="live-info">최종 결과: 전체 데이터로는 정해 둔 시간 안에 끝나지 않아 여기서는 보여 주지 않습니다. 실행 버튼으로 결과 칸에서 확인하세요</p>}
+        {resultTimeout && (
+          <p className="live-info">
+            최종 결과: {chunkInfo ? '이 구간으로도' : '전체 데이터로는'} 정해 둔 시간 안에 끝나지 않아 여기서는 보여 주지 않습니다. 실행 버튼으로 결과 칸에서 확인하세요
+          </p>
+        )}
         {status && <p className={status.tone === 'error' ? 'live-error' : 'live-wait'}>{status.text}</p>}
         {joinLines.map((text) => (
           <p key={text} className="live-info">

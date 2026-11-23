@@ -949,6 +949,32 @@ describe('useSamples: 그룹 결과의 DISTINCT·행 개수 제한·분석 함�
   })
 })
 
+describe('useSamples: DISTINCT와 분석 함수', () => {
+  it('분석 함수는 중복을 빼기 전 행으로 먼저 계산하고, 그 결과로 같은 행을 합친다', async () => {
+    vi.mocked(api.sampleGroup).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: null, keys: [], aggregates: [], totalGroups: 0, groups: [] })
+    vi.mocked(api.sampleWindow).mockResolvedValue({ total: 0, partitions: 0, rows: [] })
+    const win = 'COUNT(*) OVER (PARTITION BY CUSTOMER_ID)'
+    const shape = {
+      ...only(ORDERS),
+      distinct: true,
+      output: {
+        items: [{ expr: 'CUSTOMER_ID', label: 'CUSTOMER_ID', computed: false }, { expr: win, label: 'CNT', computed: true }],
+        complete: true, blocked: null, call: null, joinCall: null, unsupported: null, scalarSubquery: false,
+        window: { label: 'CNT', func: 'COUNT', partition: ['CUSTOMER_ID'], order: [], frame: false, complete: true },
+      },
+      limit: { count: 2, offset: 0, syntax: 'FETCH', complete: true, issue: null },
+    } as QueryShape
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleWindow).toHaveBeenCalledWith(expect.objectContaining({ left: 'ORDERS', select: ['CUSTOMER_ID', win], partitionBy: ['CUSTOMER_ID'], windowOrder: [] }))
+    expect(api.sampleGroup).toHaveBeenCalledWith(expect.objectContaining({ groupBy: ['CUSTOMER_ID', win], aggregates: [], limit: { count: 2, offset: 0 } }))
+    expect(result.current.windowed.status).toBe('ready')
+    expect(result.current.grouped.status).toBe('ready')
+    expect(api.sampleLimit).not.toHaveBeenCalled()
+  })
+})
+
 describe('useSamples: 데이터를 나눠 계산하기', () => {
   it('구간 번호가 있으면 첫 테이블을 쓰는 요청에만 붙인다', async () => {
     vi.mocked(api.sampleTable).mockResolvedValue({ table: 'ORDERS', columns: [], rows: [] })
@@ -962,6 +988,28 @@ describe('useSamples: 데이터를 나눠 계산하기', () => {
     await flush()
     expect(api.sampleTable).toHaveBeenCalledWith('ORDERS', undefined, 3)
     expect(api.sampleGroup).toHaveBeenCalledWith(expect.objectContaining({ groupBy: ['CUSTOMER_ID'] }), 3)
+  })
+
+  it('최종 결과도 첫 테이블 자리만 구간으로 바꿔 묻는다(WITH로 만든 이름은 나누지 않는다)', async () => {
+    vi.mocked(api.sampleTable).mockResolvedValue({ table: 'ORDERS', columns: [], rows: [] })
+    vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: [], rows: [], total: 0 })
+    const head = { start: 14, end: 20, alias: false }
+    const shape = { ...only(ORDERS), result: { sql: 'SELECT * FROM ORDERS', complete: true, blocked: null, head } } as QueryShape
+    const { rerender } = renderHook(({ c }) => useSamples(shape, true, 0, undefined, c), { initialProps: { c: 2 as number | null } })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenLastCalledWith('SELECT * FROM ORDERS', null, undefined, { index: 2, head })
+    rerender({ c: null })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenLastCalledWith('SELECT * FROM ORDERS', null)
+
+    vi.mocked(api.sampleSubquery).mockClear()
+    const cte = { ...shape, base: { ...(shape as Extract<QueryShape, { state: 'select' }>).base, cte: 'ORDERS' } } as QueryShape
+    renderHook(() => useSamples(cte, true, 1, undefined, 2))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenLastCalledWith('SELECT * FROM ORDERS', null)
   })
 
   it('시간 초과 오류는 timeout으로 표시한다', async () => {

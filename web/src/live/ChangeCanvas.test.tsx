@@ -841,6 +841,64 @@ describe('ChangeCanvas DISTINCT', () => {
   })
 })
 
+describe('ChangeCanvas DISTINCT + 분석 함수', () => {
+  const win = 'COUNT(*) OVER (PARTITION BY o.CUSTOMER_ID)'
+  const output: OutputShape = {
+    items: [
+      { expr: 'o.CUSTOMER_ID', label: 'CUSTOMER_ID', computed: false },
+      { expr: win, label: 'CNT', computed: true },
+    ],
+    complete: true,
+    blocked: null,
+    unsupported: null,
+    call: 'o',
+    joinCall: null,
+    scalarSubquery: false,
+    window: { label: 'CNT', func: 'COUNT', partition: ['o.CUSTOMER_ID'], order: [], frame: false, complete: true },
+  }
+  const windowed = ready({
+    total: 3,
+    partitions: 2,
+    rows: [
+      { values: ['C01', 2], partition: ['C01'] },
+      { values: ['C01', 2], partition: ['C01'] },
+      { values: ['C02', 1], partition: ['C02'] },
+    ],
+  })
+  const groups: GroupSample = {
+    left: { table: 'ORDERS', columns: ['ORDER_ID', 'CUSTOMER_ID'] },
+    right: null,
+    keys: ['o.CUSTOMER_ID', win],
+    aggregates: [],
+    totalGroups: 2,
+    groups: [
+      { keys: ['C01', 2], values: [], size: 2, keep: null, members: [['1001', 'C01'], ['1004', 'C01']] },
+      { keys: ['C02', 1], values: [], size: 1, keep: null, members: [['1002', 'C02']] },
+    ],
+  }
+
+  it('분석 함수를 행마다 먼저 계산한 표를 보여 준 뒤, 그 값까지 같은 행을 합친다', () => {
+    show(select(table(ORDERS, 'o'), null, null, null, { output, distinct: true }), { ...none, base: ready(ordersSample), windowed, grouped: ready(groups) })
+    expect(rowsOf('분석 함수 결과').map(cells)).toEqual([
+      ['C01', '2'],
+      ['C01', '2'],
+      ['C02', '1'],
+    ])
+    expect(screen.getByText(/값은 전체 3행으로 DB가 계산했습니다\. DISTINCT는 이 값을 계산한 다음에 중복을 뺍니다$/)).toBeInTheDocument()
+    const result = screen.getByRole('table', { name: '중복 제거 결과' })
+    expect(within(result).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['CUSTOMER_ID', 'CNT', '합쳐진 행'])
+    expect(rowsOf('중복 제거 결과').map(cells)).toEqual([
+      ['C01', '2', '2행 → 1행'],
+      ['C02', '1', '1행 → 1행'],
+    ])
+    expect(screen.getByText('DISTINCT: 분석 함수 값(CNT)까지 모두 같은 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 2행입니다')).toBeInTheDocument()
+    expect(screen.queryByText(/최종 결과 표에 나옵니다/)).toBeNull()
+    // 계산 순서대로: 분석 함수를 행마다 계산한 표가 중복 제거 결과보다 앞
+    const names = screen.getAllByRole('table').map((t) => t.getAttribute('aria-label'))
+    expect(names.indexOf('분석 함수 결과')).toBeLessThan(names.indexOf('중복 제거 결과'))
+  })
+})
+
 describe('ChangeCanvas 행 개수 제한', () => {
   const output: OutputShape = {
     items: [
@@ -1537,6 +1595,19 @@ describe('ChangeCanvas: 큰 테이블을 1,000행씩 나눠 보기', () => {
     expect(screen.getByRole('button', { name: '다음 구간' })).toBeDisabled()
     render(<ChangeCanvas shape={select(table(ORDERS, 'o'))} samples={{ ...none, base: ready(chunkSample(2, null)) }} connected onChunk={() => {}} />)
     expect(screen.getByText('3 / ?')).toBeInTheDocument()
+  })
+
+  it('최종 결과도 구간으로 계산했으면 어느 구간인지 쓴다', () => {
+    const result = ready({ columns: ['CUSTOMER_ID', 'N'], rows: [['C01', 2]], total: 1, chunk: { index: 1, size: 1000, total: 30_000 } })
+    show(select(table(ORDERS, 'o')), { ...none, base: ready(chunkSample(1, 30_000)), result })
+    const box = screen.getByRole('table', { name: '최종 결과' }).closest('.live-table') as HTMLElement
+    expect(within(box).getByText('ORDERS 1,001~2,000행 구간으로 계산 · 1행')).toBeInTheDocument()
+    expect(screen.getByText(/위 숫자·그룹과 최종 결과는 이 구간의 값입니다$/)).toBeInTheDocument()
+  })
+
+  it('구간으로도 시간을 넘기면 그렇게 알린다', () => {
+    show(select(table(ORDERS, 'o')), { ...none, base: ready(chunkSample(0, 30_000)), result: { status: 'error', error: '정해 둔 시간 안에 계산이 끝나지 않아 멈췄습니다', timeout: true } })
+    expect(screen.getByText('최종 결과: 이 구간으로도 정해 둔 시간 안에 끝나지 않아 여기서는 보여 주지 않습니다. 실행 버튼으로 결과 칸에서 확인하세요')).toBeInTheDocument()
   })
 
   it('최종 결과가 시간을 넘기면 SQL 오류가 아니라 실행 버튼 안내', () => {
