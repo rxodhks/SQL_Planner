@@ -1,4 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { currentCompletions, startCompletion } from '@codemirror/autocomplete'
+import { EditorView } from '@codemirror/view'
+import { render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import SqlEditor, { runTarget } from './SqlEditor'
 
@@ -28,5 +30,19 @@ describe('SqlEditor', () => {
   it('shows the given SQL in an editable code area', () => {
     render(<SqlEditor value="SELECT 1 FROM dual" onChange={() => {}} onRun={() => {}} />)
     expect(screen.getByRole('textbox', { name: 'SQL 입력창' })).toHaveTextContent('SELECT 1 FROM dual')
+  })
+  it('테이블·컬럼을 자동완성으로 제안한다(지금 DB 정보는 바뀌면 바로 반영)', async () => {
+    let data = { tables: [{ name: 'EMP', columns: [{ name: 'EMP_ID', type: 'NUMBER' }] }], relations: [], engine: 'H2' }
+    const sql = 'SELECT e. FROM emp e'
+    const { container } = render(
+      <SqlEditor value={sql} onChange={() => {}} onRun={() => {}} completion={() => data} />,
+    )
+    const view = EditorView.findFromDOM(container.querySelector('.cm-editor') as HTMLElement)!
+    view.dispatch({ selection: { anchor: 'SELECT e.'.length } })
+    startCompletion(view)
+    await waitFor(() => expect(currentCompletions(view.state).map((c) => c.label)).toContain('EMP_ID'))
+    data = { ...data, tables: [{ name: 'EMP', columns: [{ name: 'EMP_ID', type: 'NUMBER' }, { name: 'HIRED', type: 'DATE' }] }] }
+    startCompletion(view)
+    await waitFor(() => expect(currentCompletions(view.state).map((c) => c.label)).toContain('HIRED'))
   })
 })
