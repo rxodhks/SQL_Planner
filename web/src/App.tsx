@@ -104,6 +104,8 @@ export default function App() {
   // 변화 칸 최종 결과를 펼친 행 수. 펼치면 다른 쿼리를 써도 접을 때까지 유지한다.
   const [resultRows, setResultRows] = useState<number | null>(null)
   const samples = useSamples(shape, canSample, dataVersion, subqueries, activeChunk, resultRows)
+  // 지금 SQL의 값을 아직 다 받지 못했으면 변화 칸이 계산 중이다(먼저 따로 실행하는 서브쿼리 포함).
+  const canvasBusy = canSample && (!!samples.pending || [...subqueries.values()].some((l) => l.status === 'loading'))
   // 최종 결과는 첫 테이블 자리를 알 때만(그 자리를 구간으로 바꿔 다시 물을 수 있을 때) 나눠 계산하는 계기가 된다.
   const resultChunkable = shape.state === 'select' && !!shape.result?.head
   const timedOut = [
@@ -372,7 +374,7 @@ export default function App() {
                 </Panel>
                 <Separator className="resize-handle" aria-label="쿼리 입력창 높이 조절" />
                 <Panel id="canvas" minSize={120}>
-                <section className="canvas-panel win" aria-label="변화">
+                <section className="canvas-panel win" aria-label="변화" aria-busy={canvasBusy}>
                   <div className="win-head">
                     <h2 className="panel-title">변화</h2>
                   </div>

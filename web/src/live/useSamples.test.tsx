@@ -730,6 +730,36 @@ describe('useSamples: WITH, 집합 연산, 분석 함수, ROLLUP', () => {
     expect(api.sampleSubquery).toHaveBeenCalledWith('SELECT * FROM ORDERS', null, 50, { index: 2, head: { ...head, end: 20 } })
   })
 
+  it('pending: 지금 SQL에 필요한 값을 다 받기 전까지 true, 다 받으면(오류여도) false', async () => {
+    let resolve!: (v: Awaited<ReturnType<typeof api.sampleSubquery>>) => void
+    vi.mocked(api.sampleSubquery).mockImplementation(() => new Promise((r) => (resolve = r)))
+    const result0 = { sql: 'PIVOT t ON g USING SUM(a)', complete: true, blocked: null }
+    const shape = { state: 'query', keyword: 'PIVOT', with: null, result: result0 } as QueryShape
+    const { result, rerender } = renderHook(({ s }) => useSamples(s, true, 0), { initialProps: { s: shape } })
+    // 묻기 전(입력이 멈추길 기다리는 동안)에도 true
+    expect(result.current.pending).toBe(true)
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    expect(result.current.pending).toBe(true)
+    await act(async () => resolve({ columns: ['X'], rows: [], total: 0 }))
+    expect(result.current.pending).toBe(false)
+    // SQL이 바뀌면 곧바로 다시 true(이전 결과를 다 된 것으로 보지 않는다)
+    vi.mocked(api.sampleSubquery).mockRejectedValue(new Error('ORA-00942'))
+    rerender({ s: { state: 'query', keyword: 'PIVOT', with: null, result: { ...result0, sql: 'PIVOT u ON g USING SUM(a)' } } as QueryShape })
+    expect(result.current.pending).toBe(true)
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(result.current.result.status).toBe('error')
+    expect(result.current.pending).toBe(false)
+  })
+
+  it('pending: 물을 것이 없거나 꺼져 있으면 false', () => {
+    const { result } = renderHook(() => useSamples({ state: 'empty' }, true, 0))
+    expect(result.current.pending).toBe(false)
+    const shape = { state: 'query', keyword: 'PIVOT', with: null, result: { sql: 'PIVOT t ON g USING SUM(a)', complete: true, blocked: null } } as QueryShape
+    const off = renderHook(() => useSamples(shape, false, 0))
+    expect(off.result.current.pending).toBe(false)
+  })
+
   it('집합 연산 결과를 펼치면 resultRows를 함께 보낸다', async () => {
     vi.mocked(api.sampleSetOp).mockResolvedValue({ branches: [], columns: [], rows: [], total: 0 })
     const shape: QueryShape = {

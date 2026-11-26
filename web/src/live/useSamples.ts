@@ -84,6 +84,8 @@ export type Samples = {
   ddl: Load<AddColumnPreview | ConstraintPreview>
   /** MERGE·INSERT ALL/FIRST로 바뀔 행 */
   change: Load<MergePreview | InsertMultiPreview>
+  /** 지금 SQL에 필요한 값을 아직 다 받지 못했으면 true(입력이 멈추길 기다리는 동안 포함). 오류도 받은 것으로 친다. */
+  pending?: boolean
 }
 
 type Request = (
@@ -575,6 +577,7 @@ export function useSamples(
     hierarchyStats: read<SubquerySample>(wanted.hierarchyStats),
     ddl: read<AddColumnPreview | ConstraintPreview>(wanted.ddl),
     change: read<MergePreview | InsertMultiPreview>(wanted.change),
+    pending: enabled && missing.length > 0,
   }
 }
 
