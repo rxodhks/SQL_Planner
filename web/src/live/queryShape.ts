@@ -82,6 +82,8 @@ export type OrderShape = {
   blocked: string | null
   /** 위치 번호가 맞지 않는 등, 다 쓴 것 같지만 쓸 수 없는 이유 */
   issue: string | null
+  /** 위치 번호가 *의 컬럼을 가리키는데 *가 어떤 컬럼인지 몰라 식을 정할 수 없다(틀린 것은 아니다. 순서는 최종 결과 표에서) */
+  unresolved?: boolean
   call: string | null
   joinCall: string | null
 }
@@ -144,6 +146,8 @@ export type OutputShape = {
   scalarSubquery: boolean
   /** 분석 함수(OVER)를 쓴 첫 항목. 값은 전체 데이터에서 DB가 계산한다. */
   window: WindowShape | null
+  /** *·별칭.*를 모두 컬럼으로 펼쳤는지(없으면 true). 컬럼을 모르는 자리가 있으면 false */
+  expanded?: boolean
 }
 
 /** OVER (PARTITION BY … ORDER BY …)로 쓴 분석 함수 하나 */
@@ -1037,6 +1041,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
   let whereCt: Tok[] = []
   let limit: LimitShape | null = null
   let order: OrderShape | null = null
+  let orderDeferred: { at: number; n: number }[] = []
   let groupRead: { keys: string[]; sets: GroupShape['sets']; complete: boolean; text: string } | null = null
   let having: GroupShape['having'] = null
   let startCt: Tok[] | null = null
@@ -1140,7 +1145,9 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
     if (w === 'ORDER' && word(ts[i + 1]) === 'BY' && !order) {
       let end = i + 2
       while (end < ts.length && !ORDER_END.has(word(ts[end]) ?? plainWord(ts[end]) ?? '')) end++
-      order = readOrder(doc, ts.slice(i + 2, end), selectItems, baseRead.call, joinCall)
+      const read = readOrder(doc, ts.slice(i + 2, end), selectItems, baseRead.call, joinCall)
+      order = read.order
+      orderDeferred = read.deferred
       i = end - 1
       continue
     }
@@ -1236,7 +1243,8 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
     limit = null
   }
   const merged = joins.flatMap((j) => j.using)
-  let output = readOutput(doc, ts.slice(distinctWord ? 2 : 1, fromIdx), selectItems, scope, merged, baseRead.call, joinCall)
+  let output = readOutput(doc, ts.slice(distinctWord ? 2 : 1, fromIdx), selectItems, scope, merged, baseRead.call, joinCall, scope.length === joins.length + 1)
+  if (order) order = resolvePositions(order, orderDeferred, output)
   if (group && output) {
     if (distinctOverGroup) group = { ...group, distinctOn: output.items.filter((it) => !/\bOVER\s*\(/i.test(it.expr)).map((it) => it.expr) }
     const windows = output.items.filter((it) => /\bOVER\s*\(/i.test(it.expr)).map((it) => ({ label: it.label, expr: it.expr }))
@@ -1403,8 +1411,11 @@ function readOutput(
   merged: JoinShape['using'],
   baseCall: string | null,
   joinCall: string | null,
+  /** FROM의 모든 자리가 컬럼을 아는 테이블인지 */
+  allKnown = true,
 ): OutputShape | null {
   if (items.length === 0) return null
+  let expanded = true
   const qualify = sides.length > 1
   const mergedNames = new Set(merged.map((m) => m.name))
   const expand = (side: Scoped, qualified: boolean, skipMerged: boolean) =>
@@ -1426,12 +1437,14 @@ function readOutput(
         out.push({ expr: m.expr, label: m.name, computed: false })
       }
       for (const s of sides) out.push(...expand(s, qualify, merged.length > 0))
+      if (!allKnown) expanded = false
       continue
     }
     if (only.length === 2 && only[0].type === 'name' && only[0].open && only[1].type === 'op' && only[1].text === '*') {
       const q = only[0].parts[only[0].parts.length - 1]
       const side = sides.find((s) => sameName(q, callName(s)))
       if (side) out.push(...expand(side, true, false))
+      else expanded = false
       continue
     }
     const plain = only.length === 1 && only[0].type === 'name' && !only[0].open && word(only[0]) === null
@@ -1459,6 +1472,7 @@ function readOutput(
     joinCall,
     scalarSubquery: items.some((it) => it.ts.some((t) => subqueryText(doc, t) !== null)),
     window,
+    expanded,
   }
 }
 
@@ -1719,8 +1733,22 @@ function pick(items: SelectItem[], base: Slot, priorSlots: Slot[], join: Slot | 
 }
 
 /** ORDER BY 항목을 읽는다. 위치 번호와 SELECT 별칭은 그 식으로 바꾼다. */
-function readOrder(doc: string, ct: Tok[], select: SelectItem[], call: string | null, joinCall: string | null): OrderShape {
+/** SELECT 항목이 * 또는 별칭.*인지 */
+const isStarItem = (it: SelectItem) =>
+  (it.ts.length === 1 && it.ts[0].type === 'op' && it.ts[0].text === '*') ||
+  (it.ts.length === 2 && it.ts[0].type === 'name' && it.ts[0].open && it.ts[1].type === 'op' && it.ts[1].text === '*')
+
+/** ORDER BY. deferred: *가 있어 SELECT 목록을 펼친 뒤에 정할 위치 번호(items의 자리, 번호) */
+function readOrder(
+  doc: string,
+  ct: Tok[],
+  select: SelectItem[],
+  call: string | null,
+  joinCall: string | null,
+): { order: OrderShape; deferred: { at: number; n: number }[] } {
   const text = sliceText(doc, ct)
+  const deferred: { at: number; n: number }[] = []
+  const starred = select.some(isStarItem)
   let issue: string | null = null
   let complete = looksComplete(ct)
   const items: OrderItem[] = []
@@ -1746,7 +1774,9 @@ function readOrder(doc: string, ct: Tok[], select: SelectItem[], call: string | 
     }
     let expr = sliceText(doc, body)
     const only = body.length === 1 ? body[0] : null
-    if (only?.type === 'literal' && /^\d+$/.test(only.text)) {
+    if (only?.type === 'literal' && /^\d+$/.test(only.text) && starred) {
+      deferred.push({ at: items.length, n: Number(only.text) })
+    } else if (only?.type === 'literal' && /^\d+$/.test(only.text)) {
       const n = Number(only.text)
       const target = select[n - 1]
       if (!target || target.ts.length === 1 && target.ts[0].type === 'op') {
@@ -1761,7 +1791,27 @@ function readOrder(doc: string, ct: Tok[], select: SelectItem[], call: string | 
     }
     items.push({ expr, dir, nulls })
   }
-  return { text, items, complete: complete && items.length > 0, blocked: blockedWord(text), issue, call, joinCall }
+  return { order: { text, items, complete: complete && items.length > 0, blocked: blockedWord(text), issue, call, joinCall }, deferred }
+}
+
+/**
+ * *가 있는 SELECT의 ORDER BY 위치 번호를 펼친 결과 컬럼으로 정한다.
+ * *를 다 펼치지 못했으면(컬럼을 모르는 자리) 짐작하지 않고 unresolved로 둔다.
+ */
+function resolvePositions(order: OrderShape, deferred: { at: number; n: number }[], output: OutputShape | null): OrderShape {
+  if (deferred.length === 0) return order
+  if (!output?.expanded) {
+    return { ...order, unresolved: true, items: order.items.map((it, i) => (deferred.some((d) => d.at === i) ? { ...it, expr: '' } : it)) }
+  }
+  let issue = order.issue
+  const items = order.items.map((it, i) => {
+    const d = deferred.find((x) => x.at === i)
+    if (!d) return it
+    const target = output.items[d.n - 1]
+    if (!target) issue ??= `ORDER BY ${d.n}: SELECT에 ${d.n}번째 항목이 없습니다`
+    return { ...it, expr: target?.expr ?? '' }
+  })
+  return { ...order, items, issue, complete: order.complete && !issue }
 }
 
 /** 괄호 안을 맨 바깥 쉼표로 나눈다(문자열·안쪽 괄호 속 쉼표는 그대로). */

@@ -452,7 +452,7 @@ function ChunkPager({ name, chunk, onChunk }: { name: string; chunk: { index: nu
 
 /** ORDER BY를 DB에 보낼 수 있는 상태인지(useSamples와 같은 판단) */
 const sentOrderReady = (o: NonNullable<Extract<QueryShape, { state: 'select' }>['order']>) =>
-  o.complete && !o.blocked && !o.issue && o.items.length > 0
+  o.complete && !o.blocked && !o.issue && !o.unresolved && o.items.length > 0
 
 const pickClass = (pick: boolean[] | null | undefined, i: number) => (pick ? (pick[i] ? 'col-picked' : 'col-dim') : undefined)
 
@@ -1426,7 +1426,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
   const order = shape.order
   const sentWhere = !!where && where.complete && !where.blocked && !where.unsupported && !!where.text
   // GROUP BY가 있으면 ORDER BY는 그룹 순서로 묻는다(useSamples와 같은 판단).
-  const sentOrder = !!order && order.complete && !order.blocked && !order.issue && order.items.length > 0 && !shape.group && !shape.distinct && shape.limit?.syntax !== 'ROWNUM'
+  const sentOrder = !!order && order.complete && !order.blocked && !order.issue && !order.unresolved && order.items.length > 0 && !shape.group && !shape.distinct && shape.limit?.syntax !== 'ROWNUM'
   const askedWhat = sentWhere && sentOrder ? 'WHERE·ORDER BY를' : sentWhere ? 'WHERE 조건을' : 'ORDER BY를'
 
   let whereStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
@@ -1624,6 +1624,8 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
       }
     } else if (order.issue) {
       orderStatus = { text: order.issue, tone: 'error' }
+    } else if (order.unresolved) {
+      orderStatus = { text: `ORDER BY ${order.text}: *가 어떤 컬럼인지 몰라 순서는 최종 결과 표에서 봅니다`, tone: 'info' }
     } else if (!order.complete || order.items.length === 0) {
       orderStatus = { text: 'ORDER BY 기준 입력 대기', tone: 'wait' }
     } else if (shape.group) {

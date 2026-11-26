@@ -979,6 +979,17 @@ describe('ChangeCanvas 행 개수 제한', () => {
     expect(screen.getByText('FETCH: 전체 20행 중 앞의 1행을 건너뛰고 다음 5행만 남습니다')).toBeInTheDocument()
   })
 
+  it('ORDER BY 위치 번호를 정하지 못하면 오류가 아니라 최종 결과 표에서 보라고 안내', () => {
+    const s = select(table(ORDERS, 'o'))
+    show({ ...s, order: { text: '1', items: [{ expr: '', dir: null, nulls: null }], complete: true, blocked: null, issue: null, unresolved: true, call: 'o', joinCall: null } } as QueryShape, {
+      ...none,
+      base: ready(ordersSample),
+      result: ready({ columns: ['ORDER_ID'], rows: [[1]], total: 1 }),
+    })
+    expect(screen.getByText(/ORDER BY 1: \*가 어떤 컬럼인지 몰라 순서는 최종 결과 표에서 봅니다/)).toBeInTheDocument()
+    expect(document.querySelector('.live-error')).toBeNull()
+  })
+
   it('ORDER BY 없이 자르면 어떤 행이 남을지 정해지지 않았다고 알린다', () => {
     show(select(table(ORDERS, 'o'), null, null, null, { output, limit: lim({ syntax: 'LIMIT' }) }), { ...none, base: ready(ordersSample), limited: ready(sample()) })
     expect(screen.getByText('LIMIT: 전체 7행 중 앞의 2행만 남고 나머지는 잘립니다')).toBeInTheDocument()

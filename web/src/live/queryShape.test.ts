@@ -384,6 +384,33 @@ describe('readShape: ORDER BY', () => {
     ])
   })
 
+  it('위치 번호가 *·별칭.*의 컬럼을 가리키면 펼친 컬럼으로 바꾼다', () => {
+    expect(order('SELECT * FROM orders ORDER BY 2 DESC')?.items).toEqual([{ expr: 'CUSTOMER_ID', dir: 'DESC', nulls: null }])
+    expect(order('SELECT * FROM orders ORDER BY 3')?.issue).toBeNull()
+    expect(order('SELECT o.* FROM orders o JOIN customers c ON c.customer_id = o.customer_id ORDER BY 1')?.items).toEqual([
+      { expr: 'o.ORDER_ID', dir: null, nulls: null },
+    ])
+    expect(order('SELECT c.name, o.* FROM orders o JOIN customers c ON c.customer_id = o.customer_id ORDER BY 3, 1')?.items.map((i) => i.expr)).toEqual([
+      'o.CUSTOMER_ID',
+      'c.name',
+    ])
+    // USING으로 합친 컬럼은 * 맨 앞에 한 번 나온다
+    const u = order('SELECT * FROM orders o JOIN customers c USING (customer_id) ORDER BY 1, 3')
+    expect(u?.items.map((i) => i.expr).join(' | ')).not.toContain('*')
+    expect(u?.items[1].expr).toBe('o.AMOUNT')
+  })
+
+  it('*가 몇 개의 컬럼인지 모르면(컬럼을 모르는 인라인 뷰 등) 위치 번호를 짐작하지 않는다', () => {
+    const o = order('SELECT * FROM (SELECT 1 AS a FROM dual) v ORDER BY 1')
+    expect(o?.issue).toBeNull()
+    expect(o?.unresolved).toBe(true)
+    expect(o?.items.map((i) => i.expr).join()).not.toContain('*')
+  })
+
+  it('*를 펼쳐도 없는 위치 번호면 이유를 남긴다', () => {
+    expect(order('SELECT * FROM orders ORDER BY 4')?.issue).toBe('ORDER BY 4: SELECT에 4번째 항목이 없습니다')
+  })
+
   it('없는 위치 번호는 완성되지 않은 것으로 보고 이유를 남긴다', () => {
     const o = order('SELECT order_id FROM orders ORDER BY 3')
     expect(o?.complete).toBe(false)
@@ -585,6 +612,7 @@ describe('readShape: SELECT 결과 컬럼(계산 컬럼·CASE·함수)', () => {
       joinCall: null,
       scalarSubquery: false,
       window: null,
+      expanded: true,
     })
   })
 

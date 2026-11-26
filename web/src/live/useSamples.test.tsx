@@ -233,6 +233,15 @@ describe('useSamples', () => {
     expect(result.current.filtered.status).toBe('ready')
   })
 
+  it('ORDER BY 위치 번호를 정하지 못했으면(unresolved) 대표 행 순위로 묻지 않는다', async () => {
+    const shape = { ...only(ORDERS), order: { ...orderShape([{ expr: '', dir: null, nulls: null }]), unresolved: true } } as QueryShape
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(result.current.filtered.status).toBe('idle')
+    expect(vi.mocked(api.sampleTable).mock.calls.every((c) => !(c[1] as { orderBy?: unknown } | undefined)?.orderBy)).toBe(true)
+  })
+
   it('sends WHERE and ORDER BY together, and only the finished one when the other is still being typed', async () => {
     const both = (whereDone: boolean): QueryShape =>
       ({
