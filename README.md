@@ -149,3 +149,18 @@ cd web && npm test -- --run     # 화면
 ```
 
 GitHub에 올리면 Actions가 두 테스트를 자동으로 실행합니다.
+
+### SQL 조합 검사
+
+`web/e2e/combos/`는 SQL 문장 1,614개(절 조합 768개, 두 가지씩 짝지은 조합 685개, 특수 문법 161개)를 실제 화면 입력창에 하나씩 쳐 넣고, 변화 캔버스가 DB 결과와 같은지 봅니다.
+
+- DB가 받아들인 문장: 캔버스에 오류나 "아직 모릅니다" 안내가 없어야 하고, 최종 결과 행 수와 행이 DB와 같아야 합니다. INSERT·UPDATE·DELETE·MERGE는 바뀌는 행 수가 같아야 합니다.
+- DB가 거절한 문장: 캔버스가 오류를 보여 줘야 합니다.
+
+H2·DuckDB·오라클에서 각각 돌며, 서버를 띄운 뒤 아래처럼 실행합니다(`FILTER` 환경변수나 `e2e/combos/focus.txt`에 정규식을 쓰면 그 사례만 돕니다).
+
+```bash
+cd web && ENGINE=h2 node e2e/combos/run.mjs        # duckdb, oracle도 가능
+```
+
+Actions의 `SQL combos` 워크플로가 세 DB를 나눠서 자동으로 돌립니다.
