@@ -4,7 +4,7 @@
 // 사용: ENGINE=h2|duckdb|oracle node e2e/combos/run.mjs
 //   환경변수: BASE_URL(화면, 기본 http://localhost:5173), SHARD("0/2" = 둘로 나눈 것 중 첫째), FILTER(아이디 정규식),
 //             REPORT_DIR(보고서 폴더), ORACLE_SERVICE·ORACLE_USER·ORACLE_PASSWORD, DEMO=1(데모 페이지: 브라우저 안 엔진)
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { chromium } from 'playwright'
 import { allCases } from './cases.mjs'
 import { DATA, DDL, TABLES } from './fixtures.mjs'
@@ -13,7 +13,10 @@ const ENGINE = process.env.ENGINE ?? 'h2'
 const BASE_URL = process.env.BASE_URL ?? 'http://localhost:5173'
 const DEMO = process.env.DEMO === '1'
 const [shardIndex, shardCount] = (process.env.SHARD ?? '0/1').split('/').map(Number)
-const FILTER = process.env.FILTER ? new RegExp(process.env.FILTER) : null
+// FILTER가 없으면 e2e/combos/focus.txt(있으면)의 정규식으로 고른다. 고친 것만 다시 돌려 볼 때 쓴다.
+const focusFile = new URL('./focus.txt', import.meta.url)
+const focus = process.env.FILTER ?? (existsSync(focusFile) ? readFileSync(focusFile, 'utf8').trim() : '')
+const FILTER = focus ? new RegExp(focus) : null
 const REPORT_DIR = process.env.REPORT_DIR ?? 'combo-report'
 const SETTLE_MS = 300
 mkdirSync(REPORT_DIR, { recursive: true })
@@ -136,7 +139,9 @@ async function settle() {
       (ms) => {
         const r = document.querySelector('section[aria-label="변화"]')
         const now = performance.now()
-        if (!r || r.getAttribute('aria-busy') !== 'false') {
+        // 계산 중이거나, 표가 나타나거나 사라지는 중(투명도가 1이 아님)이면 아직이다. 사라지는 표는 잠시 DOM에 남는다.
+        const moving = r && [...r.querySelectorAll('.live-table')].some((t) => getComputedStyle(t).opacity !== '1')
+        if (!r || r.getAttribute('aria-busy') !== 'false' || moving) {
           window.__sqlpBusyAt = now
           return false
         }
@@ -170,6 +175,8 @@ async function settle() {
 const ERROR_RE = /오류: |오류가 났습니다|오류를 냅니다|오류가 납니다|실행할 수 없습니다|확인할 수 없습니다|테이블 목록에 없는 이름|가져오지 못했습니다/
 const fmt = (n) => n.toLocaleString('ko-KR')
 const firstLine = (text) => text.split('\n').find((l) => ERROR_RE.test(l))?.trim() ?? ''
+/** 진단용: 변화 칸 글자 앞부분 */
+const brief = (snap) => snap.text.split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 6).join(' / ').slice(0, 220)
 
 function judge(c, snap, truth) {
   const problems = []
@@ -178,7 +185,7 @@ function judge(c, snap, truth) {
     if (!ERROR_RE.test(snap.text)) problems.push(`missed-error: DB는 거절(${truth.error.split('\n')[0].slice(0, 160)}) · 변화 칸: ${snap.hints[0] ?? snap.text.split('\n').slice(0, 2).join(' / ').slice(0, 160)}`)
     return problems
   }
-  if (snap.hints.length) problems.push(`hint: ${snap.hints[0]}`)
+  if (snap.hints.length) problems.push(`hint: ${snap.hints[0]} · 변화 칸: ${brief(snap)}`)
   if (ERROR_RE.test(snap.text)) problems.push(`canvas-error: ${firstLine(snap.text).slice(0, 240)}`)
   if (c.kind === 'dml') {
     const n = truth.updateCount
@@ -194,7 +201,9 @@ function judge(c, snap, truth) {
   const m = final.caption.match(/(?:전체 |· )([\d,]+)행/)
   const shownTotal = m ? Number(m[1].replace(/,/g, '')) : null
   if (shownTotal === null) problems.push(`caption: 행 수를 읽지 못함 "${final.caption}"`)
-  else if (truth.total >= 0 && shownTotal !== truth.total) problems.push(`total: 변화 칸 ${shownTotal}행 · DB ${truth.total}행`)
+  else if (truth.total >= 0 && shownTotal !== truth.total) {
+    problems.push(`total: 변화 칸 ${shownTotal}행 · DB ${truth.total}행 · 표 ${snap.finals.map((f) => `"${f.caption.slice(0, 60)}"`).join(', ')}`)
+  }
   if (final.rows.length > Math.max(truth.total, 0) || (truth.total > 0 && final.rows.length === 0)) {
     problems.push(`row-count: 보인 행 ${final.rows.length} · DB ${truth.total}행`)
   }
@@ -255,6 +264,7 @@ for (const [sig, rs] of [...groups].sort((a, b) => b[1].length - a[1].length)) {
   }
   lines.push('')
 }
+lines.push('## 문제 있는 문장 전체', ...bad.map((r) => `- ${r.id} :: ${r.problems.map((p) => p.slice(0, 200)).join(' || ')}`))
 const report = lines.join('\n')
 const name = `${ENGINE}${shardCount > 1 ? `-${shardIndex}` : ''}`
 writeFileSync(`${REPORT_DIR}/${name}.md`, report)
