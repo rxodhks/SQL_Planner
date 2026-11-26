@@ -43,24 +43,48 @@ public class SetOpService {
             throw new SqlEngineException("집합 연산은 SELECT가 둘 이상이어야 합니다");
         }
         SqlEngine engine = WithPrefixEngine.of(manager.current(), req.with());
-        String wholeSrc = "(" + FromChain.checkedSubquery(req.whole()) + "\n) \"SQLP_W\"";
+        String whole = FromChain.checkedSubquery(req.whole());
+        String wholeSrc = "(" + whole + "\n) \"SQLP_W\"";
         int resultRows = req.resultRows() == null ? RESULT_ROWS : Math.max(1, Math.min(req.resultRows(), SampleService.MAX_SUBQUERY_ROWS));
-        QueryResult result = engine.execute("SELECT \"SQLP_W\".* FROM " + wholeSrc, resultRows, SampleService.TIMEOUT_SECONDS);
-        long total = count(engine, wholeSrc);
-        List<String> wcols = result.columns();
+        SampleService.Whole w = SampleService.whole(engine, whole, resultRows);
+        List<String> wcols = w.result().columns();
+        // 같은 이름의 컬럼이 있어 감쌀 수 없으면, 가지의 행이 결과에 있는지는 결과 앞쪽 행과 견주어 정한다.
+        List<List<Object>> resultForMembership = null;
 
         List<Branch> branches = new ArrayList<>();
         for (String sql : req.branches()) {
-            String src = "(" + FromChain.checkedSubquery(sql) + "\n) \"SQLP_B\"";
-            List<String> bcols = engine.execute("SELECT \"SQLP_B\".* FROM " + src, 1, SampleService.TIMEOUT_SECONDS).columns();
+            String checked = FromChain.checkedSubquery(sql);
+            String src = "(" + checked + "\n) \"SQLP_B\"";
+            List<String> bcols;
+            boolean wrappable = true;
+            try {
+                bcols = engine.execute("SELECT \"SQLP_B\".* FROM " + src, 1, SampleService.TIMEOUT_SECONDS).columns();
+            } catch (dev.sqlvisual.engine.SqlTimeoutException e) {
+                throw e;
+            } catch (SqlEngineException e) {
+                bcols = engine.execute(checked, 1, SampleService.TIMEOUT_SECONDS).columns();
+                wrappable = false;
+            }
             if (bcols.size() != wcols.size()) {
                 throw new SqlEngineException("SELECT마다 컬럼 수가 같아야 합니다 (" + bcols.size() + "개와 " + wcols.size() + "개)");
             }
+            if (!wrappable || duplicated(wcols) || duplicated(bcols)) {
+                if (resultForMembership == null) {
+                    resultForMembership = engine.execute(whole, SampleService.COUNT_CAP, SampleService.TIMEOUT_SECONDS).rows();
+                }
+                QueryResult r = engine.execute(checked, BRANCH_ROWS, SampleService.TIMEOUT_SECONDS);
+                List<Boolean> inResult = new ArrayList<>();
+                for (List<Object> row : r.rows()) {
+                    inResult.add(contains(resultForMembership, row));
+                }
+                branches.add(new Branch(bcols, r.rows(), inResult, SampleService.countRows(engine, checked, bcols.size())));
+                continue;
+            }
             List<String> same = new ArrayList<>();
             for (int i = 0; i < bcols.size(); i++) {
-                String w = "\"SQLP_W\"." + JdbcEngine.quote(wcols.get(i));
+                String wc = "\"SQLP_W\"." + JdbcEngine.quote(wcols.get(i));
                 String b = "\"SQLP_B\"." + JdbcEngine.quote(bcols.get(i));
-                same.add("(" + w + " = " + b + " OR (" + w + " IS NULL AND " + b + " IS NULL))");
+                same.add("(" + wc + " = " + b + " OR (" + wc + " IS NULL AND " + b + " IS NULL))");
             }
             String in = "CASE WHEN EXISTS (SELECT 1 FROM " + wholeSrc + " WHERE " + String.join(" AND ", same)
                     + ") THEN 1 ELSE 0 END AS \"SQLP_IN\"";
@@ -74,7 +98,33 @@ public class SetOpService {
             }
             branches.add(new Branch(bcols, rows, inResult, count(engine, src)));
         }
-        return new SetOpSample(branches, wcols, result.rows(), total);
+        return new SetOpSample(branches, wcols, w.result().rows(), w.total());
+    }
+
+    private static boolean duplicated(List<String> names) {
+        return names.stream().map(n -> n.toUpperCase(java.util.Locale.ROOT)).distinct().count() < names.size();
+    }
+
+    /** 값이 같은 행이 있는지(숫자는 형식이 달라도 값으로, NULL은 NULL끼리 같게 본다) */
+    private static boolean contains(List<List<Object>> rows, List<Object> row) {
+        for (List<Object> r : rows) {
+            if (r.size() != row.size()) {
+                continue;
+            }
+            boolean same = true;
+            for (int i = 0; i < r.size() && same; i++) {
+                Object a = r.get(i);
+                Object b = row.get(i);
+                same = a == null ? b == null
+                        : b != null && (a instanceof Number x && b instanceof Number y
+                        ? new java.math.BigDecimal(x.toString()).compareTo(new java.math.BigDecimal(y.toString())) == 0
+                        : a.equals(b));
+            }
+            if (same) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static long count(SqlEngine engine, String source) {

@@ -123,7 +123,17 @@ public class GroupService {
             WhereGuard.check(req.having());
         }
         boolean ordered = req.orderBy() != null && !req.orderBy().isEmpty();
-        String order = ordered ? SampleService.orderClause(req.orderBy(), null) : null;
+        if (ordered) {
+            // 방향·NULLS를 검사하고 식마다 WHERE와 같은 검사를 거친다
+            SampleService.orderClause(req.orderBy(), null);
+        }
+        // 정렬 기준 식: 그룹마다 안쪽에서 열(SQLP_Kn)로 계산한다
+        List<String> orderExprs = new ArrayList<>();
+        if (ordered) {
+            for (SampleService.OrderItem item : req.orderBy()) {
+                orderExprs.add(expr(item.expr()));
+            }
+        }
         List<String> groupByRefs;
 
         SqlEngine engine = WithPrefixEngine.of(manager.current(), req.with());
@@ -164,44 +174,76 @@ public class GroupService {
             // DISTINCT의 ORDER BY는 SELECT 항목으로 정해지므로 함께 모아도 묶음이 늘지 않는다.
             groupByRefs = new ArrayList<>(keyRefs);
             groupByRefs.addAll(orderRefs);
-            order = ordered ? SampleService.orderClause(req.orderBy(), "\"SQLP_D\".") : null;
+            orderExprs = orderRefs;
         } else {
             for (String k : keys) {
                 keyRefs.add(expr(k));
             }
             groupByRefs = keyRefs;
         }
-        List<String> cols = new ArrayList<>();
+        // 그룹마다 사용자 식(기준·집계·HAVING·분석 함수·DISTINCT 항목·정렬 기준)을 먼저 열로 계산하고(안쪽),
+        // 그 열로 순서·중복·순위를 매긴다(바깥). 사용자 식에 분석 함수가 있어도 분석 함수 안에 분석 함수가 들어가지 않는다.
+        String gr = "\"SQLP_GR\".";
+        List<String> inner = new ArrayList<>();
         for (int i = 0; i < keys.size(); i++) {
-            cols.add(keyRefs.get(i) + " AS \"SQLP_K" + (i + 1) + "\"");
+            inner.add(keyRefs.get(i) + " AS \"SQLP_G" + (i + 1) + "\"");
         }
         for (int i = 0; i < aggregates.size(); i++) {
-            cols.add(expr(aggregates.get(i)) + " AS \"SQLP_A" + (i + 1) + "\"");
+            inner.add(expr(aggregates.get(i)) + " AS \"SQLP_A" + (i + 1) + "\"");
         }
-        cols.add("COUNT(*) AS \"SQLP_SIZE\"");
-        if (having) {
-            cols.add("CASE WHEN (" + req.having() + "\n) THEN 1 ELSE 0 END AS \"SQLP_KEEP\"");
-        }
-        cols.add("COUNT(*) OVER () AS \"SQLP_TOTAL\"");
-        String keepExpr = having ? "CASE WHEN (" + req.having() + "\n) THEN 1 ELSE 0 END" : "1";
-        String groupOrder = keys.isEmpty() ? "COUNT(*)"
-                : ordered ? order : "COUNT(*) DESC, " + String.join(", ", keyRefs);
+        inner.add("COUNT(*) AS \"SQLP_SIZE\"");
+        inner.add((having ? "CASE WHEN (" + req.having() + "\n) THEN 1 ELSE 0 END" : "1") + " AS \"SQLP_KEEP\"");
         for (int i = 0; i < windows.size(); i++) {
-            cols.add(expr(windows.get(i)) + " AS \"SQLP_W" + (i + 1) + "\"");
+            inner.add(expr(windows.get(i)) + " AS \"SQLP_W" + (i + 1) + "\"");
         }
-        boolean distinct = !distinctOn.isEmpty();
-        if (distinct) {
-            // 결과(SELECT 항목)가 같은 그룹 중 정렬 순서로 첫 그룹만 남는다. HAVING으로 빠진 그룹끼리는 따로 센다.
-            cols.add("ROW_NUMBER() OVER (PARTITION BY " + keepExpr + ", " + String.join(", ", distinctOn.stream().map(GroupService::expr).toList())
-                    + " ORDER BY " + groupOrder + ") AS \"SQLP_DN\"");
+        for (int i = 0; i < distinctOn.size(); i++) {
+            inner.add(expr(distinctOn.get(i)) + " AS \"SQLP_D" + (i + 1) + "\"");
         }
-        boolean ties = limit != null && Boolean.TRUE.equals(limit.ties());
-        if (ties) {
-            cols.add("RANK() OVER (PARTITION BY " + keepExpr + " ORDER BY " + groupOrder + ") AS \"SQLP_RANK\"");
+        for (int i = 0; i < orderExprs.size(); i++) {
+            inner.add(orderExprs.get(i) + " AS \"SQLP_K" + (i + 1) + "\"");
         }
         String groupBy = keys.isEmpty() ? "" : " GROUP BY " + String.join(", ", groupByRefs);
         String body = rowsFrom + groupBy;
-        StringBuilder groupSql = new StringBuilder("SELECT " + String.join(", ", cols) + body);
+        String groupsFrom = " FROM (SELECT " + String.join(", ", inner) + body + ") \"SQLP_GR\"";
+
+        String keepCol = gr + "\"SQLP_KEEP\"";
+        List<String> keyCols = new ArrayList<>();
+        for (int i = 0; i < keys.size(); i++) {
+            keyCols.add(gr + "\"SQLP_G" + (i + 1) + "\"");
+        }
+        String groupOrder = keys.isEmpty() ? gr + "\"SQLP_SIZE\""
+                : ordered ? SampleService.orderClause(req.orderBy(), gr)
+                : gr + "\"SQLP_SIZE\" DESC, " + String.join(", ", keyCols);
+        boolean distinct = !distinctOn.isEmpty();
+        // 결과(SELECT 항목)가 같은 그룹 중 정렬 순서로 첫 그룹만 남는다. HAVING으로 빠진 그룹끼리는 따로 센다.
+        List<String> distinctCols = new ArrayList<>();
+        for (int i = 0; i < distinctOn.size(); i++) {
+            distinctCols.add(gr + "\"SQLP_D" + (i + 1) + "\"");
+        }
+        String dn = distinct ? "ROW_NUMBER() OVER (PARTITION BY " + keepCol + ", " + String.join(", ", distinctCols)
+                + " ORDER BY " + groupOrder + ") AS \"SQLP_DN\"" : null;
+        boolean ties = limit != null && Boolean.TRUE.equals(limit.ties());
+
+        // 1) 그룹: 기준 값, 집계 값, 행 수, HAVING 판정, 전체 그룹 수, 분석 함수 값, 중복 순번, 순위
+        List<String> cols = new ArrayList<>(keyCols);
+        for (int i = 0; i < aggregates.size(); i++) {
+            cols.add(gr + "\"SQLP_A" + (i + 1) + "\"");
+        }
+        cols.add(gr + "\"SQLP_SIZE\"");
+        if (having) {
+            cols.add(keepCol);
+        }
+        cols.add("COUNT(*) OVER () AS \"SQLP_TOTAL\"");
+        for (int i = 0; i < windows.size(); i++) {
+            cols.add(gr + "\"SQLP_W" + (i + 1) + "\"");
+        }
+        if (distinct) {
+            cols.add(dn);
+        }
+        if (ties) {
+            cols.add("RANK() OVER (PARTITION BY " + keepCol + " ORDER BY " + groupOrder + ") AS \"SQLP_RANK\"");
+        }
+        StringBuilder groupSql = new StringBuilder("SELECT " + String.join(", ", cols) + groupsFrom);
         if (!keys.isEmpty()) {
             groupSql.append(" ORDER BY ").append(groupOrder);
         }
@@ -210,11 +252,8 @@ public class GroupService {
         // HAVING·DISTINCT를 거친 그룹 수: 행 개수 제한과 PERCENT의 기준
         Long survivors = null;
         if (having || distinct || limit != null) {
-            String inner = "SELECT " + keepExpr + " AS \"SQLP_KEEP\""
-                    + (distinct ? ", ROW_NUMBER() OVER (PARTITION BY " + keepExpr + ", "
-                    + String.join(", ", distinctOn.stream().map(GroupService::expr).toList()) + " ORDER BY " + groupOrder + ") AS \"SQLP_DN\"" : "")
-                    + body;
-            QueryResult c = engine.execute("SELECT COUNT(*) FROM (" + inner + ") \"SQLP_G\" WHERE \"SQLP_KEEP\" = 1"
+            String counted = "SELECT " + keepCol + " AS \"SQLP_KEEP\"" + (distinct ? ", " + dn : "") + groupsFrom;
+            QueryResult c = engine.execute("SELECT COUNT(*) FROM (" + counted + ") \"SQLP_G\" WHERE \"SQLP_KEEP\" = 1"
                     + (distinct ? " AND \"SQLP_DN\" = 1" : ""), 1, SampleService.TIMEOUT_SECONDS);
             survivors = ((Number) c.rows().get(0).get(0)).longValue();
         }
