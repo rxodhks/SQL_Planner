@@ -1435,6 +1435,12 @@ describe('ChangeCanvas: 최종 결과', () => {
     expect(screen.getByRole('table', { name: '최종 결과' })).toBeInTheDocument()
   })
 
+  it('실행하지 않는 문장도 DB가 해석해 보고 거절하면 그 오류를 보여 준다', () => {
+    const q = { state: 'query', keyword: 'SELECT', with: null, result: { sql: 'SELECT (INSERT INTO t VALUES (1))', complete: true, blocked: 'INSERT' } } as QueryShape
+    render(<ChangeCanvas shape={q} samples={{ ...none, parsed: { status: 'error', error: '실행하면 DB가 오류를 냅니다: ORA-00936: missing expression' } }} connected />)
+    expect(screen.getByText('실행하면 DB가 오류를 냅니다: ORA-00936: missing expression').className).toBe('live-error')
+  })
+
   it('틀린 쿼리는 DB 오류 문구', () => {
     show(select(table(ORDERS, 'o')), { ...none, base: ready(ordersSample), result: { status: 'error', error: 'ORA-00904: "NOPE": invalid identifier' } })
     expect(screen.getByText('SQL 오류: ORA-00904: "NOPE": invalid identifier')).toBeInTheDocument()

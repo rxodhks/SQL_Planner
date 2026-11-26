@@ -803,12 +803,19 @@ describe('useSamples: WITH, 집합 연산, 분석 함수, ROLLUP', () => {
     expect(result.current.pending).toBe(false)
   })
 
-  it('데이터를 바꿀 수 있는 단어가 있으면 다 쓰지 않은 문장도 묻지 않는다', async () => {
-    const shape = { state: 'query', keyword: 'SELECT', with: null, result: { sql: 'SELECT seq.NEXTVAL FROM', complete: false, blocked: 'NEXTVAL' } } as QueryShape
-    renderHook(() => useSamples(shape, true, 0))
+  it('데이터를 바꿀 수 있는 단어가 있으면 실행하지 않고, 입력이 멈추면 DB에 해석만 시킨다', async () => {
+    vi.mocked(api.parseSql).mockRejectedValue(new Error('실행하면 DB가 오류를 냅니다: ORA-00936: missing expression'))
+    const sql = 'SELECT * FROM orders WHERE order_id = (INSERT INTO t VALUES (1))'
+    const shape = { state: 'query', keyword: 'SELECT', with: null, result: { sql, complete: true, blocked: 'INSERT' } } as QueryShape
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.parseSql).not.toHaveBeenCalled()
     act(() => vi.advanceTimersByTime(JUDGE_DELAY_MS))
     await flush()
     expect(api.sampleSubquery).not.toHaveBeenCalled()
+    expect(api.parseSql).toHaveBeenCalledWith(sql)
+    expect(result.current.parsed).toEqual({ status: 'error', error: '실행하면 DB가 오류를 냅니다: ORA-00936: missing expression' })
   })
 
   it('pending: 물을 것이 없거나 꺼져 있으면 false', () => {
@@ -963,6 +970,19 @@ describe('useSamples: 계층 쿼리', () => {
     )
     expect(result.current.hierarchy).toEqual({ status: 'ready', data: { columns: ['SQLP_LEVEL', 'ORDER_ID'], rows: [[1, 1]], total: 7 } })
     expect(result.current.hierarchyStats).toMatchObject({ status: 'ready' })
+  })
+
+  it('LEVEL·SYS_CONNECT_BY_PATH 같은 SELECT 식은 대표 행으로 따로 계산하지 않는다(CONNECT BY 없이는 DB가 거절)', async () => {
+    vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: ['X'], rows: [], total: 0 })
+    const output = {
+      items: [{ expr: "SYS_CONNECT_BY_PATH(o.order_id, '/')", label: 'P', computed: true }],
+      complete: true, blocked: null, unsupported: null, call: 'o', joinCall: null, scalarSubquery: false, window: null,
+    }
+    const { result } = renderHook(() => useSamples({ ...hier(true), output } as QueryShape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(result.current.projected.status).toBe('idle')
+    expect(api.sampleTable).not.toHaveBeenCalledWith('ORDERS', expect.objectContaining({ select: expect.anything() }))
   })
 
   it('쓰는 중이면 묻지 않는다', async () => {

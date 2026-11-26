@@ -549,6 +549,12 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
         ) : (
           <>
             {body(shape, samples, onExample, onChunk)}
+            {/* 데이터를 바꿀 수 있는 단어가 있어 실행하지 않은 문장도 DB가 해석해 보고 거절했으면 그 오류 */}
+            {samples.parsed?.status === 'error' && (
+              <div className="live-status">
+                <p className="live-error">{samples.parsed.error}</p>
+              </div>
+            )}
             {statement && <Rehearse key={statement} shape={shape} statement={statement} plsql={plsql} tables={tables} />}
           </>
         )}

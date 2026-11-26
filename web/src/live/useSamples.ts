@@ -4,6 +4,7 @@ import {
   previewConstraint,
   previewInsertMulti,
   previewMerge,
+  parseSql,
   previewDml,
   sampleGroup,
   sampleJoin,
@@ -88,6 +89,8 @@ export type Samples = {
   change: Load<MergePreview | InsertMultiPreview>
   /** 지금 SQL에 필요한 값을 아직 다 받지 못했으면 true(입력이 멈추길 기다리는 동안 포함). 오류도 받은 것으로 친다. */
   pending?: boolean
+  /** 데이터를 바꿀 수 있는 단어가 있어 실행하지 않는 문장: DB가 해석만 해 본 결과(거절하면 오류) */
+  parsed?: Load<{ ok: boolean }>
 }
 
 type Request = (
@@ -103,6 +106,7 @@ type Request = (
   | { key: string; kind: 'constraint'; constraint: ConstraintRequest }
   | { key: string; kind: 'merge'; merge: MergeRequest }
   | { key: string; kind: 'insertMulti'; insertMulti: InsertMultiRequest }
+  | { key: string; kind: 'parse'; sql: string }
 ) & { chunk?: number; /** 다 쓰지 않은 것 같은 문장의 판정: 입력이 더 오래 멈춘 뒤(JUDGE_DELAY_MS) 묻는다 */ slow?: boolean }
 
 /** 지금 화면에 필요한 요청들. 키에 version을 넣어 데이터가 바뀌면 새로 묻는다. */
@@ -121,6 +125,7 @@ type Wanted = {
   result?: Request
   hierarchy?: Request
   hierarchyStats?: Request
+  parsed?: Request
   ddl?: Request
   change?: Request
 }
@@ -282,15 +287,21 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
     const head = headOf(r)
     return { key: `${version}␟result␟${withText ?? ''}␟${r.sql}`, kind: 'result', sql: r.sql, with: withText, ...(head ? { head } : {}) }
   }
+  // 데이터를 바꿀 수 있는 단어가 있어 실행하지 않는 문장: 입력이 멈추면 DB에 해석만 시킨다(틀렸으면 그 오류)
+  const parsedOf = (r: ResultShape | null, withText: string | null): Request | undefined => {
+    if (!r || !r.blocked || !r.sql.trim()) return undefined
+    const sql = withText ? `${withText}\n${r.sql}` : r.sql
+    return { key: `${version}␟parse␟${sql}`, kind: 'parse', sql, slow: true }
+  }
   if (shape.state === 'setop') {
-    if (shape.blocked) return {}
+    if (shape.blocked) return { parsed: parsedOf({ ...shape.result, blocked: shape.blocked }, shape.with) }
     if (!shape.complete) return { result: resultOf({ ...shape.result, complete: false }, shape.with) }
     const setop: SetOpRequest = { ...(shape.with ? { with: shape.with } : {}), branches: shape.branches.map((b) => b.sql), whole: shape.whole }
     return { setop: { key: `${version}␟setop␟${JSON.stringify(setop)}`, kind: 'setop', setop } }
   }
-  if (shape.state === 'query') return { result: resultOf(shape.result, shape.with) }
+  if (shape.state === 'query') return { result: resultOf(shape.result, shape.with), parsed: parsedOf(shape.result, shape.with) }
   if (shape.state !== 'select') return {}
-  const out: Wanted = { result: resultOf(shape.result, shape.with) }
+  const out: Wanted = { result: resultOf(shape.result, shape.with), parsed: parsedOf(shape.result, shape.with) }
   const h = shape.hierarchy
   if (h && h.complete && !h.blocked && h.sql) {
     const w = shape.with
@@ -409,7 +420,10 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       windowOrder: sel.window.order,
     }
     out.windowed = { key: `${version}␟window␟${JSON.stringify(win)}`, kind: 'window', window: win }
-  } else if (!lim && sel && selReady && !sel.unsupported && !sel.window && sel.items.some((i) => i.computed) && rowsSettled && base.kind === 'table') {
+  } else if (
+    // 계층 쿼리의 SELECT 식(LEVEL·SYS_CONNECT_BY_PATH 등)은 CONNECT BY 없이 계산할 수 없다. 값은 계층 표에서 본다.
+    !lim && !shape.hierarchy && sel && selReady && !sel.unsupported && !sel.window && sel.items.some((i) => i.computed) && rowsSettled && base.kind === 'table'
+  ) {
     if (!j) {
       const filter: SampleFilter = {
         ...(whereReady ? { where: w!.text } : {}),
@@ -506,11 +520,11 @@ export function useSamples(
   /** 최종 결과를 펼쳐 볼 행 수. null이면 처음대로(앞의 몇 행만) 묻는다. */
   resultRows: number | null = null,
 ): Samples {
-  type Any = TableSample | JoinSample | GroupSample | DmlPreview | LimitSample | SetOpSample | WindowSample | SubquerySample | AddColumnPreview | ConstraintPreview | MergePreview | InsertMultiPreview
+  type Any = { ok: boolean } | TableSample | JoinSample | GroupSample | DmlPreview | LimitSample | SetOpSample | WindowSample | SubquerySample | AddColumnPreview | ConstraintPreview | MergePreview | InsertMultiPreview
   const [cache, setCache] = useState<ReadonlyMap<string, Load<Any>>>(() => new Map())
   const inflight = useRef(new Set<string>())
   const wanted = withResultRows(withChunk(requestsFor(shape, version), chunk), resultRows)
-  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result, wanted.hierarchy, wanted.hierarchyStats, wanted.ddl, wanted.change].filter(
+  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result, wanted.hierarchy, wanted.hierarchyStats, wanted.parsed, wanted.ddl, wanted.change].filter(
     (r): r is Request => !!r,
   )
   const missing = keys.filter((r) => !cache.has(r.key))
@@ -523,7 +537,9 @@ export function useSamples(
         if (inflight.current.has(r.key)) continue
         inflight.current.add(r.key)
         const promise: Promise<Any> =
-          r.kind === 'result'
+          r.kind === 'parse'
+            ? parseSql(r.sql)
+            : r.kind === 'result'
             ? r.chunk !== undefined && r.head
               ? sampleSubquery(r.sql, r.with, r.rows ?? undefined, { index: r.chunk, head: r.head })
               : r.rows
@@ -602,6 +618,7 @@ export function useSamples(
     hierarchyStats: read<SubquerySample>(wanted.hierarchyStats),
     ddl: read<AddColumnPreview | ConstraintPreview>(wanted.ddl),
     change: read<MergePreview | InsertMultiPreview>(wanted.change),
+    parsed: read<{ ok: boolean }>(wanted.parsed),
     pending: enabled && missing.length > 0,
   }
 }

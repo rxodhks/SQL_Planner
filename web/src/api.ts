@@ -302,6 +302,8 @@ export type DmlPreview = {
 }
 
 export const previewDml = (request: DmlPreviewRequest) => call<DmlPreview>('/api/preview/dml', 'POST', request)
+/** 실행하지 않고 DB가 해석만 해 본다. 거절하면 그 DB 오류로 실패한다. */
+export const parseSql = (sql: string) => call<{ ok: boolean }>('/api/preview/parse', 'POST', { sql })
 
 /** ALTER TABLE … ADD 컬럼: 기존 행(앞쪽)과 새 컬럼에 들어갈 값(DEFAULT가 없으면 null) */
 export type AddColumnPreview = { table: string; columns: string[]; rows: CellValue[][]; value: CellValue; total: number }

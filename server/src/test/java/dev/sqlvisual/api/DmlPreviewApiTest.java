@@ -149,6 +149,28 @@ class DmlPreviewApiTest {
     }
 
     @Test
+    void parseOnlyTellsWhetherTheDatabaseAcceptsAStatementWithoutRunningIt() throws Exception {
+        var parse = (java.util.function.Function<String, ResultActions>) sql -> {
+            try {
+                return mvc.perform(post("/api/preview/parse").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sql\":" + new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(sql) + "}"));
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        };
+        // 데이터를 바꾸는 단어가 든 SELECT: 실행하지 않고 해석만 한다
+        parse.apply("SELECT * FROM S_ORDERS WHERE ORDER_NO = (INSERT INTO S_ORDERS VALUES (9, 'x'))")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", org.hamcrest.Matchers.startsWith("실행하면 DB가 오류를 냅니다: ")));
+        parse.apply("DELETE FROM S_ORDERS").andExpect(status().isOk());
+        assertThat(count()).isEqualTo(7);
+        // 구조를 바꾸는 문장은 해석도 하지 않는다(오라클은 해석만 해도 실행된다)
+        parse.apply("DROP TABLE S_ORDERS").andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("해석해 볼 문장은 조회나 INSERT, UPDATE, DELETE, MERGE여야 합니다"));
+        assertThat(count()).isEqualTo(7);
+    }
+
+    @Test
     void deleteShowsTheRowsTheConditionPicks() throws Exception {
         String b = body("{\"kind\":\"DELETE\",\"table\":\"S_ORDERS\",\"alias\":\"o\",\"where\":\"o.ORDER_NO > 5\"}");
         assertThat(JsonPath.<List<String>>read(b, "$.columns")).containsExactly("ORDER_NO", "CUSTOMER_ID");

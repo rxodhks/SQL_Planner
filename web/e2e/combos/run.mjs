@@ -191,9 +191,11 @@ function judge(c, snap, truth) {
     const n = truth.updateCount
     // MERGE·INSERT ALL은 부분마다 센다(짝이 맞는 1행은 바뀌고, 짝이 없는 1행은 새로 들어갑니다): 그 합도 본다
     const parts = [...snap.text.matchAll(/([\d,]+)행(?:은|이)/g)].map((m) => Number(m[1].replace(/,/g, '')))
+    // INSERT ALL: "… 넣습니다 — CB_DEPT 1행, CB_DEPT 1행." 표마다 들어가는 수의 합
+    const perTable = [...snap.text.matchAll(/—([^.\n]*)/g)].map((m) => [...m[1].matchAll(/([\d,]+)행/g)].reduce((a, x) => a + Number(x[1].replace(/,/g, '')), 0))
     const ok = n === 0
       ? /바뀌는 것이 없습니다|0행/.test(snap.text)
-      : snap.text.includes(`${fmt(n)}행`) || parts.reduce((a, b) => a + b, 0) === n
+      : snap.text.includes(`${fmt(n)}행`) || parts.reduce((a, b) => a + b, 0) === n || perTable.includes(n)
     if (!ok) problems.push(`dml-count: DB ${n}행 · 변화 칸: ${snap.text.split('\n').filter(Boolean).slice(-2).join(' / ').slice(0, 200)}`)
     return problems
   }

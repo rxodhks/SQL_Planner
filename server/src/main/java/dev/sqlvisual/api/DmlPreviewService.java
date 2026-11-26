@@ -164,15 +164,23 @@ public class DmlPreviewService {
     /** 하나씩 확인해 볼 VALUES 행의 최대 수 */
     static final int CHECK_ROWS = 200;
     private static final java.util.regex.Pattern DML_START =
-            java.util.regex.Pattern.compile("^(?:\\s|--[^\\n]*\\n|/\\*.*?\\*/)*(INSERT|UPDATE|DELETE|MERGE)\\b",
+            java.util.regex.Pattern.compile("^(?:\\s|--[^\\n]*\\n|/\\*.*?\\*/)*(?:(INSERT|UPDATE|DELETE|MERGE|SELECT|WITH|VALUES)\\b|\\()",
                     java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL);
 
     /**
      * 쓴 문장을 DB가 실행하지 않고 해석만 해 본다(문법, 이름, 이 DB가 지원하는 문장인지). 틀렸으면 그 DB 오류를 알린다.
-     * 오라클은 해석만 해도 구조를 바꾸는 문장(DDL)이 실행되므로 INSERT·UPDATE·DELETE·MERGE만 받는다.
+     * 오라클은 해석만 해도 구조를 바꾸는 문장(DDL)이 실행되므로 조회와 INSERT·UPDATE·DELETE·MERGE만 받는다.
      */
     static void parse(SqlEngine engine, String sql) {
+        parse(engine, sql, false);
+    }
+
+    /** required: 문장이 비었으면 알린다(해석만 해 보는 요청) */
+    static void parse(SqlEngine engine, String sql, boolean required) {
         if (sql == null || sql.isBlank()) {
+            if (required) {
+                throw new SqlEngineException("해석해 볼 문장이 없습니다");
+            }
             return;
         }
         String text = sql.strip();
@@ -180,7 +188,7 @@ public class DmlPreviewService {
             text = text.substring(0, text.length() - 1).strip();
         }
         if (!DML_START.matcher(text).find()) {
-            throw new SqlEngineException("해석해 볼 문장은 INSERT, UPDATE, DELETE, MERGE여야 합니다");
+            throw new SqlEngineException("해석해 볼 문장은 조회나 INSERT, UPDATE, DELETE, MERGE여야 합니다");
         }
         try {
             engine.parseOnly(text);

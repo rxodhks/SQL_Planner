@@ -192,7 +192,9 @@ public class GroupService {
         for (int i = 0; i < aggregates.size(); i++) {
             inner.add(expr(aggregates.get(i)) + " AS \"SQLP_A" + (i + 1) + "\"");
         }
-        inner.add("COUNT(*) AS \"SQLP_SIZE\"");
+        // 오라클은 안쪽에 같은 COUNT(*)가 둘 있고 바깥에 COUNT(*) OVER ()가 있으면 값을 NULL이나 엉뚱한 수로 돌려준다
+        // (집계 식에 COUNT(*)를 쓴 사용자 문장과 함께 확인함). 그룹의 행 수는 다른 식(SUM(1))으로 센다.
+        inner.add("COALESCE(SUM(1), 0) AS \"SQLP_SIZE\"");
         inner.add((having ? "CASE WHEN (" + req.having() + "\n) THEN 1 ELSE 0 END" : "1") + " AS \"SQLP_KEEP\"");
         for (int i = 0; i < windows.size(); i++) {
             inner.add(expr(windows.get(i)) + " AS \"SQLP_W" + (i + 1) + "\"");
@@ -234,7 +236,7 @@ public class GroupService {
         if (having) {
             cols.add(keepCol);
         }
-        cols.add("COUNT(*) OVER () AS \"SQLP_TOTAL\"");
+        cols.add("SUM(1) OVER () AS \"SQLP_TOTAL\"");
         for (int i = 0; i < windows.size(); i++) {
             cols.add(gr + "\"SQLP_W" + (i + 1) + "\"");
         }
