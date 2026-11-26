@@ -72,12 +72,7 @@ public class SetOpService {
                 if (resultForMembership == null) {
                     resultForMembership = engine.execute(whole, SampleService.COUNT_CAP, SampleService.TIMEOUT_SECONDS).rows();
                 }
-                QueryResult r = engine.execute(checked, BRANCH_ROWS, SampleService.TIMEOUT_SECONDS);
-                List<Boolean> inResult = new ArrayList<>();
-                for (List<Object> row : r.rows()) {
-                    inResult.add(contains(resultForMembership, row));
-                }
-                branches.add(new Branch(bcols, r.rows(), inResult, SampleService.countRows(engine, checked, bcols.size())));
+                branches.add(compared(engine, checked, bcols, resultForMembership));
                 continue;
             }
             List<String> same = new ArrayList<>();
@@ -88,8 +83,19 @@ public class SetOpService {
             }
             String in = "CASE WHEN EXISTS (SELECT 1 FROM " + wholeSrc + " WHERE " + String.join(" AND ", same)
                     + ") THEN 1 ELSE 0 END AS \"SQLP_IN\"";
-            QueryResult r = engine.execute("SELECT \"SQLP_B\".*, " + in + " FROM " + src, BRANCH_ROWS,
-                    SampleService.TIMEOUT_SECONDS);
+            QueryResult r;
+            try {
+                r = engine.execute("SELECT \"SQLP_B\".*, " + in + " FROM " + src, BRANCH_ROWS, SampleService.TIMEOUT_SECONDS);
+            } catch (dev.sqlvisual.engine.SqlTimeoutException e) {
+                throw e;
+            } catch (SqlEngineException e) {
+                // 가지와 결과의 타입이 달라 DB가 견주지 못하면(DuckDB: 글자 UNION 날짜) 결과 행과 직접 견준다.
+                if (resultForMembership == null) {
+                    resultForMembership = engine.execute(whole, SampleService.COUNT_CAP, SampleService.TIMEOUT_SECONDS).rows();
+                }
+                branches.add(compared(engine, checked, bcols, resultForMembership));
+                continue;
+            }
             List<List<Object>> rows = new ArrayList<>();
             List<Boolean> inResult = new ArrayList<>();
             for (List<Object> row : r.rows()) {
@@ -99,6 +105,16 @@ public class SetOpService {
             branches.add(new Branch(bcols, rows, inResult, count(engine, src)));
         }
         return new SetOpSample(branches, wcols, w.result().rows(), w.total());
+    }
+
+    /** 가지의 앞쪽 행이 결과 행에 있는지 서버에서 견준다 */
+    private static Branch compared(SqlEngine engine, String checked, List<String> bcols, List<List<Object>> result) {
+        QueryResult r = engine.execute(checked, BRANCH_ROWS, SampleService.TIMEOUT_SECONDS);
+        List<Boolean> inResult = new ArrayList<>();
+        for (List<Object> row : r.rows()) {
+            inResult.add(contains(result, row));
+        }
+        return new Branch(bcols, r.rows(), inResult, SampleService.countRows(engine, checked, bcols.size()));
     }
 
     private static boolean duplicated(List<String> names) {
@@ -115,10 +131,11 @@ public class SetOpService {
             for (int i = 0; i < r.size() && same; i++) {
                 Object a = r.get(i);
                 Object b = row.get(i);
+                // 숫자는 값으로, 나머지는 같은 값이거나 글자로 바꿔 같으면(결과 열이 글자로 바뀐 날짜 등) 같다고 본다.
                 same = a == null ? b == null
                         : b != null && (a instanceof Number x && b instanceof Number y
                         ? new java.math.BigDecimal(x.toString()).compareTo(new java.math.BigDecimal(y.toString())) == 0
-                        : a.equals(b));
+                        : a.equals(b) || a.toString().equals(b.toString()));
             }
             if (same) {
                 return true;

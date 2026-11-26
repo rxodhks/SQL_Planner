@@ -183,6 +183,14 @@ class GroupApiTest {
     }
 
     @Test
+    void aggregatesWithoutGroupByIgnoreOrderByBecauseThereIsOneRow() throws Exception {
+        // SELECT COUNT(*) FROM S_ORDERS o ORDER BY o.ORDER_NO: DB는 한 행이라 정렬을 무시하고 받아들인다
+        String b = body("{" + ORDERS + ",\"groupBy\":[],\"aggregates\":[\"COUNT(*)\"],\"orderBy\":[{\"expr\":\"o.ORDER_NO * -1\"}]}");
+        assertThat(JsonPath.<Integer>read(b, "$.totalGroups")).as(b).isEqualTo(1);
+        assertThat(num(groups(b).get(0).get("size"))).as(b).isEqualTo(7);
+    }
+
+    @Test
     void aWindowFunctionCannotBeAGroupByKeyWithAggregates() throws Exception {
         call("{" + ORDERS + ",\"groupBy\":[\"ROW_NUMBER() OVER (ORDER BY o.ORDER_NO)\"],\"aggregates\":[\"COUNT(*)\"]}")
                 .andExpect(status().isBadRequest())

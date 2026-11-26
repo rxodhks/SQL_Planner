@@ -189,11 +189,16 @@ function judge(c, snap, truth) {
   if (ERROR_RE.test(snap.text)) problems.push(`canvas-error: ${firstLine(snap.text).slice(0, 240)}`)
   if (c.kind === 'dml') {
     const n = truth.updateCount
-    const ok = n === 0 ? /바뀌는 것이 없습니다|0행/.test(snap.text) : snap.text.includes(`${fmt(n)}행`)
+    // MERGE·INSERT ALL은 부분마다 센다(짝이 맞는 1행은 바뀌고, 짝이 없는 1행은 새로 들어갑니다): 그 합도 본다
+    const parts = [...snap.text.matchAll(/([\d,]+)행(?:은|이)/g)].map((m) => Number(m[1].replace(/,/g, '')))
+    const ok = n === 0
+      ? /바뀌는 것이 없습니다|0행/.test(snap.text)
+      : snap.text.includes(`${fmt(n)}행`) || parts.reduce((a, b) => a + b, 0) === n
     if (!ok) problems.push(`dml-count: DB ${n}행 · 변화 칸: ${snap.text.split('\n').filter(Boolean).slice(-2).join(' / ').slice(0, 200)}`)
     return problems
   }
   const final = snap.finals[0]
+  if (c.nondet) return final || problems.length ? problems : [...problems, `no-final-result: 표 ${snap.tables}개 · ${brief(snap)}`]
   if (!final) {
     if (!problems.length) problems.push(`no-final-result: 표 ${snap.tables}개 · ${snap.text.split('\n').filter(Boolean).slice(0, 2).join(' / ').slice(0, 160)}`)
     return problems

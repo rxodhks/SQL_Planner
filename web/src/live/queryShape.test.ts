@@ -23,6 +23,24 @@ describe('readShape: 입력 상태표', () => {
     expect(read('SELECT *')).toEqual({ state: 'empty' })
   })
 
+  it('FROM 없이 값·함수만 고른 SELECT는 최종 결과를 DB에 묻는다(H2·DuckDB는 실행, 오라클은 DB가 오류를 낸다)', () => {
+    for (const sql of [
+      "SELECT 1 + 1 AS two, 'a' || 'b' AS ab",
+      'SELECT CURRENT_DATE',
+      "SELECT UPPER('x') AS u, CASE WHEN 1 = 1 THEN 'y' ELSE NULL END",
+      'SELECT 1.25e2, -3',
+      'SELECT (SELECT COUNT(*) FROM orders) AS n',
+    ]) {
+      expect(read(sql), sql).toEqual({ state: 'query', keyword: 'SELECT', with: null, result: { sql, complete: true, blocked: null } })
+    }
+  })
+
+  it('FROM 없이 컬럼 이름 같은 것을 쓰면 아직 FROM을 쓰는 중으로 본다', () => {
+    for (const sql of ['SELECT name', 'SELECT o.amount * 2', 'SELECT UPPER(name)', 'SELECT 1, "Name"', 'SELECT 1 +']) {
+      expect(read(sql).state, sql).not.toBe('query')
+    }
+  })
+
   it('FROM만 쓰면 기준 테이블 자리가 기다린다', () => {
     expect(base('SELECT * FROM ').base).toEqual({ kind: 'waiting' })
   })
@@ -478,6 +496,13 @@ describe('readShape: GROUP BY', () => {
     expect(group('SELECT COUNT(*), MAX(amount) FROM orders')).toMatchObject({ keys: [], aggregates: ['COUNT(*)', 'MAX(amount)'], implicit: true, complete: true })
   })
 
+  it('이름 붙인 창(OVER w … WINDOW w AS (…))도 분석 함수다: 집계로 묶지 않고, 값은 최종 결과 표에서', () => {
+    const s = base('SELECT id, SUM(id) OVER w AS run FROM sales WINDOW w AS (ORDER BY id)')
+    expect(s.group).toBeNull()
+    expect(s.output?.unsupported).toBe('WINDOW로 이름 붙인 분석 함수는 DB가 실행한 최종 결과 표에서 값을 보여 줍니다')
+    expect(s.result?.complete).toBe(true)
+  })
+
   it('분석 함수(OVER)는 집계가 아니다', () => {
     expect(group('SELECT COUNT(*) OVER () AS n FROM orders')).toBeNull()
   })
@@ -520,6 +545,7 @@ describe('readShape: 데이터 변경(INSERT·UPDATE·DELETE)', () => {
   it('DELETE: 테이블, 별칭, 조건', () => {
     expect(dml('DELETE FROM orders o WHERE o.amount > 100')).toEqual({
       state: 'dml',
+      sql: 'DELETE FROM orders o WHERE o.amount > 100',
       kind: 'DELETE',
       table: { kind: 'table', table: ORDERS, alias: 'o' },
       call: 'o',
@@ -1044,6 +1070,13 @@ describe('readShape: 집합 연산', () => {
     if (s.state !== 'setop') throw new Error(`setop이 아님: ${s.state}`)
     return s
   }
+
+  it('FROM 없이 값만 고른 가지(UNION ALL SELECT 99)도 완성된 가지다', () => {
+    const s = setop('SELECT customer_id FROM orders UNION ALL SELECT 99')
+    expect(s.branches.map((b) => b.complete)).toEqual([true, true])
+    expect(s.complete).toBe(true)
+    expect(setop('SELECT customer_id FROM orders UNION ALL SELECT name').branches[1].complete).toBe(false)
+  })
 
   it('가지와 연산을 나눈다. 마지막 ORDER BY는 전체에 걸린다', () => {
     const s = setop('SELECT customer_id FROM orders UNION ALL SELECT customer_id FROM customers ORDER BY 1')

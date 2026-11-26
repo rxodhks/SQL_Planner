@@ -128,6 +128,8 @@ export type DmlShape = {
   select: string | null
   complete: boolean
   blocked: string | null
+  /** 쓴 문장 그대로(DB가 실행하지 않고 해석만 해 본다) */
+  sql?: string
 }
 
 /** SELECT 결과 컬럼 하나. expr는 DB에 보낼 식(*는 컬럼으로 펼친 것), label은 결과에서의 이름. */
@@ -830,6 +832,25 @@ function readWith(ts: Tok[]): { names: string[]; next: number } | null {
   }
 }
 
+/** FROM 없는 SELECT에서 컬럼이 아닌 단어(키워드·값·인자 없는 함수) */
+const NO_FROM_WORDS = new Set([
+  'CASE', 'WHEN', 'THEN', 'ELSE', 'END', 'AND', 'OR', 'NOT', 'IS', 'NULL', 'IN', 'BETWEEN', 'LIKE', 'ESCAPE', 'TRUE', 'FALSE',
+  'SYSDATE', 'SYSTIMESTAMP', 'CURRENT_DATE', 'CURRENT_TIMESTAMP', 'CURRENT_TIME', 'LOCALTIMESTAMP', 'LOCALTIME', 'USER',
+  'CURRENT_USER', 'INTERVAL', 'DATE', 'TIMESTAMP', 'DAY', 'MONTH', 'YEAR', 'HOUR', 'MINUTE', 'SECOND', 'TO', 'AS', 'DISTINCT',
+])
+
+/** 식에 컬럼으로 읽힐 이름이 없는지(문자열·서브쿼리 속은 보지 않는다. 이름 뒤에 (가 오면 함수) */
+function constantOnly(code: string): boolean {
+  const text = code.replace(/'(?:[^']|'')*'?/g, "''")
+  if (text.includes('"')) return false
+  for (const m of text.matchAll(/(?<![\w.$#])[A-Za-z_][A-Za-z0-9_$#]*/g)) {
+    const after = text.slice((m.index ?? 0) + m[0].length).trimStart()
+    if (after.startsWith('(')) continue
+    if (!NO_FROM_WORDS.has(m[0].toUpperCase())) return false
+  }
+  return true
+}
+
 /** 문장 전체를 최종 결과로 실행할 수 있는지. FROM 뒤에 무언가 있어야 하고 끝이 쓰는 중이 아니어야 한다. */
 /** SELECT 말고도 행을 돌려주는 조회의 첫 단어 */
 const QUERY_STARTS = new Set(['VALUES', 'PIVOT', 'UNPIVOT', 'FROM'])
@@ -900,7 +921,10 @@ function readSetOp(doc: string, ts: Tok[], withText: string | null): QueryShape 
   const branches: SetBranch[] = pieces.map((p) => {
     const sql = p.length ? sliceText(doc, p) : ''
     const fromAt = p.findIndex((_, k) => wordAt(p, k) === 'FROM')
-    const complete = p.length > 0 && wordAt(p, 0) === 'SELECT' && fromAt > 1 && fromAt < p.length - 1 && looksComplete(p)
+    const complete =
+      p.length > 0 && wordAt(p, 0) === 'SELECT' && looksComplete(p) &&
+      // FROM 없이 값·함수만 고른 가지(SELECT 99)도 완성된 가지다
+      (fromAt > 1 ? fromAt < p.length - 1 : fromAt < 0 && p.length > 1 && readSelectItems(doc, p.slice(1)).every((it) => it.ts.length > 0 && constantOnly(it.code)))
     return { sql, complete }
   })
   const whole = sliceText(doc, ts)
@@ -986,7 +1010,16 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
     const w = word(ts[k])
     if (w && ROW_CLAUSES[w]) noteOnce(later(ROW_CLAUSES[w]))
   }
-  if (fromIdx < 0) return { state: 'empty' }
+  if (fromIdx < 0) {
+    // FROM 없이 값·함수만 고른 SELECT(SELECT 1 + 1)는 그대로 실행할 수 있는 문장이다(DB가 판정한다).
+    // 컬럼 이름 같은 것이 있으면 아직 FROM을 쓰는 중으로 본다.
+    const items = readSelectItems(doc, ts.slice(1))
+    if (items.length > 0 && items.every((it) => it.ts.length > 0 && constantOnly(it.code)) && looksComplete(ts)) {
+      const sql = sliceText(doc, ts)
+      return { state: 'query', keyword: 'SELECT', with: withText, result: { sql, complete: true, blocked: blockedWord(sql) } }
+    }
+    return { state: 'empty' }
+  }
 
   const baseRead = readTable(doc, ts, fromIdx + 1, tables, ctx, true)
   noteOnce(baseRead.note)
@@ -1476,7 +1509,11 @@ function readOutput(
   const text = sliceText(doc, listTs)
   const pieces = splitTop(listTs)
   const code = items.map((it) => it.code).join(', ')
-  const unsupported = /\bROWNUM\b/i.test(code) ? 'ROWNUM 컬럼은 DB가 실행한 최종 결과 표에서 값을 보여 줍니다' : null
+  const unsupported = /\bROWNUM\b/i.test(code)
+    ? 'ROWNUM 컬럼은 DB가 실행한 최종 결과 표에서 값을 보여 줍니다'
+    : /\bOVER\s+(?!\()[\p{L}_"]/iu.test(code)
+      ? 'WINDOW로 이름 붙인 분석 함수는 DB가 실행한 최종 결과 표에서 값을 보여 줍니다'
+      : null
   let window: WindowShape | null = null
   for (const [n, it] of items.entries()) {
     const w = readWindow(doc, it.ts)
@@ -1636,7 +1673,8 @@ const AGGREGATE = /\b(?:COUNT|SUM|AVG|MIN|MAX|LISTAGG|STDDEV|VARIANCE|MEDIAN|COL
 /** 집계 함수를 쓴 SELECT 항목. OVER가 붙은 분석 함수는 아니다. */
 function isAggregate(item: SelectItem): boolean {
   const code = item.code.replace(/'(?:[^']|'')*'?/g, "''")
-  return AGGREGATE.test(code) && !/\bOVER\s*\(/i.test(code)
+  // OVER (…)이든 이름 붙인 창(OVER w)이든 분석 함수는 집계가 아니다
+  return AGGREGATE.test(code) && !/\bOVER\b/i.test(code)
 }
 
 /** ORDER BY가 끝나는 단어 */
@@ -1878,6 +1916,7 @@ function readDml(doc: string, ts: Tok[], tables: TableInfo[], kind: DmlShape['ki
   i = tableRead.next
   const shape: DmlShape = {
     state: 'dml',
+    sql: sliceText(doc, ts),
     kind,
     table: tableRead.slot,
     call: tableRead.call,

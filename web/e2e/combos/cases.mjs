@@ -280,7 +280,8 @@ export function pairCases() {
     sql += o.sql
     if (lim.sql) sql += lim.sql()
     const limited = r.limit !== 'none'
-    return { id: `B:${r.src}:${r.where}:${r.proj}:${r.order}:${r.limit}`, sql, kind: 'select', exact: !limited || (o.all && r.limit !== 'rownum') }
+    // ROWNUM으로 고르면 DB가 읽는 순서에 따라 행이 달라질 수 있어(실행할 때마다) 행 수·행은 비교하지 않는다
+    return { id: `B:${r.src}:${r.where}:${r.proj}:${r.order}:${r.limit}`, sql, kind: 'select', exact: !limited || (o.all && r.limit !== 'rownum'), nondet: r.limit === 'rownum' }
   })
 }
 
@@ -354,7 +355,7 @@ export function specialCases(engine) {
     S('dual', 'SELECT 1 AS one, SYSDATE - SYSDATE AS zero FROM dual'),
     S('noFrom', "SELECT 1 + 1 AS two, 'a' || 'b' AS ab"),
     S('rownumOuter', 'SELECT * FROM (SELECT emp_id, salary FROM CB_EMP ORDER BY salary DESC NULLS LAST, emp_id) WHERE ROWNUM <= 3'),
-    S('rownumSelect', 'SELECT ROWNUM AS rn, name FROM CB_EMP WHERE ROWNUM <= 4', false),
+    { ...S('rownumSelect', 'SELECT ROWNUM AS rn, name FROM CB_EMP WHERE ROWNUM <= 4', false), nondet: true },
     S('lateral', 'SELECT d.dept_name, t.top_pay FROM CB_DEPT d, LATERAL (SELECT MAX(salary) AS top_pay FROM CB_EMP e WHERE e.dept_id = d.dept_id) t'),
     S('listagg', "SELECT dept_id, LISTAGG(name, ',') WITHIN GROUP (ORDER BY name) AS names FROM CB_EMP GROUP BY dept_id"),
     S('stringAgg', "SELECT dept_id, STRING_AGG(name, ',' ORDER BY name) AS names FROM CB_EMP GROUP BY dept_id"),

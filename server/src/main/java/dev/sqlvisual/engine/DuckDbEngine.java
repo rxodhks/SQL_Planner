@@ -83,4 +83,39 @@ public class DuckDbEngine extends JdbcEngine {
     public String sliceRows(String quotedTable, long offset, int n) {
         return "(SELECT * FROM " + quotedTable + " LIMIT " + n + " OFFSET " + offset + ")";
     }
+
+    /** DuckDB의 UNIQUE·기본 키 묶음(드라이버의 색인 정보 대신 duckdb_constraints()) */
+    @Override
+    protected java.util.List<java.util.List<String>> uniqueKeys(Connection c, java.sql.DatabaseMetaData md, String catalog, String schema,
+                                                             String table) {
+        java.util.List<java.util.List<String>> out = new java.util.ArrayList<>();
+        String sql = "SELECT constraint_column_names FROM duckdb_constraints() "
+                + "WHERE table_name = ? AND constraint_type IN ('PRIMARY KEY', 'UNIQUE')";
+        try (java.sql.PreparedStatement ps = c.prepareStatement(sql)) {
+            ps.setString(1, table);
+            try (java.sql.ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    Object v = rs.getObject(1);
+                    java.util.List<String> cols = new java.util.ArrayList<>();
+                    if (v instanceof java.sql.Array a) {
+                        for (Object o : (Object[]) a.getArray()) {
+                            cols.add(String.valueOf(o));
+                        }
+                    } else if (v != null) {
+                        for (String part : v.toString().replaceAll("[\\[\\]]", "").split(",")) {
+                            if (!part.isBlank()) {
+                                cols.add(part.trim());
+                            }
+                        }
+                    }
+                    if (!cols.isEmpty()) {
+                        out.add(cols);
+                    }
+                }
+            }
+        } catch (SQLException ignored) {
+            // 알 수 없으면 확인하지 않는다
+        }
+        return out;
+    }
 }

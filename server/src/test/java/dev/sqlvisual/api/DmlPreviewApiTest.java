@@ -80,6 +80,74 @@ class DmlPreviewApiTest {
         return raw.stream().map(r -> r.stream().map(v -> v instanceof Number n ? (Object) n.intValue() : v).toList()).toList();
     }
 
+    private void rulesTable() {
+        sql("DROP TABLE IF EXISTS S_DEPT");
+        sql("CREATE TABLE S_DEPT(DEPT_ID INTEGER PRIMARY KEY, CODE VARCHAR2(5) UNIQUE, NAME VARCHAR2(10) NOT NULL, LOC VARCHAR2(10), "
+                + "PAY NUMBER(10,2), OPENED DATE)");
+        sql("INSERT INTO S_DEPT VALUES (10, 'A', '영업', '서울', 100, DATE '2020-01-01'), (20, 'B', '개발', NULL, 200, NULL)");
+        manager.current().commit();
+    }
+
+    private static List<String> problems(String b) {
+        return JsonPath.read(b, "$.problems");
+    }
+
+    @Test
+    void insertThatTheDatabaseWouldRejectNamesTheReasonWithoutRunning() throws Exception {
+        rulesTable();
+        // 기본 키가 이미 있는 값
+        List<String> dup = problems(body("{\"kind\":\"INSERT\",\"table\":\"S_DEPT\",\"values\":[[\"10\",\"'C'\",\"'인사'\",\"NULL\",\"1\",\"NULL\"]]}"));
+        assertThat(dup).as(dup.toString()).anyMatch(p -> p.contains("DEPT_ID") && p.contains("겹"));
+        // 넣는 행끼리 UNIQUE가 겹침
+        List<String> twice = problems(body("{\"kind\":\"INSERT\",\"table\":\"S_DEPT\",\"columns\":[\"DEPT_ID\",\"CODE\",\"NAME\"],"
+                + "\"values\":[[\"30\",\"'Z'\",\"'a'\"],[\"40\",\"'Z'\",\"'b'\"]]}"));
+        assertThat(twice).as(twice.toString()).anyMatch(p -> p.contains("CODE") && p.contains("겹"));
+        // NOT NULL 컬럼에 값을 주지 않음, NULL을 넣음
+        List<String> missing = problems(body("{\"kind\":\"INSERT\",\"table\":\"S_DEPT\",\"columns\":[\"DEPT_ID\"],\"values\":[[\"30\"]]}"));
+        assertThat(missing).as(missing.toString()).anyMatch(p -> p.contains("NAME") && p.contains("NULL"));
+        List<String> nulls = problems(body("{\"kind\":\"INSERT\",\"table\":\"S_DEPT\",\"columns\":[\"DEPT_ID\",\"NAME\"],\"values\":[[\"NULL\",\"'x'\"]]}"));
+        assertThat(nulls).as(nulls.toString()).anyMatch(p -> p.contains("DEPT_ID") && p.contains("NULL"));
+        // 숫자 자리에 숫자로 바꿀 수 없는 글자
+        List<String> type = problems(body("{\"kind\":\"INSERT\",\"table\":\"S_DEPT\",\"columns\":[\"DEPT_ID\",\"NAME\"],\"values\":[[\"'abc'\",\"'x'\"]]}"));
+        assertThat(type).as(type.toString()).anyMatch(p -> p.contains("DEPT_ID") && p.contains("숫자"));
+        // 문제없는 INSERT는 비어 있다(NULL인 UNIQUE끼리는 겹치지 않는다)
+        assertThat(problems(body("{\"kind\":\"INSERT\",\"table\":\"S_DEPT\",\"columns\":[\"DEPT_ID\",\"NAME\"],"
+                + "\"values\":[[\"30\",\"'a'\"],[\"40\",\"'b'\"]]}"))).isEmpty();
+        // INSERT … SELECT도 같은 규칙: 이미 있는 키를 다시 넣는다
+        List<String> fromSelect = problems(body("{\"kind\":\"INSERT\",\"table\":\"S_DEPT\",\"columns\":[\"DEPT_ID\",\"NAME\"],"
+                + "\"select\":\"SELECT DEPT_ID, NAME FROM S_DEPT\"}"));
+        assertThat(fromSelect).as(fromSelect.toString()).anyMatch(p -> p.contains("DEPT_ID") && p.contains("겹"));
+        // 아무것도 바뀌지 않았다
+        assertThat(manager.current().execute("SELECT COUNT(*) FROM S_DEPT", 1).rows().get(0).get(0).toString()).isEqualTo("2");
+    }
+
+    @Test
+    void updateThatTheDatabaseWouldRejectNamesTheReason() throws Exception {
+        rulesTable();
+        List<String> dup = problems(body("{\"kind\":\"UPDATE\",\"table\":\"S_DEPT\",\"alias\":\"d\",\"where\":\"d.DEPT_ID = 20\","
+                + "\"sets\":[{\"column\":\"DEPT_ID\",\"expr\":\"10\"}]}"));
+        assertThat(dup).as(dup.toString()).anyMatch(p -> p.contains("DEPT_ID") && p.contains("겹"));
+        List<String> nulls = problems(body("{\"kind\":\"UPDATE\",\"table\":\"S_DEPT\",\"sets\":[{\"column\":\"NAME\",\"expr\":\"NULL\"}]}"));
+        assertThat(nulls).as(nulls.toString()).anyMatch(p -> p.contains("NAME") && p.contains("NULL"));
+        List<String> type = problems(body("{\"kind\":\"UPDATE\",\"table\":\"S_DEPT\",\"sets\":[{\"column\":\"PAY\",\"expr\":\"'abc'\"}]}"));
+        assertThat(type).as(type.toString()).anyMatch(p -> p.contains("PAY") && p.contains("숫자"));
+        // 키를 서로 바꾸는 UPDATE(10↔20)는 겹치지 않는다
+        assertThat(problems(body("{\"kind\":\"UPDATE\",\"table\":\"S_DEPT\",\"alias\":\"d\","
+                + "\"sets\":[{\"column\":\"DEPT_ID\",\"expr\":\"30 - d.DEPT_ID\"}]}"))).isEmpty();
+    }
+
+    @Test
+    void statementTheDatabaseCannotParseIsRejectedBeforePreviewing() throws Exception {
+        call("{\"kind\":\"DELETE\",\"table\":\"S_ORDERS\",\"where\":\"ORDER_NO > 5\",\"sql\":\"DELETE FROM S_ORDERS WHERE NOPE > 5\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", org.hamcrest.Matchers.startsWith("실행하면 DB가 오류를 냅니다: ")))
+                .andExpect(jsonPath("$.error", org.hamcrest.Matchers.containsStringIgnoringCase("NOPE")));
+        assertThat(count()).isEqualTo(7);
+        // 해석만 하고 실행하지 않는다
+        body("{\"kind\":\"DELETE\",\"table\":\"S_ORDERS\",\"where\":\"ORDER_NO > 5\",\"sql\":\"DELETE FROM S_ORDERS WHERE ORDER_NO > 5\"}");
+        assertThat(count()).isEqualTo(7);
+    }
+
     @Test
     void deleteShowsTheRowsTheConditionPicks() throws Exception {
         String b = body("{\"kind\":\"DELETE\",\"table\":\"S_ORDERS\",\"alias\":\"o\",\"where\":\"o.ORDER_NO > 5\"}");

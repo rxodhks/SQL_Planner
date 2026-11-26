@@ -43,6 +43,8 @@ import { joinReady, subqueryKey, type GroupShape, type JoinShape, type QueryShap
 
 /** 입력이 이만큼 멈추면 값을 물어본다. 테이블이 나타나는 것은 기다리지 않는다. */
 export const SAMPLE_DELAY_MS = 150
+/** 다 쓰지 않은 것 같은 문장은 입력이 이만큼 멈추면 DB에 판정을 묻는다(빠르게 치는 동안 오류가 깜박이지 않게) */
+export const JUDGE_DELAY_MS = 1200
 
 export type Load<T> =
   | { status: 'idle' }
@@ -101,7 +103,7 @@ type Request = (
   | { key: string; kind: 'constraint'; constraint: ConstraintRequest }
   | { key: string; kind: 'merge'; merge: MergeRequest }
   | { key: string; kind: 'insertMulti'; insertMulti: InsertMultiRequest }
-) & { chunk?: number }
+) & { chunk?: number; /** 다 쓰지 않은 것 같은 문장의 판정: 입력이 더 오래 멈춘 뒤(JUDGE_DELAY_MS) 묻는다 */ slow?: boolean }
 
 /** 지금 화면에 필요한 요청들. 키에 version을 넣어 데이터가 바뀌면 새로 묻는다. */
 type Wanted = {
@@ -146,6 +148,7 @@ function mergeWanted(version: number, m: MergeShape): Wanted {
     insertColumns: m.insertColumns,
     insertValues: m.insertValues,
     ...opt('insertWhere', m.insertWhere),
+    ...opt('sql', m.sql ?? null),
   }
   out.change = { key: `${version}␟merge␟${JSON.stringify(merge)}`, kind: 'merge', merge }
   return out
@@ -158,6 +161,7 @@ function insertMultiWanted(version: number, m: InsertMultiShape): Wanted {
     mode: m.mode,
     select: m.select,
     branches: m.branches.map((b) => ({ when: b.when, table: b.table.kind === 'table' ? b.table.table.name : '', columns: b.columns, values: b.values })),
+    ...(m.sql ? { sql: m.sql } : {}),
   }
   return { change: { key: `${version}␟insertMulti␟${JSON.stringify(insertMulti)}`, kind: 'insertMulti', insertMulti } }
 }
@@ -260,6 +264,7 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       ...(shape.kind === 'INSERT' && shape.columns.length > 0 ? { columns: shape.columns } : {}),
       ...(shape.kind === 'INSERT' && shape.select ? { select: shape.select } : {}),
       ...(shape.kind === 'INSERT' && !shape.select ? { values: shape.values } : {}),
+      ...(shape.sql ? { sql: shape.sql } : {}),
     }
     return { preview: { key: `${version}␟dml␟${JSON.stringify(dml)}`, kind: 'dml', dml } }
   }
@@ -271,12 +276,15 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
     return written.toUpperCase() === shape.base.table.name.toUpperCase() ? r.head : undefined
   }
   const resultOf = (r: ResultShape | null, withText: string | null): Request | undefined => {
-    if (!r || !r.complete || r.blocked) return undefined
+    if (!r || r.blocked || !r.sql.trim()) return undefined
+    // 다 쓰지 않은 것 같아도 입력이 오래 멈추면 DB가 판정한다(틀렸으면 그 오류, 맞으면 결과).
+    if (!r.complete) return { key: `${version}␟result␟${withText ?? ''}␟${r.sql}`, kind: 'result', sql: r.sql, with: withText, slow: true }
     const head = headOf(r)
     return { key: `${version}␟result␟${withText ?? ''}␟${r.sql}`, kind: 'result', sql: r.sql, with: withText, ...(head ? { head } : {}) }
   }
   if (shape.state === 'setop') {
-    if (!shape.complete || shape.blocked) return {}
+    if (shape.blocked) return {}
+    if (!shape.complete) return { result: resultOf({ ...shape.result, complete: false }, shape.with) }
     const setop: SetOpRequest = { ...(shape.with ? { with: shape.with } : {}), branches: shape.branches.map((b) => b.sql), whole: shape.whole }
     return { setop: { key: `${version}␟setop␟${JSON.stringify(setop)}`, kind: 'setop', setop } }
   }
@@ -360,7 +368,7 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       groupBy: g.keys,
       aggregates: g.aggregates,
       ...(having ? { having } : {}),
-      ...(orderReady ? { orderBy: o!.items } : {}),
+      ...(orderReady && distinctOrderInSelect(shape) ? { orderBy: o!.items } : {}),
       ...(g.sets ? { groupingSets: g.sets.groups } : {}),
       ...(g.windows?.length ? { windows: g.windows.map((w) => w.expr) } : {}),
       ...(g.distinctOn?.length ? { distinctOn: g.distinctOn } : {}),
@@ -477,6 +485,17 @@ function withResultRows(w: Wanted, rows: number | null): Wanted {
   return { ...w, result, setop }
 }
 
+/**
+ * DISTINCT만 쓴 문장에서 ORDER BY 기준이 모두 SELECT 항목인지.
+ * SELECT에 없는 기준은 DB마다 뜻이 달라(오라클은 거절, DuckDB는 받아들임) 중복을 뺀 결과의 순서로 묻지 않고 최종 결과 표로 본다.
+ */
+export function distinctOrderInSelect(shape: QueryShape): boolean {
+  if (shape.state !== 'select' || !shape.distinct || shape.group || !shape.order || !shape.output) return true
+  const norm = (e: string) => e.replace(/\s+/g, '').toUpperCase()
+  const outs = new Set(shape.output.items.map((i) => norm(i.expr)))
+  return shape.order.items.every((it) => outs.has(norm(it.expr)))
+}
+
 export function useSamples(
   shape: QueryShape,
   enabled: boolean,
@@ -499,8 +518,8 @@ export function useSamples(
 
   useEffect(() => {
     if (!enabled || missing.length === 0) return
-    const timer = setTimeout(() => {
-      for (const r of missing) {
+    const ask = (list: Request[]) => {
+      for (const r of list) {
         if (inflight.current.has(r.key)) continue
         inflight.current.add(r.key)
         const promise: Promise<Any> =
@@ -542,8 +561,14 @@ export function useSamples(
           )
           .finally(() => inflight.current.delete(r.key))
       }
-    }, SAMPLE_DELAY_MS)
-    return () => clearTimeout(timer)
+    }
+    const fast = missing.filter((r) => !r.slow)
+    const slow = missing.filter((r) => r.slow)
+    const timers = [
+      fast.length ? setTimeout(() => ask(fast), SAMPLE_DELAY_MS) : null,
+      slow.length ? setTimeout(() => ask(slow), JUDGE_DELAY_MS) : null,
+    ]
+    return () => timers.forEach((t) => t && clearTimeout(t))
     // missing의 내용은 missingSignature로 대신 비교한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, missingSignature])

@@ -122,7 +122,8 @@ public class GroupService {
         if (having) {
             WhereGuard.check(req.having());
         }
-        boolean ordered = req.orderBy() != null && !req.orderBy().isEmpty();
+        // GROUP BY 기준이 없으면(집계만) 결과가 한 행이라 ORDER BY는 아무것도 바꾸지 않는다. DB도 받아들이므로 무시한다.
+        boolean ordered = !keys.isEmpty() && req.orderBy() != null && !req.orderBy().isEmpty();
         if (ordered) {
             // 방향·NULLS를 검사하고 식마다 WHERE와 같은 검사를 거친다
             SampleService.orderClause(req.orderBy(), null);

@@ -376,6 +376,98 @@ public abstract class JdbcEngine implements SqlEngine {
     }
 
     @Override
+    public synchronized TableRules rules(String table) {
+        Connection c = requireConnection();
+        try {
+            DatabaseMetaData md = c.getMetaData();
+            String catalog = c.getCatalog();
+            String schema = c.getSchema();
+            List<TableRules.RuleColumn> columns = new ArrayList<>();
+            try (ResultSet rs = md.getColumns(catalog, schema, table, "%")) {
+                while (rs.next()) {
+                    if (!table.equals(rs.getString("TABLE_NAME"))) {
+                        continue; // '_'는 LIKE 와일드카드
+                    }
+                    String def = rs.getString("COLUMN_DEF");
+                    String auto = null;
+                    try {
+                        auto = rs.getString("IS_AUTOINCREMENT");
+                    } catch (SQLException ignored) {
+                        // 이 열을 주지 않는 드라이버
+                    }
+                    boolean hasDefault = (def != null && !def.isBlank() && !def.trim().equalsIgnoreCase("NULL"))
+                            || "YES".equalsIgnoreCase(auto);
+                    columns.add(new TableRules.RuleColumn(rs.getString("COLUMN_NAME"),
+                            rs.getInt("NULLABLE") != DatabaseMetaData.columnNoNulls, hasDefault, kindOf(rs.getInt("DATA_TYPE"))));
+                }
+            }
+            if (columns.isEmpty()) {
+                return null;
+            }
+            List<String> primary = new ArrayList<>();
+            try (ResultSet rs = md.getPrimaryKeys(catalog, schema, table)) {
+                java.util.TreeMap<Integer, String> bySeq = new java.util.TreeMap<>();
+                while (rs.next()) {
+                    bySeq.put(rs.getInt("KEY_SEQ"), rs.getString("COLUMN_NAME"));
+                }
+                primary.addAll(bySeq.values());
+            } catch (SQLException ignored) {
+                // 기본 키 정보를 주지 않는 드라이버
+            }
+            List<List<String>> unique = uniqueKeys(c, md, catalog, schema, table);
+            unique.removeIf(u -> new java.util.HashSet<>(u).equals(new java.util.HashSet<>(primary)));
+            return new TableRules(primary, unique, columns); // 커밋하지 않는다
+        } catch (SQLException e) {
+            return null;
+        }
+    }
+
+    /** UNIQUE 묶음(기본 키 포함일 수 있다). 오라클은 통계를 다시 모으지 않도록 approximate로 묻는다. */
+    protected List<List<String>> uniqueKeys(Connection c, DatabaseMetaData md, String catalog, String schema, String table) {
+        java.util.Map<String, java.util.TreeMap<Integer, String>> byIndex = new java.util.LinkedHashMap<>();
+        try (ResultSet rs = md.getIndexInfo(catalog, schema, table, true, true)) {
+            while (rs.next()) {
+                String index = rs.getString("INDEX_NAME");
+                String column = rs.getString("COLUMN_NAME");
+                if (index == null || column == null || rs.getBoolean("NON_UNIQUE")) {
+                    continue;
+                }
+                byIndex.computeIfAbsent(index, k -> new java.util.TreeMap<>()).put(rs.getInt("ORDINAL_POSITION"), column);
+            }
+        } catch (SQLException ignored) {
+            // 색인 정보를 주지 않는 드라이버
+        }
+        List<List<String>> out = new ArrayList<>();
+        for (var cols : byIndex.values()) {
+            out.add(new ArrayList<>(cols.values()));
+        }
+        return out;
+    }
+
+    private static TableRules.Kind kindOf(int sqlType) {
+        return switch (sqlType) {
+            case java.sql.Types.TINYINT, java.sql.Types.SMALLINT, java.sql.Types.INTEGER, java.sql.Types.BIGINT,
+                 java.sql.Types.DECIMAL, java.sql.Types.NUMERIC, java.sql.Types.REAL, java.sql.Types.FLOAT,
+                 java.sql.Types.DOUBLE -> TableRules.Kind.NUMBER;
+            case java.sql.Types.DATE, java.sql.Types.TIMESTAMP, java.sql.Types.TIMESTAMP_WITH_TIMEZONE -> TableRules.Kind.DATE;
+            case java.sql.Types.CHAR, java.sql.Types.VARCHAR, java.sql.Types.NCHAR, java.sql.Types.NVARCHAR,
+                 java.sql.Types.LONGVARCHAR, java.sql.Types.CLOB -> TableRules.Kind.TEXT;
+            default -> TableRules.Kind.OTHER;
+        };
+    }
+
+    /** 기본: 준비(prepare)만 하고 실행하지 않는다. H2·DuckDB는 준비할 때 문법과 이름을 확인한다. */
+    @Override
+    public synchronized void parseOnly(String sql) {
+        Connection c = requireConnection();
+        try (PreparedStatement ignored = c.prepareStatement(sql)) {
+            // 준비만 한다
+        } catch (SQLException e) {
+            throw new SqlEngineException(e.getMessage(), e);
+        }
+    }
+
+    @Override
     public synchronized List<Relation> declaredRelations() {
         Connection c = requireConnection();
         List<Relation> out = new ArrayList<>();
@@ -850,7 +942,7 @@ public abstract class JdbcEngine implements SqlEngine {
         }
     }
 
-    private Connection requireConnection() {
+    protected Connection requireConnection() {
         if (connection == null) {
             throw new SqlEngineException(NOT_CONNECTED);
         }

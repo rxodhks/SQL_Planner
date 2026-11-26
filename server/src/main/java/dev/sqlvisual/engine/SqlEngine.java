@@ -80,4 +80,16 @@ public interface SqlEngine {
     default String oneRow() {
         return "DUAL";
     }
+
+    /** 테이블의 기본 키·UNIQUE·NOT NULL·기본값·값의 종류. 알 수 없으면 null. */
+    default TableRules rules(String table) {
+        return null;
+    }
+
+    /**
+     * 실행하지 않고 DB가 문장을 해석만 해 본다(문법·이름·이 DB가 지원하는 문장인지). 틀리면 SqlEngineException.
+     * INSERT·UPDATE·DELETE·MERGE에만 쓴다(구조를 바꾸는 문장은 해석만 해도 실행되는 DB가 있다).
+     */
+    default void parseOnly(String sql) {
+    }
 }

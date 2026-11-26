@@ -645,6 +645,15 @@ describe('ChangeCanvas 데이터 변경 미리보기', () => {
     expect(screen.getByText(`1행이 삭제됩니다. ${run}`)).toBeInTheDocument()
   })
 
+  it('실행하면 DB가 거절할 이유(키가 겹침 등)를 오류로 알린다', () => {
+    show(
+      dml({ kind: 'INSERT', where: null }),
+      preview({ kind: 'INSERT', after: [['1001', 'C01']], total: 1, problems: ['기본 키 ORDER_ID 값이 이미 있는 행과 겹칩니다([1001])'] }),
+    )
+    const line = screen.getByText('실행하면 DB가 오류를 냅니다: 기본 키 ORDER_ID 값이 이미 있는 행과 겹칩니다([1001])')
+    expect(line.className).toBe('live-error')
+  })
+
   it('조건 없는 DELETE는 모든 행이라고 경고한다', () => {
     show(dml({ where: null }), preview({ before: [['1001', 'C01']], total: 40, whole: true }))
     const warn = screen.getByText(`WHERE가 없어 모든 행(40행)이 삭제됩니다. ${run} (그중 1행을 보여 줍니다)`)
@@ -829,6 +838,12 @@ describe('ChangeCanvas DISTINCT', () => {
       ['C02', '1행 → 1행'],
     ])
     expect(screen.getByText('DISTINCT: 같은 값의 행이 한 행으로 합쳐집니다. 중복을 뺀 결과는 전체 3행입니다')).toBeInTheDocument()
+  })
+
+  it('SELECT에 없는 기준의 ORDER BY는 중복을 뺀 결과의 순서를 최종 결과 표에서 보라고 안내', () => {
+    const order = { text: 'o.AMOUNT DESC', items: [{ expr: 'o.AMOUNT', dir: 'DESC' as const, nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null }
+    show(select(table(ORDERS, 'o'), null, null, null, { output, distinct: true, order }), { ...none, base: ready(ordersSample), grouped: ready(groups) })
+    expect(screen.getByText('ORDER BY o.AMOUNT DESC: SELECT에 없는 기준이라 중복을 뺀 결과의 순서는 최종 결과 표에서 봅니다')).toBeInTheDocument()
   })
 
   it('합치는 중·오류', () => {
@@ -1249,6 +1264,11 @@ describe('ChangeCanvas: 집합 연산', () => {
     expect(screen.getByText('MINUS: 2번째 SELECT를 마저 쓰면 결과를 합칩니다')).toBeInTheDocument()
   })
 
+  it('다 쓰지 않은 것 같아도 DB가 판정했으면 그 오류를 보여 준다', () => {
+    show({ ...shape, complete: false, branches: [shape.branches[0], { sql: 'SELECT', complete: false }] }, { ...none, result: { status: 'error', error: 'ORA-00936: missing expression' } })
+    expect(screen.getByText('MINUS 오류: ORA-00936: missing expression')).toBeInTheDocument()
+  })
+
   it('DB 오류는 그대로', () => {
     show(shape, { ...none, setop: { status: 'error', error: 'query block has incorrect number of result columns' } })
     expect(screen.getByText('MINUS 오류: query block has incorrect number of result columns')).toBeInTheDocument()
@@ -1404,6 +1424,15 @@ describe('ChangeCanvas: 최종 결과', () => {
     expect(screen.getByText('전체 1,200행 중 앞의 1행')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '50행까지 보기' }))
     expect(onResultRows).toHaveBeenLastCalledWith(50)
+  })
+
+  it('다 쓰지 않은 것 같은 문장도 DB가 판정했으면 그 오류나 결과를 보여 준다', () => {
+    const q = { state: 'query', keyword: 'SELECT', with: null, result: { sql: 'SELECT 1 +', complete: false, blocked: null } } as QueryShape
+    const { unmount } = render(<ChangeCanvas shape={q} samples={{ ...none, result: { status: 'error', error: 'ORA-00936: missing expression' } }} connected />)
+    expect(screen.getByText('SQL 오류: ORA-00936: missing expression')).toBeInTheDocument()
+    unmount()
+    render(<ChangeCanvas shape={q} samples={{ ...none, result: ready({ columns: ['X'], rows: [[1]], total: 1 }) }} connected />)
+    expect(screen.getByRole('table', { name: '최종 결과' })).toBeInTheDocument()
   })
 
   it('틀린 쿼리는 DB 오류 문구', () => {
