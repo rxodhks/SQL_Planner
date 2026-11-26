@@ -4,7 +4,7 @@ import * as api from '../api'
 import type { TableInfo } from '../api'
 import type { DmlShape, GroupShape, LimitShape, OrderShape, OutputShape, QueryShape } from './queryShape'
 import type { DdlShape } from './ddl'
-import { derivedColumns, subqueriesToRun, useSamples, useSubqueries, SAMPLE_DELAY_MS } from './useSamples'
+import { derivedColumns, subqueriesToRun, useSamples, useSubqueries, SAMPLE_DELAY_MS, JUDGE_DELAY_MS } from './useSamples'
 
 vi.mock('../api')
 
@@ -233,6 +233,15 @@ describe('useSamples', () => {
     expect(result.current.filtered.status).toBe('ready')
   })
 
+  it('ORDER BY 위치 번호를 정하지 못했으면(unresolved) 대표 행 순위로 묻지 않는다', async () => {
+    const shape = { ...only(ORDERS), order: { ...orderShape([{ expr: '', dir: null, nulls: null }]), unresolved: true } } as QueryShape
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(result.current.filtered.status).toBe('idle')
+    expect(vi.mocked(api.sampleTable).mock.calls.every((c) => !(c[1] as { orderBy?: unknown } | undefined)?.orderBy)).toBe(true)
+  })
+
   it('sends WHERE and ORDER BY together, and only the finished one when the other is still being typed', async () => {
     const both = (whereDone: boolean): QueryShape =>
       ({
@@ -425,6 +434,14 @@ describe('useSamples', () => {
     expect(api.runQuery).not.toHaveBeenCalled()
   })
 
+  it('쓴 문장 그대로(sql)도 보내 DB가 실행하지 않고 해석만 해 보게 한다', async () => {
+    vi.mocked(api.previewDml).mockResolvedValue(emptyPreview)
+    renderHook(() => useSamples(dmlShape({ sql: "UPDATE orders o SET customer_id = 'C99' WHERE o.order_id = 1" }), true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.previewDml).toHaveBeenCalledWith(expect.objectContaining({ sql: "UPDATE orders o SET customer_id = 'C99' WHERE o.order_id = 1" }))
+  })
+
   it('sends INSERT values or its SELECT, and never a blocked change', async () => {
     vi.mocked(api.previewDml).mockResolvedValue(emptyPreview)
     renderHook(() =>
@@ -515,6 +532,23 @@ describe('useSamples', () => {
     expect(result.current.grouped.status).toBe('ready')
     // ORDER BY는 그룹(중복을 뺀 행)의 순서이므로 대표 행의 순위로는 묻지 않는다.
     for (const c of vi.mocked(api.sampleTable).mock.calls) expect(c[1]?.orderBy).toBeUndefined()
+  })
+
+  it('DISTINCT의 ORDER BY가 SELECT에 없는 식이면 중복을 뺀 결과의 순서로는 묻지 않는다(DB마다 뜻이 달라 최종 결과 표로)', async () => {
+    vi.mocked(api.sampleGroup).mockResolvedValue({ left: { table: 'ORDERS', columns: [] }, right: null, keys: [], aggregates: [], totalGroups: 0, groups: [] })
+    const order: OrderShape = { text: 'o.AMOUNT DESC', items: [{ expr: 'o.AMOUNT', dir: 'DESC', nulls: null }], complete: true, blocked: null, issue: null, call: 'o', joinCall: null }
+    const shape = withOutput(out([['o.CUSTOMER_ID', false]]), { distinct: true, order })
+    renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).toHaveBeenCalledWith({ left: 'ORDERS', leftAlias: 'o', groupBy: ['o.CUSTOMER_ID'], aggregates: [] })
+    // 대소문자·띄어쓰기만 다른 같은 식이면 보낸다
+    vi.mocked(api.sampleGroup).mockClear()
+    const same: OrderShape = { ...order, items: [{ expr: 'O.Customer_Id', dir: null, nulls: null }] }
+    renderHook(() => useSamples(withOutput(out([['o.CUSTOMER_ID', false]]), { distinct: true, order: same }), true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleGroup).toHaveBeenCalledWith(expect.objectContaining({ orderBy: same.items }))
   })
 
   it('asks for the rows around the cut once the limit looks finished', async () => {
@@ -730,6 +764,68 @@ describe('useSamples: WITH, 집합 연산, 분석 함수, ROLLUP', () => {
     expect(api.sampleSubquery).toHaveBeenCalledWith('SELECT * FROM ORDERS', null, 50, { index: 2, head: { ...head, end: 20 } })
   })
 
+  it('pending: 지금 SQL에 필요한 값을 다 받기 전까지 true, 다 받으면(오류여도) false', async () => {
+    let resolve!: (v: Awaited<ReturnType<typeof api.sampleSubquery>>) => void
+    vi.mocked(api.sampleSubquery).mockImplementation(() => new Promise((r) => (resolve = r)))
+    const result0 = { sql: 'PIVOT t ON g USING SUM(a)', complete: true, blocked: null }
+    const shape = { state: 'query', keyword: 'PIVOT', with: null, result: result0 } as QueryShape
+    const { result, rerender } = renderHook(({ s }) => useSamples(s, true, 0), { initialProps: { s: shape } })
+    // 묻기 전(입력이 멈추길 기다리는 동안)에도 true
+    expect(result.current.pending).toBe(true)
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    expect(result.current.pending).toBe(true)
+    await act(async () => resolve({ columns: ['X'], rows: [], total: 0 }))
+    expect(result.current.pending).toBe(false)
+    // SQL이 바뀌면 곧바로 다시 true(이전 결과를 다 된 것으로 보지 않는다)
+    vi.mocked(api.sampleSubquery).mockRejectedValue(new Error('ORA-00942'))
+    rerender({ s: { state: 'query', keyword: 'PIVOT', with: null, result: { ...result0, sql: 'PIVOT u ON g USING SUM(a)' } } as QueryShape })
+    expect(result.current.pending).toBe(true)
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(result.current.result.status).toBe('error')
+    expect(result.current.pending).toBe(false)
+  })
+
+  it('다 쓰지 않은 것 같은 문장도 입력이 JUDGE_DELAY_MS 멈추면 DB에 판정을 묻는다(틀렸으면 DB 오류, 맞으면 결과)', async () => {
+    vi.mocked(api.sampleSubquery).mockRejectedValue(new Error('ORA-00936: missing expression'))
+    const sql = 'SELECT name FROM orders WHERE amount > 1 AND'
+    const shape = { state: 'query', keyword: 'SELECT', with: null, result: { sql, complete: false, blocked: null } } as QueryShape
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    // 빠르게 치는 동안에는 묻지 않는다
+    expect(api.sampleSubquery).not.toHaveBeenCalled()
+    expect(result.current.pending).toBe(true)
+    act(() => vi.advanceTimersByTime(JUDGE_DELAY_MS - SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenCalledWith(sql, null)
+    expect(result.current.result).toEqual({ status: 'error', error: 'ORA-00936: missing expression' })
+    expect(result.current.pending).toBe(false)
+  })
+
+  it('데이터를 바꿀 수 있는 단어가 있으면 실행하지 않고, 입력이 멈추면 DB에 해석만 시킨다', async () => {
+    vi.mocked(api.parseSql).mockRejectedValue(new Error('실행하면 DB가 오류를 냅니다: ORA-00936: missing expression'))
+    const sql = 'SELECT * FROM orders WHERE order_id = (INSERT INTO t VALUES (1))'
+    const shape = { state: 'query', keyword: 'SELECT', with: null, result: { sql, complete: true, blocked: 'INSERT' } } as QueryShape
+    const { result } = renderHook(() => useSamples(shape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.parseSql).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(JUDGE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).not.toHaveBeenCalled()
+    expect(api.parseSql).toHaveBeenCalledWith(sql)
+    expect(result.current.parsed).toEqual({ status: 'error', error: '실행하면 DB가 오류를 냅니다: ORA-00936: missing expression' })
+  })
+
+  it('pending: 물을 것이 없거나 꺼져 있으면 false', () => {
+    const { result } = renderHook(() => useSamples({ state: 'empty' }, true, 0))
+    expect(result.current.pending).toBe(false)
+    const shape = { state: 'query', keyword: 'PIVOT', with: null, result: { sql: 'PIVOT t ON g USING SUM(a)', complete: true, blocked: null } } as QueryShape
+    const off = renderHook(() => useSamples(shape, false, 0))
+    expect(off.result.current.pending).toBe(false)
+  })
+
   it('집합 연산 결과를 펼치면 resultRows를 함께 보낸다', async () => {
     vi.mocked(api.sampleSetOp).mockResolvedValue({ branches: [], columns: [], rows: [], total: 0 })
     const shape: QueryShape = {
@@ -874,6 +970,19 @@ describe('useSamples: 계층 쿼리', () => {
     )
     expect(result.current.hierarchy).toEqual({ status: 'ready', data: { columns: ['SQLP_LEVEL', 'ORDER_ID'], rows: [[1, 1]], total: 7 } })
     expect(result.current.hierarchyStats).toMatchObject({ status: 'ready' })
+  })
+
+  it('LEVEL·SYS_CONNECT_BY_PATH 같은 SELECT 식은 대표 행으로 따로 계산하지 않는다(CONNECT BY 없이는 DB가 거절)', async () => {
+    vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: ['X'], rows: [], total: 0 })
+    const output = {
+      items: [{ expr: "SYS_CONNECT_BY_PATH(o.order_id, '/')", label: 'P', computed: true }],
+      complete: true, blocked: null, unsupported: null, call: 'o', joinCall: null, scalarSubquery: false, window: null,
+    }
+    const { result } = renderHook(() => useSamples({ ...hier(true), output } as QueryShape, true, 0))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(result.current.projected.status).toBe('idle')
+    expect(api.sampleTable).not.toHaveBeenCalledWith('ORDERS', expect.objectContaining({ select: expect.anything() }))
   })
 
   it('쓰는 중이면 묻지 않는다', async () => {

@@ -83,6 +83,19 @@ public class SampleController {
         return dml.preview(request);
     }
 
+    public record ParseRequest(String sql) {
+    }
+
+    /**
+     * 실행하지 않고 DB가 해석만 해 본다(데이터를 바꾸는 단어가 들어 있어 미리 실행하지 않는 문장).
+     * 받아들이면 200, 거절하면 그 DB 오류(400).
+     */
+    @PostMapping("/api/preview/parse")
+    public java.util.Map<String, Boolean> parse(@RequestBody ParseRequest request) {
+        DmlPreviewService.parse(manager.current(), request.sql() == null ? "" : request.sql(), true);
+        return java.util.Map.of("ok", true);
+    }
+
     /** ALTER TABLE … ADD 컬럼: 기존 행에 들어갈 값. 데이터는 바뀌지 않는다. */
     @PostMapping("/api/preview/add-column")
     public DmlPreviewService.AddColumnPreview previewAddColumn(@RequestBody DmlPreviewService.AddColumnRequest request) {

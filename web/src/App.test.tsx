@@ -456,6 +456,35 @@ describe('App: 큰 테이블을 나눠 계산하기', () => {
     expect(api.sampleSubquery).toHaveBeenCalledWith(sql, null, undefined, { index: 0, head: { start: at, end: at + 3, alias: false } })
   })
 
+  it('변화 칸은 지금 SQL의 값을 다 받을 때까지 aria-busy="true", 다 받으면 "false"', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([{ name: 'T', columns: [{ name: 'A', type: 'NUMBER' }] }])
+    vi.mocked(api.listRelations).mockResolvedValue([])
+    vi.mocked(api.sampleTable).mockResolvedValue({ table: 'T', columns: ['A'], rows: [[1]] })
+    let answer!: () => void
+    vi.mocked(api.sampleSubquery).mockImplementation(
+      (sql) => new Promise((r) => (answer = () => r({ columns: ['A'], rows: [[1]], total: sql.includes('2') ? 2 : 1 }))),
+    )
+    render(<App />)
+    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
+    const region = screen.getByRole('region', { name: '변화' })
+    expect(region).toHaveAttribute('aria-busy', 'false')
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    const type = (sql: string) =>
+      act(() => {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: sql }, selection: { anchor: sql.length }, userEvent: 'input.type' })
+      })
+    type('SELECT a FROM t')
+    expect(region).toHaveAttribute('aria-busy', 'true')
+    await waitFor(() => expect(api.sampleSubquery).toHaveBeenCalled(), { timeout: 3000 })
+    expect(region).toHaveAttribute('aria-busy', 'true')
+    await act(async () => answer())
+    await waitFor(() => expect(region).toHaveAttribute('aria-busy', 'false'))
+    // 인라인 뷰처럼 먼저 따로 실행하는 서브쿼리를 기다리는 동안에도 true
+    type('SELECT * FROM (SELECT a FROM t WHERE a < 2) v')
+    expect(region).toHaveAttribute('aria-busy', 'true')
+  })
+
   it('최종 결과의 "50행까지 보기"를 누르면 50행으로 다시 묻고, 다른 쿼리를 써도 펼친 채 유지', async () => {
     vi.mocked(api.getSession).mockResolvedValue(H2)
     vi.mocked(api.listTables).mockResolvedValue([{ name: 'BIG', columns: [{ name: 'ID', type: 'NUMBER' }] }])

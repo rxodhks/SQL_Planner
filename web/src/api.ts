@@ -278,6 +278,8 @@ export type DmlPreviewRequest = {
   columns?: string[]
   values?: string[][]
   select?: string
+  /** 쓴 문장 그대로: 있으면 DB가 실행하지 않고 해석만 해 본다(틀렸으면 그 DB 오류) */
+  sql?: string
 }
 
 /**
@@ -295,9 +297,13 @@ export type DmlPreview = {
   omitted: string[]
   total: number
   whole: boolean
+  /** 실행하면 DB가 거절할 이유(키가 겹침, NOT NULL에 NULL, 숫자 자리에 글자) */
+  problems?: string[]
 }
 
 export const previewDml = (request: DmlPreviewRequest) => call<DmlPreview>('/api/preview/dml', 'POST', request)
+/** 실행하지 않고 DB가 해석만 해 본다. 거절하면 그 DB 오류로 실패한다. */
+export const parseSql = (sql: string) => call<{ ok: boolean }>('/api/preview/parse', 'POST', { sql })
 
 /** ALTER TABLE … ADD 컬럼: 기존 행(앞쪽)과 새 컬럼에 들어갈 값(DEFAULT가 없으면 null) */
 export type AddColumnPreview = { table: string; columns: string[]; rows: CellValue[][]; value: CellValue; total: number }
@@ -318,6 +324,8 @@ export type MergeRequest = {
   insertColumns: string[]
   insertValues: string[]
   insertWhere?: string
+  /** 쓴 문장 그대로: 있으면 DB가 실행하지 않고 해석만 해 본다 */
+  sql?: string
 }
 /** before·after: 짝이 맞아 바뀌는 행, deleted: DELETE WHERE로 지워지는지(없으면 null), inserted: 새로 들어가는 행 */
 export type MergePreview = {
@@ -338,7 +346,7 @@ export type MergePreview = {
 export const previewMerge = (request: MergeRequest) => call<MergePreview>('/api/preview/merge', 'POST', request)
 
 /** INSERT ALL·FIRST: INTO마다 들어갈 행. when이 null이면 조건 없음(조건부 문장에서는 ELSE). */
-export type InsertMultiRequest = { mode: 'ALL' | 'FIRST'; select: string; branches: { when: string | null; table: string; columns: string[]; values: string[] }[] }
+export type InsertMultiRequest = { mode: 'ALL' | 'FIRST'; select: string; branches: { when: string | null; table: string; columns: string[]; values: string[] }[]; sql?: string }
 export type InsertMultiPreview = { sourceTotal: number; branches: { table: string; columns: string[]; rows: CellValue[][]; omitted: string[]; total: number }[] }
 export const previewInsertMulti = (request: InsertMultiRequest) => call<InsertMultiPreview>('/api/preview/insert-multi', 'POST', request)
 

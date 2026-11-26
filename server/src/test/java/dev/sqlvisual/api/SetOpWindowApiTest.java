@@ -151,6 +151,14 @@ class SetOpWindowApiTest {
     }
 
     @Test
+    void setOperationWhoseResultHasTwoColumnsOfTheSameName() throws Exception {
+        String b = body("/api/sample/setop", "{\"branches\":[\"SELECT CUSTOMER_ID, CUSTOMER_ID FROM W_ORDERS\",\"SELECT CUSTOMER_ID, CUSTOMER_ID FROM W_CUSTOMERS\"],"
+                + "\"whole\":\"SELECT CUSTOMER_ID, CUSTOMER_ID FROM W_ORDERS UNION ALL SELECT CUSTOMER_ID, CUSTOMER_ID FROM W_CUSTOMERS\"}");
+        assertThat(((Number) JsonPath.read(b, "$.total")).intValue()).as(b).isEqualTo(10);
+        assertThat(JsonPath.<List<Object>>read(b, "$.columns")).as(b).hasSize(2);
+    }
+
+    @Test
     void resultRowsWidensTheFinalResultUpToFifty() throws Exception {
         String branches = "\"branches\":[\"SELECT CUSTOMER_ID FROM W_ORDERS\",\"SELECT CUSTOMER_ID FROM W_CUSTOMERS\"],"
                 + "\"whole\":\"SELECT CUSTOMER_ID FROM W_ORDERS UNION ALL SELECT CUSTOMER_ID FROM W_CUSTOMERS\"";

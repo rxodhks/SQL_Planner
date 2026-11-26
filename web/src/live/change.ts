@@ -10,6 +10,8 @@ import type { Slot } from './queryShape'
  */
 export type MergeShape = {
   state: 'merge'
+  /** 쓴 문장 그대로(DB가 실행하지 않고 해석만 해 본다) */
+  sql?: string
   target: Slot
   targetAlias: string | null
   source: string | null
@@ -31,6 +33,8 @@ export type InsertBranchShape = { when: string | null; else: boolean; table: Slo
 
 export type InsertMultiShape = {
   state: 'insertMulti'
+  /** 쓴 문장 그대로(DB가 실행하지 않고 해석만 해 본다) */
+  sql?: string
   mode: 'ALL' | 'FIRST'
   select: string
   branches: InsertBranchShape[]
@@ -80,6 +84,7 @@ export function readMerge(text: string, tables: TableInfo[], blocked: (s: string
   if (!/^MERGE\b/i.test(sql)) return null
   const shape: MergeShape = {
     state: 'merge',
+    sql,
     target: { kind: 'waiting' },
     targetAlias: null,
     source: null,
@@ -203,7 +208,7 @@ export function readInsertMulti(text: string, tables: TableInfo[], blocked: (s: 
   const head = /^INSERT\s+(ALL|FIRST)\b\s*/i.exec(sql)
   if (!head) return null
   const mode = head[1].toUpperCase() as 'ALL' | 'FIRST'
-  const shape: InsertMultiShape = { state: 'insertMulti', mode, select: '', branches: [], complete: false, blocked: null }
+  const shape: InsertMultiShape = { state: 'insertMulti', sql, mode, select: '', branches: [], complete: false, blocked: null }
   // 마지막 INTO 뒤에서 SELECT(또는 WITH)가 시작한다.
   const body = sql.slice(head[0].length)
   const lastInto = lastTopIndex(body, 'INTO')

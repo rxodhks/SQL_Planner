@@ -150,6 +150,47 @@ class GroupApiTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void distinctAndOrderByOverGroupsMayUseAnalyticFunctions() throws Exception {
+        // SELECT DISTINCT o.CUSTOMER_ID g, COUNT(*) cnt, RANK() OVER (ORDER BY COUNT(*) DESC) rk
+        // FROM S_ORDERS o GROUP BY o.CUSTOMER_ID ORDER BY rk, g NULLS FIRST
+        String rank = "RANK() OVER (ORDER BY COUNT(*) DESC)";
+        String select = "\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],\"windows\":[\"" + rank + "\"],";
+        String b = body("{" + ORDERS + "," + select + "\"distinctOn\":[\"o.CUSTOMER_ID\",\"COUNT(*)\",\"" + rank + "\"],"
+                + "\"orderBy\":[{\"expr\":\"" + rank + "\"},{\"expr\":\"o.CUSTOMER_ID\",\"nulls\":\"FIRST\"}]}");
+        List<Object> first = groups(b).stream().map(g -> ((List<Object>) g.get("keys")).get(0)).toList();
+        // 화면에는 앞의 4그룹만 온다(전체 5그룹)
+        assertThat(first).as(b).containsExactly("C1", null, "C2", "C3");
+        assertThat(JsonPath.<Integer>read(b, "$.totalGroups")).as(b).isEqualTo(5);
+        assertThat(flags(b, "duplicate")).as(b).containsExactly(false, false, false, false);
+        assertThat(JsonPath.<Integer>read(b, "$.survivors")).as(b).isEqualTo(5);
+
+        // ... ORDER BY rk FETCH FIRST 2 ROWS WITH TIES: 순위 2가 넷이라 모두 남는다
+        String t = body("{" + ORDERS + "," + select + "\"orderBy\":[{\"expr\":\"" + rank + "\"}],"
+                + "\"limit\":{\"count\":2,\"offset\":0,\"ties\":true}}");
+        assertThat(((List<Object>) groups(t).get(0).get("keys")).get(0)).as(t).isEqualTo("C1");
+        assertThat(flags(t, "cut")).as(t).containsExactly(false, false, false, false);
+        // ... ORDER BY rk, g NULLS FIRST FETCH FIRST 2 ROWS WITH TIES: 모든 기준이 같아야 동률이라 둘만 남는다
+        String t2 = body("{" + ORDERS + "," + select + "\"orderBy\":[{\"expr\":\"" + rank + "\"},{\"expr\":\"o.CUSTOMER_ID\",\"nulls\":\"FIRST\"}],"
+                + "\"limit\":{\"count\":2,\"offset\":0,\"ties\":true}}");
+        assertThat(flags(t2, "cut")).as(t2).containsExactly(false, false, true, true);
+
+        // 분석 함수 값이 같은 그룹은 DISTINCT로 합쳐진다(키를 빼면 COUNT·순위만 남는다)
+        String d = body("{" + ORDERS + ",\"groupBy\":[\"o.CUSTOMER_ID\"],\"aggregates\":[\"COUNT(*)\"],"
+                + "\"windows\":[\"" + rank + "\"],\"distinctOn\":[\"COUNT(*)\",\"" + rank + "\"]}");
+        assertThat(flags(d, "duplicate")).as(d).containsExactly(false, false, true, true);
+        assertThat(JsonPath.<Integer>read(d, "$.survivors")).as(d).isEqualTo(2);
+    }
+
+    @Test
+    void aggregatesWithoutGroupByIgnoreOrderByBecauseThereIsOneRow() throws Exception {
+        // SELECT COUNT(*) FROM S_ORDERS o ORDER BY o.ORDER_NO: DB는 한 행이라 정렬을 무시하고 받아들인다
+        String b = body("{" + ORDERS + ",\"groupBy\":[],\"aggregates\":[\"COUNT(*)\"],\"orderBy\":[{\"expr\":\"o.ORDER_NO * -1\"}]}");
+        assertThat(JsonPath.<Integer>read(b, "$.totalGroups")).as(b).isEqualTo(1);
+        assertThat(num(groups(b).get(0).get("size"))).as(b).isEqualTo(7);
+    }
+
+    @Test
     void aWindowFunctionCannotBeAGroupByKeyWithAggregates() throws Exception {
         call("{" + ORDERS + ",\"groupBy\":[\"ROW_NUMBER() OVER (ORDER BY o.ORDER_NO)\"],\"aggregates\":[\"COUNT(*)\"]}")
                 .andExpect(status().isBadRequest())

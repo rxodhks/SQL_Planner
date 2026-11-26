@@ -111,7 +111,6 @@ public class SampleService {
         if (judged) {
             WhereGuard.check(where);
         }
-        String order = ordered ? orderClause(orderBy, null) : null;
         String a = p.alias();
         StringBuilder sql = new StringBuilder("SELECT " + a + ".*");
         if (judged) {
@@ -119,12 +118,17 @@ public class SampleService {
         }
         String values = computed ? valueColumns(select) : "";
         sql.append(values.isEmpty() ? "" : ", " + values);
+        String query = sql + " FROM " + p.head(engine, rows);
         if (ordered) {
-            sql.append(", DENSE_RANK() OVER (ORDER BY ").append(order).append(") - 1 AS ").append(RANK);
+            // 정렬 기준 값을 먼저 열(SQLP_K1…)로 계산하고 바깥에서 순위를 매긴다.
+            // 기준에 분석 함수가 있어도(ORDER BY rn 등) 분석 함수 안에 분석 함수가 들어가지 않는다.
+            query = "SELECT \"SQLP_U\".*, DENSE_RANK() OVER (ORDER BY " + orderClause(orderBy, "\"SQLP_U\".") + ") - 1 AS " + RANK
+                    + " FROM (" + sql + ", " + keyColumns(orderBy) + " FROM " + p.head(engine, rows) + ") \"SQLP_U\"";
         }
-        QueryResult r = run(engine, sql + " FROM " + p.head(engine, rows), rows);
-        Part part = part(r, judged, computed ? select.size() : 0, ordered ? 1 : 0);
-        List<Integer> rank = ordered ? part.keys.stream().map(k -> ((Number) k.get(0)).intValue()).toList() : null;
+        QueryResult r = run(engine, query, rows);
+        int keyCount = ordered ? orderBy.size() + 1 : 0;
+        Part part = part(r, judged, computed ? select.size() : 0, keyCount);
+        List<Integer> rank = ordered ? part.keys.stream().map(k -> ((Number) k.get(k.size() - 1)).intValue()).toList() : null;
         return new TableSample(p.name(), part.columns, part.rows, judged ? part.keep : null, rank,
                 computed ? part.values : null, chunk);
     }
@@ -201,10 +205,64 @@ public class SampleService {
             checked = FromChain.checkedSubquery(sql.substring(0, head.start()) + sliced + sql.substring(head.end()));
             chunk = new Chunk.Info(Chunk.index(), Chunk.SIZE, wholeCount(engine, t.name(), null));
         }
+        Whole w = whole(engine, checked, limit);
+        return new SubquerySample(w.result().columns(), w.result().rows(), w.total(), chunk);
+    }
+
+    /** 문장 전체를 실행한 앞쪽 행과 전체 행 수 */
+    record Whole(QueryResult result, long total) {
+    }
+
+    /** 같은 이름의 컬럼이 있어 감싸서 셀 수 없을 때 직접 세는 행 수의 한도 */
+    static final int COUNT_CAP = 100_000;
+
+    /**
+     * 문장 전체를 실행한다. 보통은 감싸서(SELECT … FROM (문장)) 앞쪽 행과 COUNT(*)를 얻는다.
+     * SELECT *로 두 테이블을 이은 결과처럼 같은 이름의 컬럼이 있으면 DB가 감싼 문장을 거절하므로,
+     * 그때는 문장을 그대로 실행해 행을 얻고 수는 따로 센다. 문장 자체가 틀렸으면 그 문장의 DB 오류를 보여 준다.
+     */
+    static Whole whole(SqlEngine engine, String checked, int limit) {
         String source = "(" + checked + "\n) \"SQLP_SUB\"";
-        QueryResult r = run(engine, "SELECT \"SQLP_SUB\".* FROM " + source, limit);
-        long total = ((Number) run(engine, "SELECT COUNT(*) FROM " + source, 1).rows().get(0).get(0)).longValue();
-        return new SubquerySample(r.columns(), r.rows(), total, chunk);
+        try {
+            QueryResult r = run(engine, "SELECT \"SQLP_SUB\".* FROM " + source, limit);
+            return new Whole(r, countOf(engine, source));
+        } catch (dev.sqlvisual.engine.SqlTimeoutException e) {
+            throw e;
+        } catch (SqlEngineException wrapped) {
+            QueryResult r = run(engine, checked, limit);
+            return new Whole(r, countRows(engine, checked, r.columns().size()));
+        }
+    }
+
+    /** 문장의 행 수. COUNT(*)로 감싸 보고, 안 되면 컬럼 이름을 번호로 바꿔 감싸 보고, 그래도 안 되면 직접 센다. */
+    static long countRows(SqlEngine engine, String checked, int columns) {
+        try {
+            return countOf(engine, "(" + checked + "\n) \"SQLP_SUB\"");
+        } catch (dev.sqlvisual.engine.SqlTimeoutException e) {
+            throw e;
+        } catch (SqlEngineException ignored) {
+            // 아래에서 다른 방법으로 센다
+        }
+        List<String> names = new ArrayList<>();
+        for (int i = 1; i <= columns; i++) {
+            names.add("\"SQLP_C" + i + "\"");
+        }
+        try {
+            return countOf(engine, "(" + checked + "\n) \"SQLP_SUB\"(" + String.join(", ", names) + ")");
+        } catch (dev.sqlvisual.engine.SqlTimeoutException e) {
+            throw e;
+        } catch (SqlEngineException ignored) {
+            // 오라클은 인라인 뷰에 컬럼 이름 목록을 붙일 수 없다. 직접 센다.
+        }
+        QueryResult all = engine.execute(checked, COUNT_CAP + 1, TIMEOUT_SECONDS);
+        if (all.rows().size() > COUNT_CAP) {
+            throw new SqlEngineException("같은 이름의 컬럼이 있어 전체 행 수를 세지 못했습니다(" + COUNT_CAP + "행이 넘습니다)");
+        }
+        return all.rows().size();
+    }
+
+    private static long countOf(SqlEngine engine, String source) {
+        return ((Number) run(engine, "SELECT COUNT(*) FROM " + source, 1).rows().get(0).get(0)).longValue();
     }
 
     public JoinSample join(String leftName, String rightName, String leftColumn, String rightColumn) {

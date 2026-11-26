@@ -74,4 +74,20 @@ public class OracleEngine extends JdbcEngine {
         }
         return errors;
     }
+
+    /**
+     * 오라클의 준비(prepare)는 문장을 해석하지 않는다. DBMS_SQL.PARSE로 해석만 한다(DML은 해석만 해도 실행되지 않는다).
+     */
+    @Override
+    public synchronized void parseOnly(String sql) {
+        String block = "DECLARE c INTEGER := DBMS_SQL.OPEN_CURSOR; BEGIN "
+                + "DBMS_SQL.PARSE(c, ?, DBMS_SQL.NATIVE); DBMS_SQL.CLOSE_CURSOR(c); "
+                + "EXCEPTION WHEN OTHERS THEN IF DBMS_SQL.IS_OPEN(c) THEN DBMS_SQL.CLOSE_CURSOR(c); END IF; RAISE; END;";
+        try (CallableStatement cs = requireConnection().prepareCall(block)) {
+            cs.setString(1, sql);
+            cs.execute();
+        } catch (SQLException e) {
+            throw new SqlEngineException(e.getMessage(), e);
+        }
+    }
 }

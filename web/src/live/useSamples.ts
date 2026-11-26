@@ -4,6 +4,7 @@ import {
   previewConstraint,
   previewInsertMulti,
   previewMerge,
+  parseSql,
   previewDml,
   sampleGroup,
   sampleJoin,
@@ -43,6 +44,8 @@ import { joinReady, subqueryKey, type GroupShape, type JoinShape, type QueryShap
 
 /** 입력이 이만큼 멈추면 값을 물어본다. 테이블이 나타나는 것은 기다리지 않는다. */
 export const SAMPLE_DELAY_MS = 150
+/** 다 쓰지 않은 것 같은 문장은 입력이 이만큼 멈추면 DB에 판정을 묻는다(빠르게 치는 동안 오류가 깜박이지 않게) */
+export const JUDGE_DELAY_MS = 1200
 
 export type Load<T> =
   | { status: 'idle' }
@@ -84,6 +87,10 @@ export type Samples = {
   ddl: Load<AddColumnPreview | ConstraintPreview>
   /** MERGE·INSERT ALL/FIRST로 바뀔 행 */
   change: Load<MergePreview | InsertMultiPreview>
+  /** 지금 SQL에 필요한 값을 아직 다 받지 못했으면 true(입력이 멈추길 기다리는 동안 포함). 오류도 받은 것으로 친다. */
+  pending?: boolean
+  /** 데이터를 바꿀 수 있는 단어가 있어 실행하지 않는 문장: DB가 해석만 해 본 결과(거절하면 오류) */
+  parsed?: Load<{ ok: boolean }>
 }
 
 type Request = (
@@ -99,7 +106,8 @@ type Request = (
   | { key: string; kind: 'constraint'; constraint: ConstraintRequest }
   | { key: string; kind: 'merge'; merge: MergeRequest }
   | { key: string; kind: 'insertMulti'; insertMulti: InsertMultiRequest }
-) & { chunk?: number }
+  | { key: string; kind: 'parse'; sql: string }
+) & { chunk?: number; /** 다 쓰지 않은 것 같은 문장의 판정: 입력이 더 오래 멈춘 뒤(JUDGE_DELAY_MS) 묻는다 */ slow?: boolean }
 
 /** 지금 화면에 필요한 요청들. 키에 version을 넣어 데이터가 바뀌면 새로 묻는다. */
 type Wanted = {
@@ -117,6 +125,7 @@ type Wanted = {
   result?: Request
   hierarchy?: Request
   hierarchyStats?: Request
+  parsed?: Request
   ddl?: Request
   change?: Request
 }
@@ -144,6 +153,7 @@ function mergeWanted(version: number, m: MergeShape): Wanted {
     insertColumns: m.insertColumns,
     insertValues: m.insertValues,
     ...opt('insertWhere', m.insertWhere),
+    ...opt('sql', m.sql ?? null),
   }
   out.change = { key: `${version}␟merge␟${JSON.stringify(merge)}`, kind: 'merge', merge }
   return out
@@ -156,6 +166,7 @@ function insertMultiWanted(version: number, m: InsertMultiShape): Wanted {
     mode: m.mode,
     select: m.select,
     branches: m.branches.map((b) => ({ when: b.when, table: b.table.kind === 'table' ? b.table.table.name : '', columns: b.columns, values: b.values })),
+    ...(m.sql ? { sql: m.sql } : {}),
   }
   return { change: { key: `${version}␟insertMulti␟${JSON.stringify(insertMulti)}`, kind: 'insertMulti', insertMulti } }
 }
@@ -258,6 +269,7 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       ...(shape.kind === 'INSERT' && shape.columns.length > 0 ? { columns: shape.columns } : {}),
       ...(shape.kind === 'INSERT' && shape.select ? { select: shape.select } : {}),
       ...(shape.kind === 'INSERT' && !shape.select ? { values: shape.values } : {}),
+      ...(shape.sql ? { sql: shape.sql } : {}),
     }
     return { preview: { key: `${version}␟dml␟${JSON.stringify(dml)}`, kind: 'dml', dml } }
   }
@@ -269,18 +281,27 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
     return written.toUpperCase() === shape.base.table.name.toUpperCase() ? r.head : undefined
   }
   const resultOf = (r: ResultShape | null, withText: string | null): Request | undefined => {
-    if (!r || !r.complete || r.blocked) return undefined
+    if (!r || r.blocked || !r.sql.trim()) return undefined
+    // 다 쓰지 않은 것 같아도 입력이 오래 멈추면 DB가 판정한다(틀렸으면 그 오류, 맞으면 결과).
+    if (!r.complete) return { key: `${version}␟result␟${withText ?? ''}␟${r.sql}`, kind: 'result', sql: r.sql, with: withText, slow: true }
     const head = headOf(r)
     return { key: `${version}␟result␟${withText ?? ''}␟${r.sql}`, kind: 'result', sql: r.sql, with: withText, ...(head ? { head } : {}) }
   }
+  // 데이터를 바꿀 수 있는 단어가 있어 실행하지 않는 문장: 입력이 멈추면 DB에 해석만 시킨다(틀렸으면 그 오류)
+  const parsedOf = (r: ResultShape | null, withText: string | null): Request | undefined => {
+    if (!r || !r.blocked || !r.sql.trim()) return undefined
+    const sql = withText ? `${withText}\n${r.sql}` : r.sql
+    return { key: `${version}␟parse␟${sql}`, kind: 'parse', sql, slow: true }
+  }
   if (shape.state === 'setop') {
-    if (!shape.complete || shape.blocked) return {}
+    if (shape.blocked) return { parsed: parsedOf({ ...shape.result, blocked: shape.blocked }, shape.with) }
+    if (!shape.complete) return { result: resultOf({ ...shape.result, complete: false }, shape.with) }
     const setop: SetOpRequest = { ...(shape.with ? { with: shape.with } : {}), branches: shape.branches.map((b) => b.sql), whole: shape.whole }
     return { setop: { key: `${version}␟setop␟${JSON.stringify(setop)}`, kind: 'setop', setop } }
   }
-  if (shape.state === 'query') return { result: resultOf(shape.result, shape.with) }
+  if (shape.state === 'query') return { result: resultOf(shape.result, shape.with), parsed: parsedOf(shape.result, shape.with) }
   if (shape.state !== 'select') return {}
-  const out: Wanted = { result: resultOf(shape.result, shape.with) }
+  const out: Wanted = { result: resultOf(shape.result, shape.with), parsed: parsedOf(shape.result, shape.with) }
   const h = shape.hierarchy
   if (h && h.complete && !h.blocked && h.sql) {
     const w = shape.with
@@ -308,7 +329,7 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
   const w = shape.where
   const whereReady = !!w && w.complete && !w.blocked && !w.unsupported && !!w.text
   const o = shape.order
-  const orderReady = !!o && o.complete && !o.blocked && !o.issue && o.items.length > 0
+  const orderReady = !!o && o.complete && !o.blocked && !o.issue && !o.unresolved && o.items.length > 0
   // GROUP BY·DISTINCT가 있으면 ORDER BY는 그룹(중복을 뺀 행)의 순서다. 대표 행의 순위로는 묻지 않는다.
   // ROWNUM은 ORDER BY보다 먼저 자르므로 대표 행은 읽은 순서 그대로 둔다.
   const orderRows = orderReady && !shape.group && !shape.distinct && shape.limit?.syntax !== 'ROWNUM'
@@ -358,7 +379,7 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       groupBy: g.keys,
       aggregates: g.aggregates,
       ...(having ? { having } : {}),
-      ...(orderReady ? { orderBy: o!.items } : {}),
+      ...(orderReady && distinctOrderInSelect(shape) ? { orderBy: o!.items } : {}),
       ...(g.sets ? { groupingSets: g.sets.groups } : {}),
       ...(g.windows?.length ? { windows: g.windows.map((w) => w.expr) } : {}),
       ...(g.distinctOn?.length ? { distinctOn: g.distinctOn } : {}),
@@ -399,7 +420,10 @@ function requestsFor(shape: QueryShape, version: number): Wanted {
       windowOrder: sel.window.order,
     }
     out.windowed = { key: `${version}␟window␟${JSON.stringify(win)}`, kind: 'window', window: win }
-  } else if (!lim && sel && selReady && !sel.unsupported && !sel.window && sel.items.some((i) => i.computed) && rowsSettled && base.kind === 'table') {
+  } else if (
+    // 계층 쿼리의 SELECT 식(LEVEL·SYS_CONNECT_BY_PATH 등)은 CONNECT BY 없이 계산할 수 없다. 값은 계층 표에서 본다.
+    !lim && !shape.hierarchy && sel && selReady && !sel.unsupported && !sel.window && sel.items.some((i) => i.computed) && rowsSettled && base.kind === 'table'
+  ) {
     if (!j) {
       const filter: SampleFilter = {
         ...(whereReady ? { where: w!.text } : {}),
@@ -475,6 +499,17 @@ function withResultRows(w: Wanted, rows: number | null): Wanted {
   return { ...w, result, setop }
 }
 
+/**
+ * DISTINCT만 쓴 문장에서 ORDER BY 기준이 모두 SELECT 항목인지.
+ * SELECT에 없는 기준은 DB마다 뜻이 달라(오라클은 거절, DuckDB는 받아들임) 중복을 뺀 결과의 순서로 묻지 않고 최종 결과 표로 본다.
+ */
+export function distinctOrderInSelect(shape: QueryShape): boolean {
+  if (shape.state !== 'select' || !shape.distinct || shape.group || !shape.order || !shape.output) return true
+  const norm = (e: string) => e.replace(/\s+/g, '').toUpperCase()
+  const outs = new Set(shape.output.items.map((i) => norm(i.expr)))
+  return shape.order.items.every((it) => outs.has(norm(it.expr)))
+}
+
 export function useSamples(
   shape: QueryShape,
   enabled: boolean,
@@ -485,11 +520,11 @@ export function useSamples(
   /** 최종 결과를 펼쳐 볼 행 수. null이면 처음대로(앞의 몇 행만) 묻는다. */
   resultRows: number | null = null,
 ): Samples {
-  type Any = TableSample | JoinSample | GroupSample | DmlPreview | LimitSample | SetOpSample | WindowSample | SubquerySample | AddColumnPreview | ConstraintPreview | MergePreview | InsertMultiPreview
+  type Any = { ok: boolean } | TableSample | JoinSample | GroupSample | DmlPreview | LimitSample | SetOpSample | WindowSample | SubquerySample | AddColumnPreview | ConstraintPreview | MergePreview | InsertMultiPreview
   const [cache, setCache] = useState<ReadonlyMap<string, Load<Any>>>(() => new Map())
   const inflight = useRef(new Set<string>())
   const wanted = withResultRows(withChunk(requestsFor(shape, version), chunk), resultRows)
-  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result, wanted.hierarchy, wanted.hierarchyStats, wanted.ddl, wanted.change].filter(
+  const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result, wanted.hierarchy, wanted.hierarchyStats, wanted.parsed, wanted.ddl, wanted.change].filter(
     (r): r is Request => !!r,
   )
   const missing = keys.filter((r) => !cache.has(r.key))
@@ -497,12 +532,14 @@ export function useSamples(
 
   useEffect(() => {
     if (!enabled || missing.length === 0) return
-    const timer = setTimeout(() => {
-      for (const r of missing) {
+    const ask = (list: Request[]) => {
+      for (const r of list) {
         if (inflight.current.has(r.key)) continue
         inflight.current.add(r.key)
         const promise: Promise<Any> =
-          r.kind === 'result'
+          r.kind === 'parse'
+            ? parseSql(r.sql)
+            : r.kind === 'result'
             ? r.chunk !== undefined && r.head
               ? sampleSubquery(r.sql, r.with, r.rows ?? undefined, { index: r.chunk, head: r.head })
               : r.rows
@@ -540,8 +577,14 @@ export function useSamples(
           )
           .finally(() => inflight.current.delete(r.key))
       }
-    }, SAMPLE_DELAY_MS)
-    return () => clearTimeout(timer)
+    }
+    const fast = missing.filter((r) => !r.slow)
+    const slow = missing.filter((r) => r.slow)
+    const timers = [
+      fast.length ? setTimeout(() => ask(fast), SAMPLE_DELAY_MS) : null,
+      slow.length ? setTimeout(() => ask(slow), JUDGE_DELAY_MS) : null,
+    ]
+    return () => timers.forEach((t) => t && clearTimeout(t))
     // missing의 내용은 missingSignature로 대신 비교한다.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [enabled, missingSignature])
@@ -575,6 +618,8 @@ export function useSamples(
     hierarchyStats: read<SubquerySample>(wanted.hierarchyStats),
     ddl: read<AddColumnPreview | ConstraintPreview>(wanted.ddl),
     change: read<MergePreview | InsertMultiPreview>(wanted.change),
+    parsed: read<{ ok: boolean }>(wanted.parsed),
+    pending: enabled && missing.length > 0,
   }
 }
 

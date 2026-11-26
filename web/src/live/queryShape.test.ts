@@ -23,6 +23,24 @@ describe('readShape: 입력 상태표', () => {
     expect(read('SELECT *')).toEqual({ state: 'empty' })
   })
 
+  it('FROM 없이 값·함수만 고른 SELECT는 최종 결과를 DB에 묻는다(H2·DuckDB는 실행, 오라클은 DB가 오류를 낸다)', () => {
+    for (const sql of [
+      "SELECT 1 + 1 AS two, 'a' || 'b' AS ab",
+      'SELECT CURRENT_DATE',
+      "SELECT UPPER('x') AS u, CASE WHEN 1 = 1 THEN 'y' ELSE NULL END",
+      'SELECT 1.25e2, -3',
+      'SELECT (SELECT COUNT(*) FROM orders) AS n',
+    ]) {
+      expect(read(sql), sql).toEqual({ state: 'query', keyword: 'SELECT', with: null, result: { sql, complete: true, blocked: null } })
+    }
+  })
+
+  it('FROM 없이 컬럼 이름 같은 것을 쓰면 아직 FROM을 쓰는 중으로 본다', () => {
+    for (const sql of ['SELECT name', 'SELECT o.amount * 2', 'SELECT UPPER(name)', 'SELECT 1, "Name"', 'SELECT 1 +']) {
+      expect(read(sql).state, sql).not.toBe('query')
+    }
+  })
+
   it('FROM만 쓰면 기준 테이블 자리가 기다린다', () => {
     expect(base('SELECT * FROM ').base).toEqual({ kind: 'waiting' })
   })
@@ -36,7 +54,7 @@ describe('readShape: 입력 상태표', () => {
 
   it('이름을 치는 중이면 typing, 목록에 없는 이름이면 unknown', () => {
     expect(base('SELECT * FROM ord').base).toEqual({ kind: 'typing', text: 'ord' })
-    expect(base('SELECT * FROM dual').base).toEqual({ kind: 'unknown', text: 'dual' })
+    expect(base('SELECT * FROM dualx').base).toEqual({ kind: 'unknown', text: 'dualx' })
     expect(base('SELECT * FROM orders o LEFT JOIN cus').join?.table).toEqual({ kind: 'typing', text: 'cus' })
   })
 
@@ -384,6 +402,33 @@ describe('readShape: ORDER BY', () => {
     ])
   })
 
+  it('위치 번호가 *·별칭.*의 컬럼을 가리키면 펼친 컬럼으로 바꾼다', () => {
+    expect(order('SELECT * FROM orders ORDER BY 2 DESC')?.items).toEqual([{ expr: 'CUSTOMER_ID', dir: 'DESC', nulls: null }])
+    expect(order('SELECT * FROM orders ORDER BY 3')?.issue).toBeNull()
+    expect(order('SELECT o.* FROM orders o JOIN customers c ON c.customer_id = o.customer_id ORDER BY 1')?.items).toEqual([
+      { expr: 'o.ORDER_ID', dir: null, nulls: null },
+    ])
+    expect(order('SELECT c.name, o.* FROM orders o JOIN customers c ON c.customer_id = o.customer_id ORDER BY 3, 1')?.items.map((i) => i.expr)).toEqual([
+      'o.CUSTOMER_ID',
+      'c.name',
+    ])
+    // USING으로 합친 컬럼은 * 맨 앞에 한 번 나온다
+    const u = order('SELECT * FROM orders o JOIN customers c USING (customer_id) ORDER BY 1, 3')
+    expect(u?.items.map((i) => i.expr).join(' | ')).not.toContain('*')
+    expect(u?.items[1].expr).toBe('o.AMOUNT')
+  })
+
+  it('*가 몇 개의 컬럼인지 모르면(컬럼을 모르는 인라인 뷰 등) 위치 번호를 짐작하지 않는다', () => {
+    const o = order('SELECT * FROM (SELECT 1 AS a FROM dual) v ORDER BY 1')
+    expect(o?.issue).toBeNull()
+    expect(o?.unresolved).toBe(true)
+    expect(o?.items.map((i) => i.expr).join()).not.toContain('*')
+  })
+
+  it('*를 펼쳐도 없는 위치 번호면 이유를 남긴다', () => {
+    expect(order('SELECT * FROM orders ORDER BY 4')?.issue).toBe('ORDER BY 4: SELECT에 4번째 항목이 없습니다')
+  })
+
   it('없는 위치 번호는 완성되지 않은 것으로 보고 이유를 남긴다', () => {
     const o = order('SELECT order_id FROM orders ORDER BY 3')
     expect(o?.complete).toBe(false)
@@ -451,6 +496,13 @@ describe('readShape: GROUP BY', () => {
     expect(group('SELECT COUNT(*), MAX(amount) FROM orders')).toMatchObject({ keys: [], aggregates: ['COUNT(*)', 'MAX(amount)'], implicit: true, complete: true })
   })
 
+  it('이름 붙인 창(OVER w … WINDOW w AS (…))도 분석 함수다: 집계로 묶지 않고, 값은 최종 결과 표에서', () => {
+    const s = base('SELECT id, SUM(id) OVER w AS run FROM sales WINDOW w AS (ORDER BY id)')
+    expect(s.group).toBeNull()
+    expect(s.output?.unsupported).toBe('WINDOW로 이름 붙인 분석 함수는 DB가 실행한 최종 결과 표에서 값을 보여 줍니다')
+    expect(s.result?.complete).toBe(true)
+  })
+
   it('분석 함수(OVER)는 집계가 아니다', () => {
     expect(group('SELECT COUNT(*) OVER () AS n FROM orders')).toBeNull()
   })
@@ -493,6 +545,7 @@ describe('readShape: 데이터 변경(INSERT·UPDATE·DELETE)', () => {
   it('DELETE: 테이블, 별칭, 조건', () => {
     expect(dml('DELETE FROM orders o WHERE o.amount > 100')).toEqual({
       state: 'dml',
+      sql: 'DELETE FROM orders o WHERE o.amount > 100',
       kind: 'DELETE',
       table: { kind: 'table', table: ORDERS, alias: 'o' },
       call: 'o',
@@ -585,6 +638,7 @@ describe('readShape: SELECT 결과 컬럼(계산 컬럼·CASE·함수)', () => {
       joinCall: null,
       scalarSubquery: false,
       window: null,
+      expanded: true,
     })
   })
 
@@ -901,6 +955,28 @@ describe('readShape: 인라인 뷰(FROM 속 서브쿼리)', () => {
   it('SELECT 아닌 괄호는 안내만', () => {
     expect(base('SELECT * FROM (orders) o').note).toBe('FROM 괄호: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
   })
+
+  it('DUAL은 없는 테이블이 아니라 최종 결과만 보는 자리', () => {
+    for (const sql of ['SELECT 1 AS one FROM dual', 'SELECT 1 FROM DUAL d', 'SELECT LEVEL FROM dual CONNECT BY LEVEL <= 3']) {
+      const s = base(sql)
+      expect(s.base).toEqual({ kind: 'none' })
+      expect(s.note).toMatch(/^(DUAL|CONNECT BY): DB가 문장 전체를 실행한 최종 결과 표로/)
+      expect(s.result?.complete).toBe(true)
+    }
+    // 같은 이름의 테이블을 만들었으면 그 테이블
+    expect(readShape('SELECT * FROM dual', 18, [...tables, { name: 'DUAL', columns: [{ name: 'X', type: 'NUMBER' }] }]))
+      .toMatchObject({ base: { kind: 'table' } })
+  })
+
+  it('LATERAL (…)·FROM 속 함수(range(…) 등)는 없는 테이블이 아니라 최종 결과만 보는 자리', () => {
+    const l = base('SELECT o.order_id, t.n FROM orders o, LATERAL (SELECT COUNT(*) AS n FROM customers c WHERE c.customer_id = o.customer_id) t')
+    expect(l.join?.table).toEqual({ kind: 'none' })
+    expect(l.note).toBe('LATERAL: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+    const f = base('SELECT i FROM range(1, 5) t(i)')
+    expect(f.base).toEqual({ kind: 'none' })
+    expect(f.note).toBe('range(…): DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+    expect(base('SELECT * FROM orders o CROSS JOIN UNNEST(ARRAY[1, 2]) AS u(x)').join?.table).toEqual({ kind: 'none' })
+  })
 })
 
 describe('readShape: WHERE 속 서브쿼리', () => {
@@ -994,6 +1070,13 @@ describe('readShape: 집합 연산', () => {
     if (s.state !== 'setop') throw new Error(`setop이 아님: ${s.state}`)
     return s
   }
+
+  it('FROM 없이 값만 고른 가지(UNION ALL SELECT 99)도 완성된 가지다', () => {
+    const s = setop('SELECT customer_id FROM orders UNION ALL SELECT 99')
+    expect(s.branches.map((b) => b.complete)).toEqual([true, true])
+    expect(s.complete).toBe(true)
+    expect(setop('SELECT customer_id FROM orders UNION ALL SELECT name').branches[1].complete).toBe(false)
+  })
 
   it('가지와 연산을 나눈다. 마지막 ORDER BY는 전체에 걸린다', () => {
     const s = setop('SELECT customer_id FROM orders UNION ALL SELECT customer_id FROM customers ORDER BY 1')

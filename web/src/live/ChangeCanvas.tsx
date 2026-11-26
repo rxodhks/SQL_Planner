@@ -6,7 +6,7 @@ import { whereExample } from '../sqlBuilders'
 import type { InsertMultiShape, MergeShape } from './change'
 import type { DdlConstraint, DdlShape } from './ddl'
 import { joinReady, subqueryKey, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type PivotShape, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
-import type { Load, Samples } from './useSamples'
+import { distinctOrderInSelect, type Load, type Samples } from './useSamples'
 import './ChangeCanvas.css'
 
 /** 행 수 등 큰 숫자를 1,234처럼 쉼표로 끊는다. */
@@ -320,7 +320,7 @@ function Table({
         </td>
       ))
     return (
-      <motion.div className="live-table live-table-virtual" layout initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>
+      <motion.div className="live-table live-table-virtual" data-final-result={scrollTall || undefined} layout initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>
         <div className="live-table-name">{title}</div>
         <div className="live-scroll" style={{ maxHeight: SCROLL_HEIGHT }} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
           <table aria-label={label} aria-busy={view.busy} aria-rowcount={view.rows.length + 1}>
@@ -352,6 +352,7 @@ function Table({
   return (
     <motion.div
       className={awaiting ? 'live-table awaiting' : 'live-table'}
+      data-final-result={scrollTall || undefined}
       layout
       initial={{ opacity: 0, x: -28, scale: 0.92 }}
       animate={{ opacity: 1, x: 0, scale: 1 }}
@@ -451,7 +452,7 @@ function ChunkPager({ name, chunk, onChunk }: { name: string; chunk: { index: nu
 
 /** ORDER BY를 DB에 보낼 수 있는 상태인지(useSamples와 같은 판단) */
 const sentOrderReady = (o: NonNullable<Extract<QueryShape, { state: 'select' }>['order']>) =>
-  o.complete && !o.blocked && !o.issue && o.items.length > 0
+  o.complete && !o.blocked && !o.issue && !o.unresolved && o.items.length > 0
 
 const pickClass = (pick: boolean[] | null | undefined, i: number) => (pick ? (pick[i] ? 'col-picked' : 'col-dim') : undefined)
 
@@ -548,6 +549,12 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
         ) : (
           <>
             {body(shape, samples, onExample, onChunk)}
+            {/* 데이터를 바꿀 수 있는 단어가 있어 실행하지 않은 문장도 DB가 해석해 보고 거절했으면 그 오류 */}
+            {samples.parsed?.status === 'error' && (
+              <div className="live-status">
+                <p className="live-error">{samples.parsed.error}</p>
+              </div>
+            )}
             {statement && <Rehearse key={statement} shape={shape} statement={statement} plsql={plsql} tables={tables} />}
           </>
         )}
@@ -669,7 +676,12 @@ const DML_WORDS = {
  * INSERT·UPDATE·DELETE 미리보기. 실행하지 않고 같은 조건의 조회로 물은 결과로
  * 지워질 행(빨강), 바뀔 행(노랑, 칸에 전 → 후), 추가될 행(초록, 값 없는 칸은 기본값)을 보여 준다.
  */
+/** 실행하면 DB가 거절할 문장임을 알리는 말(서버와 같은 글) */
+const REJECTED = '실행하면 DB가 오류를 냅니다: '
+
 function dmlBody(shape: DmlShape, load: Samples['preview']) {
+  // 실행하면 DB가 거절할 이유(키가 겹침, NOT NULL에 NULL, 숫자 자리에 글자)
+  const problems = load.status === 'ready' ? (load.data.problems ?? []) : []
   const words = DML_WORDS[shape.kind]
   const slot = shape.table
   let view: TableView | null = null
@@ -680,7 +692,10 @@ function dmlBody(shape: DmlShape, load: Samples['preview']) {
     } else if (!shape.complete) {
       status = { text: '바뀔 행을 보려면 문장을 마저 쓰세요', tone: 'wait' }
     } else if (load.status === 'error') {
-      status = { text: `미리보기 오류: ${load.error}`, tone: 'info' }
+      // 실행하지 않고 해석만 해 봐도 DB가 거절한 문장이면 오류로 보여 준다
+      status = load.error.startsWith(REJECTED)
+        ? { text: load.error, tone: 'error' }
+        : { text: `미리보기 오류: ${load.error}`, tone: 'info' }
     } else if (load.status === 'ready') {
       const p = load.data
       const rows: Omit<RowView, 'key'>[] =
@@ -730,6 +745,12 @@ function dmlBody(shape: DmlShape, load: Samples['preview']) {
       </div>
       <div className="live-status" aria-live="polite">
         {status && <p className={status.tone === 'error' ? 'live-error' : status.tone === 'wait' ? 'live-wait' : 'live-info'}>{status.text}</p>}
+        {problems.map((p) => (
+          <p key={p} className="live-error">
+            {REJECTED}
+            {p}
+          </p>
+        ))}
       </div>
     </>
   )
@@ -1107,12 +1128,13 @@ function queryBody(shape: ReadQueryShape, load: Samples['result']) {
   let status: { text: string; tone: 'wait' | 'error' | 'info' }
   if (shape.result.blocked) {
     status = { text: `데이터를 바꿀 수 있는 단어(${shape.result.blocked})가 있어 미리 실행하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
-  } else if (!shape.result.complete) {
-    status = { text: `${shape.keyword} 문장을 마저 쓰면 DB가 실행한 결과가 여기에 나타납니다`, tone: 'wait' }
   } else if (load.status === 'error') {
+    // 다 쓰지 않은 것 같아도 입력이 멈추면 DB가 판정한다
     status = { text: `SQL 오류: ${load.error}`, tone: 'error' }
   } else if (data) {
     status = { text: `${shape.keyword}: DB가 문장 전체를 실행한 결과입니다. 전체 ${fmt(data.total)}행`, tone: 'info' }
+  } else if (!shape.result.complete) {
+    status = { text: `${shape.keyword} 문장을 마저 쓰면 DB가 실행한 결과가 여기에 나타납니다`, tone: 'wait' }
   } else {
     status = { text: 'DB가 실행하는 중', tone: 'wait' }
   }
@@ -1143,12 +1165,18 @@ function queryBody(shape: ReadQueryShape, load: Samples['result']) {
   )
 }
 
-function setopBody(shape: SetOpShape, load: Samples['setop']) {
+function setopBody(shape: SetOpShape, load: Samples['setop'], whole: Samples['result']) {
   const label = [...new Set(shape.ops)].join('·')
   let status: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
   const data = load.status === 'ready' ? load.data : null
+  // 다 쓰지 않은 것 같은 문장도 입력이 멈추면 DB가 문장 전체를 판정한다
+  const judged = !shape.complete && whole.status === 'ready' ? whole.data : null
   if (shape.blocked) {
     status = { text: `데이터를 바꿀 수 있는 단어(${shape.blocked})가 있어 미리 실행하지 않습니다. 실행 버튼으로 확인하세요`, tone: 'error' }
+  } else if (!shape.complete && whole.status === 'error') {
+    status = { text: `${label} 오류: ${whole.error}`, tone: 'error' }
+  } else if (judged) {
+    status = { text: `${label}: DB가 문장 전체를 실행한 결과입니다. 전체 ${fmt(judged.total)}행`, tone: 'info' }
   } else if (!shape.complete) {
     const n = shape.branches.findIndex((b) => !b.complete)
     status = { text: `${label}: ${n + 1}번째 SELECT를 마저 쓰면 결과를 합칩니다`, tone: 'wait' }
@@ -1182,6 +1210,20 @@ function setopBody(shape: SetOpShape, load: Samples['setop']) {
               )
             })}
           {!data && shape.branches.map((b, k) => <SlotBox key={`branch-wait-${k}`} title={`${k + 1}번째 SELECT`} text={b.complete ? '실행 대기' : '입력 중'} />)}
+          {judged && (
+            <Table
+              key="setop-judged"
+              view={{ columns: judged.columns, rows: keyed(judged.rows.map((cells) => ({ cells, tone: 'match' as Tone })), 'j'), keyColumn: -1, busy: false, error: null, pick: null }}
+              label={`${label} 결과`}
+              placeholderRows={0}
+              scrollTall
+              title={
+                <span className="combined-title">
+                  {label} 결과 <ResultCaption total={judged.total} shown={judged.rows.length} />
+                </span>
+              }
+            />
+          )}
           {data && (
             <Table
               key="setop-result"
@@ -1318,7 +1360,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
   if (shape.state === 'other') {
     return <Hint>{shape.keyword} 문장은 실행 버튼을 눌러야 반영됩니다. 입력 중에는 SELECT만 미리 보여 줍니다</Hint>
   }
-  if (shape.state === 'setop') return setopBody(shape, samples.setop)
+  if (shape.state === 'setop') return setopBody(shape, samples.setop, samples.result)
   if (shape.state === 'query') return queryBody(shape, samples.result)
   const subKey = (sql: string) => subqueryKey(shape.with, sql)
   const join = shape.join
@@ -1425,7 +1467,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
   const order = shape.order
   const sentWhere = !!where && where.complete && !where.blocked && !where.unsupported && !!where.text
   // GROUP BY가 있으면 ORDER BY는 그룹 순서로 묻는다(useSamples와 같은 판단).
-  const sentOrder = !!order && order.complete && !order.blocked && !order.issue && order.items.length > 0 && !shape.group && !shape.distinct && shape.limit?.syntax !== 'ROWNUM'
+  const sentOrder = !!order && order.complete && !order.blocked && !order.issue && !order.unresolved && order.items.length > 0 && !shape.group && !shape.distinct && shape.limit?.syntax !== 'ROWNUM'
   const askedWhat = sentWhere && sentOrder ? 'WHERE·ORDER BY를' : sentWhere ? 'WHERE 조건을' : 'ORDER BY를'
 
   let whereStatus: { text: string; tone: 'wait' | 'error' | 'info' } | null = null
@@ -1623,12 +1665,16 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
       }
     } else if (order.issue) {
       orderStatus = { text: order.issue, tone: 'error' }
+    } else if (order.unresolved) {
+      orderStatus = { text: `ORDER BY ${order.text}: *가 어떤 컬럼인지 몰라 순서는 최종 결과 표에서 봅니다`, tone: 'info' }
     } else if (!order.complete || order.items.length === 0) {
       orderStatus = { text: 'ORDER BY 기준 입력 대기', tone: 'wait' }
     } else if (shape.group) {
       orderStatus = grouped ? { text: `그룹을 ORDER BY ${order.text} 순서로 놓았습니다`, tone: 'info' } : null
     } else if (distinct) {
-      orderStatus = grouped ? { text: `중복을 뺀 행을 ORDER BY ${order.text} 순서로 놓았습니다`, tone: 'info' } : null
+      orderStatus = !distinctOrderInSelect(shape)
+        ? { text: `ORDER BY ${order.text}: SELECT에 없는 기준이라 중복을 뺀 결과의 순서는 최종 결과 표에서 봅니다`, tone: 'info' }
+        : grouped ? { text: `중복을 뺀 행을 ORDER BY ${order.text} 순서로 놓았습니다`, tone: 'info' } : null
     } else if (shape.limit) {
       // ROWNUM은 정렬 전에 자르므로 그 설명은 행 개수 제한 줄에서 한다.
       orderStatus =

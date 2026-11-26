@@ -336,6 +336,27 @@ class SampleApiTest {
     }
 
     @Test
+    void orderByAnAnalyticFunctionIsComputedFirstThenRanked() throws Exception {
+        // SELECT ..., ROW_NUMBER() OVER (ORDER BY o.ORDER_NO DESC) AS rn FROM S_ORDERS o ORDER BY rn
+        // 정렬 기준의 분석 함수는 따로 계산한 뒤 그 값으로 순위를 매긴다(분석 함수 안에 분석 함수를 넣지 않는다).
+        String b = body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\",\"where\":\"o.ORDER_NO > 2\","
+                + "\"orderBy\":[{\"expr\":\"ROW_NUMBER() OVER (ORDER BY o.ORDER_NO DESC)\"}],"
+                + "\"select\":[\"o.ORDER_NO * 10\"]}");
+        java.util.List<java.util.List<Object>> rows = com.jayway.jsonpath.JsonPath.read(b, "$.rows");
+        java.util.List<Integer> rank = ints(b, "$.rank");
+        java.util.List<java.util.List<Object>> values = com.jayway.jsonpath.JsonPath.read(b, "$.values");
+        org.assertj.core.api.Assertions.assertThat(rows).as(b).hasSize(5);
+        for (int i = 0; i < rows.size(); i++) {
+            int no = ((Number) rows.get(i).get(0)).intValue();
+            org.assertj.core.api.Assertions.assertThat(rank.get(i)).as(b).isEqualTo(5 - no);
+            org.assertj.core.api.Assertions.assertThat(((Number) values.get(i).get(0)).intValue()).as(b).isEqualTo(no * 10);
+        }
+        // 행 열에는 정렬 기준 값이 섞이지 않는다
+        org.assertj.core.api.Assertions.assertThat(com.jayway.jsonpath.JsonPath.<java.util.List<Object>>read(b, "$.columns"))
+                .as(b).containsExactly("ORDER_NO", "CUSTOMER_ID");
+    }
+
+    @Test
     void orderByAndWhereTogetherGiveKeepAndRank() throws Exception {
         String b = body("/api/sample/table", "{\"table\":\"S_ORDERS\",\"alias\":\"o\",\"where\":\"o.ORDER_NO > 3\","
                 + "\"orderBy\":[{\"expr\":\"o.ORDER_NO\"}]}");
@@ -600,6 +621,20 @@ class SampleApiTest {
                 .andExpect(jsonPath("$.columns", contains("CUSTOMER_ID")))
                 .andExpect(jsonPath("$.rows[*][0]", contains("C1", "C2")))
                 .andExpect(jsonPath("$.total").value(2));
+    }
+
+    @Test
+    void wholeStatementWithTwoColumnsOfTheSameNameStillRuns() throws Exception {
+        // SELECT *로 두 테이블을 이으면 CUSTOMER_ID가 두 번 나온다. DB는 그대로 실행하지만, 감싸서 실행하면 이름이 겹쳐 거절한다.
+        call("/api/sample/subquery", "{\"sql\":\"SELECT * FROM S_ORDERS o JOIN S_CUSTOMERS c ON c.CUSTOMER_ID = o.CUSTOMER_ID ORDER BY o.ORDER_NO\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.columns", contains("ORDER_NO", "CUSTOMER_ID", "CUSTOMER_ID", "NAME")))
+                .andExpect(jsonPath("$.rows[*][0]", contains(1, 2, 3, 4)))
+                .andExpect(jsonPath("$.total").value(4));
+        // 틀린 문장이면 감싸지 않은 문장의 DB 오류를 그대로 보여 준다
+        call("/api/sample/subquery", "{\"sql\":\"SELECT * FROM S_ORDERS o JOIN S_CUSTOMERS c ON c.NOPE = o.CUSTOMER_ID\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error", org.hamcrest.Matchers.containsStringIgnoringCase("NOPE")));
     }
 
     @Test
