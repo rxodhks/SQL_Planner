@@ -44,6 +44,14 @@ class DuckDbEngineTest {
     }
 
     @Test
+    void hugeIntSumsAreNumbersLikeOtherIntegers() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL), (2, 'b', 2, NULL)", 10);
+        // DuckDB의 SUM(정수)은 HUGEINT: 다른 정수처럼 숫자로, 15자리를 넘으면 글자로 그대로
+        QueryResult r = engine.execute("SELECT SUM(1), SUM(id), CAST('123456789012345678901' AS HUGEINT) FROM t", 10);
+        assertThat(r.rows()).containsExactly(List.of(2L, 3L, "123456789012345678901"));
+    }
+
+    @Test
     void maxRowsTruncatesEvenWithoutSetMaxRows() {
         QueryResult r = engine.execute("SELECT * FROM range(1500)", 1000);
         assertThat(r.rows()).hasSize(1000);

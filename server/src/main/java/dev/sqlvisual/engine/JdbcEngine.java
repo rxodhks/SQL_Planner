@@ -1014,6 +1014,10 @@ public abstract class JdbcEngine implements SqlEngine {
                 || v instanceof Double || v instanceof Float) {
             return v;
         }
+        if (v instanceof java.math.BigInteger b) {
+            // DuckDB의 SUM(정수)은 HUGEINT로 온다: 다른 정수처럼 숫자로(15자리를 넘으면 글자로)
+            return b.abs().toString().length() <= 15 ? (Object) b.longValueExact() : b.toString();
+        }
         if (v instanceof BigDecimal d) {
             BigDecimal s = d.signum() == 0 ? BigDecimal.ZERO : d.stripTrailingZeros();
             if (s.scale() <= 0 && s.precision() - s.scale() <= 15) {
