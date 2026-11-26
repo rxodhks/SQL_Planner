@@ -899,10 +899,15 @@ await check('DuckDB: 최종 결과를 50행까지 펼치고 다시 6행으로 �
   await canvas.getByText('전체 1,500행 중 앞의 50행').waitFor({ timeout: 15000 })
   expect((await final.locator('tbody tr').count()) === 50, '50행')
   expect((await final.locator('tbody tr').nth(49).innerText()).trim() === '50', await final.locator('tbody tr').nth(49).innerText())
-  // 다른 쿼리를 써도 펼친 채
+  // 다른 쿼리를 써도 펼친 채. 바로 앞 결과도 같은 제목이라, 첫 행이 새 결과(1500)로 바뀔 때까지 기다린다.
   await setSql('SELECT id FROM sales ORDER BY id DESC')
+  await page.waitForFunction(
+    () => document.querySelector('table[aria-label="최종 결과"] tbody tr')?.textContent?.trim() === '1500',
+    null,
+    { timeout: 15000 },
+  )
   await canvas.getByText('전체 1,500행 중 앞의 50행').waitFor({ timeout: 15000 })
-  expect((await final.locator('tbody tr').first().innerText()).trim() === '1500', await final.locator('tbody tr').first().innerText())
+  expect((await final.locator('tbody tr').count()) === 50, '내림차순도 50행')
   await canvas.getByRole('button', { name: '6행만 보기' }).click()
   await canvas.getByText('전체 1,500행 중 앞의 6행').waitFor({ timeout: 15000 })
 })
