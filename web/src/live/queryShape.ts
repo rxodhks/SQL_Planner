@@ -549,6 +549,8 @@ function readTable(
   i: number,
   tables: TableInfo[],
   ctx: FromCtx = NO_CTX,
+  /** SELECT의 FROM·JOIN 자리인지(INSERT INTO t (…)·UPDATE t의 테이블 자리가 아니라) */
+  inFrom = false,
 ): { slot: Slot; next: number; note: string | null; call: string | null } {
   const derived = ctx.derived
   const t = ts[i]
@@ -568,6 +570,22 @@ function readTable(
     const columns = t.closed ? derived.get(subqueryKey(ctx.withText, sql)) : undefined
     if (columns) return { slot: { kind: 'table', table: { name: alias ?? '인라인 뷰', columns }, alias, subquery: sql }, next, note: null, call }
     return { slot: { kind: 'derived', sql, alias, closed: t.closed }, next, note: null, call }
+  }
+  // LATERAL (…)과 FROM 속 함수(range(…)·UNNEST(…)·TABLE(…) 등): 컬럼을 미리 알 수 없어 DB가 실행한 최종 결과로 본다.
+  if (inFrom && isName(t) && !t.open && ts[i + 1]?.type === 'parens') {
+    const lateral = t.parts.length === 1 && !t.parts[0].quoted && t.parts[0].text.toUpperCase() === 'LATERAL'
+    let next = i + 2
+    if (word(ts[next]) === 'AS') next++
+    let call: string | null = null
+    const a = ts[next]
+    if (isName(a) && a.parts.length === 1 && !a.open && !TABLE_NOT_ALIAS.has(plainWord(a) ?? '')) {
+      call = written(a.parts[0])
+      next++
+      // 별칭 뒤 컬럼 이름 목록: t(i)
+      if (ts[next]?.type === 'parens') next++
+    }
+    const name = t.parts.map((p) => p.text).join('.')
+    return { slot: { kind: 'none' }, next, note: later(lateral ? 'LATERAL' : `${name}(…)`), call }
   }
   if (!isName(t) || t.open) {
     return { slot: t && isName(t) ? { kind: 'typing', text: t.parts.map((p) => p.text).join('.') } : { kind: 'waiting' }, next: isName(t) ? i + 1 : i, note: null, call: null }
@@ -593,6 +611,10 @@ function readTable(
     return { slot: { kind: 'derived', sql, alias, closed: true, cte: last.text }, next, note: null, call }
   }
   if (table) return { slot: { kind: 'table', table, alias }, next, note: null, call }
+  // 오라클·H2의 DUAL: 테이블 목록에 없지만 있는 자리. DB가 실행한 최종 결과로 본다.
+  if (inFrom && t.parts.length === 1 && !last.quoted && last.text.toUpperCase() === 'DUAL') {
+    return { slot: { kind: 'none' }, next, note: later('DUAL'), call }
+  }
   const partial = tables.some((tb) =>
     last.quoted ? tb.name.startsWith(last.text) : tb.name.toUpperCase().startsWith(last.text.toUpperCase()),
   )
@@ -966,7 +988,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
   }
   if (fromIdx < 0) return { state: 'empty' }
 
-  const baseRead = readTable(doc, ts, fromIdx + 1, tables, ctx)
+  const baseRead = readTable(doc, ts, fromIdx + 1, tables, ctx, true)
   noteOnce(baseRead.note)
   const base = baseRead.slot
   let i = baseRead.next
@@ -988,7 +1010,7 @@ export function readShape(doc: string, cursor: number, tables: TableInfo[], deri
       kind = start.kind
       next = start.next
     }
-    const tableRead = readTable(doc, ts, next, tables, ctx)
+    const tableRead = readTable(doc, ts, next, tables, ctx, true)
     noteOnce(tableRead.note)
     i = tableRead.next
     const slot = tableRead.slot

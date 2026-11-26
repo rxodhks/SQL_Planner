@@ -58,6 +58,11 @@ jobs:
             sleep 2
           done
 
+      - name: Diag (temporary)
+        if: matrix.engine == 'oracle' && matrix.shard == '0/2'
+        working-directory: web
+        run: node e2e/combos/diag.tmp.mjs || true
+
       - name: SQL combos
         working-directory: web
         env:

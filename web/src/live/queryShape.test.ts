@@ -36,7 +36,7 @@ describe('readShape: 입력 상태표', () => {
 
   it('이름을 치는 중이면 typing, 목록에 없는 이름이면 unknown', () => {
     expect(base('SELECT * FROM ord').base).toEqual({ kind: 'typing', text: 'ord' })
-    expect(base('SELECT * FROM dual').base).toEqual({ kind: 'unknown', text: 'dual' })
+    expect(base('SELECT * FROM dualx').base).toEqual({ kind: 'unknown', text: 'dualx' })
     expect(base('SELECT * FROM orders o LEFT JOIN cus').join?.table).toEqual({ kind: 'typing', text: 'cus' })
   })
 
@@ -928,6 +928,28 @@ describe('readShape: 인라인 뷰(FROM 속 서브쿼리)', () => {
 
   it('SELECT 아닌 괄호는 안내만', () => {
     expect(base('SELECT * FROM (orders) o').note).toBe('FROM 괄호: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+  })
+
+  it('DUAL은 없는 테이블이 아니라 최종 결과만 보는 자리', () => {
+    for (const sql of ['SELECT 1 AS one FROM dual', 'SELECT 1 FROM DUAL d', 'SELECT LEVEL FROM dual CONNECT BY LEVEL <= 3']) {
+      const s = base(sql)
+      expect(s.base).toEqual({ kind: 'none' })
+      expect(s.note).toMatch(/^(DUAL|CONNECT BY): DB가 문장 전체를 실행한 최종 결과 표로/)
+      expect(s.result?.complete).toBe(true)
+    }
+    // 같은 이름의 테이블을 만들었으면 그 테이블
+    expect(readShape('SELECT * FROM dual', 18, [...tables, { name: 'DUAL', columns: [{ name: 'X', type: 'NUMBER' }] }]))
+      .toMatchObject({ base: { kind: 'table' } })
+  })
+
+  it('LATERAL (…)·FROM 속 함수(range(…) 등)는 없는 테이블이 아니라 최종 결과만 보는 자리', () => {
+    const l = base('SELECT o.order_id, t.n FROM orders o, LATERAL (SELECT COUNT(*) AS n FROM customers c WHERE c.customer_id = o.customer_id) t')
+    expect(l.join?.table).toEqual({ kind: 'none' })
+    expect(l.note).toBe('LATERAL: DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+    const f = base('SELECT i FROM range(1, 5) t(i)')
+    expect(f.base).toEqual({ kind: 'none' })
+    expect(f.note).toBe('range(…): DB가 문장 전체를 실행한 최종 결과 표로 바로 보여 줍니다')
+    expect(base('SELECT * FROM orders o CROSS JOIN UNNEST(ARRAY[1, 2]) AS u(x)').join?.table).toEqual({ kind: 'none' })
   })
 })
 
