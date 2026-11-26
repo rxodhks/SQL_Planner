@@ -1,0 +1,77 @@
+name: SQL combos
+
+# SQL 조합 자동 테스트: 문장 1,600여 개를 세 DB에서 화면에 입력해 보고, 변화 칸을 DB가 직접 실행한 결과와 비교한다.
+on:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  combos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [h2, duckdb, oracle]
+        shard: ["0/2", "1/2"]
+    services:
+      oracle:
+        image: gvenzl/oracle-free:23-slim-faststart
+        env:
+          ORACLE_PASSWORD: sys_password
+          APP_USER: planner
+          APP_USER_PASSWORD: planner
+        ports:
+          - 1521:1521
+        options: >-
+          --health-cmd healthcheck.sh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Build server
+        working-directory: server
+        run: ./gradlew bootJar --no-daemon
+
+      - name: Install web
+        working-directory: web
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Start server and web
+        run: |
+          java -jar server/build/libs/sql-planner-server-0.1.0.jar > server.log 2>&1 &
+          (cd web && npm run dev > ../web.log 2>&1 &)
+          for i in $(seq 1 60); do
+            curl -sf http://127.0.0.1:8080/api/session && curl -sf http://localhost:5173 > /dev/null && break
+            sleep 2
+          done
+
+      - name: SQL combos
+        working-directory: web
+        env:
+          ENGINE: ${{ matrix.engine }}
+          SHARD: ${{ matrix.shard }}
+          REPORT_DIR: ${{ github.workspace }}/combo-report
+        run: node e2e/combos/run.mjs
+
+      - name: Server log
+        if: failure()
+        run: tail -n 60 server.log || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: combo-report-${{ matrix.engine }}-${{ strategy.job-index }}
+          path: combo-report

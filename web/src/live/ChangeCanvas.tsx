@@ -320,7 +320,7 @@ function Table({
         </td>
       ))
     return (
-      <motion.div className="live-table live-table-virtual" layout initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>
+      <motion.div className="live-table live-table-virtual" data-final-result={scrollTall || undefined} layout initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>
         <div className="live-table-name">{title}</div>
         <div className="live-scroll" style={{ maxHeight: SCROLL_HEIGHT }} onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}>
           <table aria-label={label} aria-busy={view.busy} aria-rowcount={view.rows.length + 1}>
@@ -352,6 +352,7 @@ function Table({
   return (
     <motion.div
       className={awaiting ? 'live-table awaiting' : 'live-table'}
+      data-final-result={scrollTall || undefined}
       layout
       initial={{ opacity: 0, x: -28, scale: 0.92 }}
       animate={{ opacity: 1, x: 0, scale: 1 }}

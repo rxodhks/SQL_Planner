@@ -1374,6 +1374,13 @@ describe('ChangeCanvas: 최종 결과', () => {
     expect(onResultRows).toHaveBeenLastCalledWith(null)
   })
 
+  it('최종 결과 표만 data-final-result로 표시(자동 조합 테스트가 찾는다)', () => {
+    show(select(table(ORDERS, 'o')), { ...none, base: ready(ordersSample), result: ready({ columns: ['ORDER_ID'], rows: [[1]], total: 1 }) })
+    const marked = document.querySelectorAll('[data-final-result]')
+    expect(marked).toHaveLength(1)
+    expect(within(marked[0] as HTMLElement).getByRole('table')).toHaveAccessibleName('최종 결과')
+  })
+
   it('6행 이하로 다 보이면 더 보기 버튼이 없다', () => {
     show(select(table(ORDERS, 'o')), { ...none, base: ready(ordersSample), result: ready({ columns: ['ORDER_ID'], rows: [[1], [2]], total: 2 }) })
     expect(screen.queryByRole('button', { name: '50행까지 보기' })).toBeNull()
