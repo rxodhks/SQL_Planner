@@ -21,8 +21,8 @@ public class SetOpService {
     static final int BRANCH_ROWS = 5;
     static final int RESULT_ROWS = 6;
 
-    /** with: 앞의 WITH 절(있으면), branches: 각 SELECT, whole: 문장 전체 */
-    public record SetOpRequest(String with, List<String> branches, String whole) {
+    /** with: 앞의 WITH 절(있으면), branches: 각 SELECT, whole: 문장 전체, resultRows: 최종 결과 행 수(없으면 6, 최대 50) */
+    public record SetOpRequest(String with, List<String> branches, String whole, Integer resultRows) {
     }
 
     /** inResult: 그 행이 최종 결과에 있는지 */
@@ -44,7 +44,8 @@ public class SetOpService {
         }
         SqlEngine engine = WithPrefixEngine.of(manager.current(), req.with());
         String wholeSrc = "(" + FromChain.checkedSubquery(req.whole()) + "\n) \"SQLP_W\"";
-        QueryResult result = engine.execute("SELECT \"SQLP_W\".* FROM " + wholeSrc, RESULT_ROWS, SampleService.TIMEOUT_SECONDS);
+        int resultRows = req.resultRows() == null ? RESULT_ROWS : Math.max(1, Math.min(req.resultRows(), SampleService.MAX_SUBQUERY_ROWS));
+        QueryResult result = engine.execute("SELECT \"SQLP_W\".* FROM " + wholeSrc, resultRows, SampleService.TIMEOUT_SECONDS);
         long total = count(engine, wholeSrc);
         List<String> wcols = result.columns();
 

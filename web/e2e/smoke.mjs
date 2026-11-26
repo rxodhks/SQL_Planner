@@ -885,9 +885,26 @@ await check('DuckDB: INSERT 미리보기(한 행짜리 테이블 없이 값 계�
 await check('DuckDB: LIMIT도 DB가 센 남는 행 수로', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('SELECT id, amount FROM sales ORDER BY amount DESC LIMIT 2')
-  await canvas.getByText('LIMIT: 전체 1500행 중 앞의 2행만 남고 나머지는 잘립니다').waitFor({ timeout: 10000 })
+  await canvas.getByText('LIMIT: 전체 1,500행 중 앞의 2행만 남고 나머지는 잘립니다').waitFor({ timeout: 10000 })
   const first = await canvas.getByRole('table', { name: '행 개수 제한 결과' }).locator('tbody tr').first().innerText()
   expect(first.includes('1500') && first.includes('2250'), [first, ...sampleLog].join('\n'))
+})
+
+await check('DuckDB: 최종 결과를 50행까지 펼치고 다시 6행으로 접음', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT id FROM sales ORDER BY id')
+  const final = canvas.getByRole('table', { name: '최종 결과' })
+  await canvas.getByText('전체 1,500행 중 앞의 6행').waitFor({ timeout: 15000 })
+  await canvas.getByRole('button', { name: '50행까지 보기' }).click()
+  await canvas.getByText('전체 1,500행 중 앞의 50행').waitFor({ timeout: 15000 })
+  expect((await final.locator('tbody tr').count()) === 50, '50행')
+  expect((await final.locator('tbody tr').nth(49).innerText()).trim() === '50', await final.locator('tbody tr').nth(49).innerText())
+  // 다른 쿼리를 써도 펼친 채
+  await setSql('SELECT id FROM sales ORDER BY id DESC')
+  await canvas.getByText('전체 1,500행 중 앞의 50행').waitFor({ timeout: 15000 })
+  expect((await final.locator('tbody tr').first().innerText()).trim() === '1500', await final.locator('tbody tr').first().innerText())
+  await canvas.getByRole('button', { name: '6행만 보기' }).click()
+  await canvas.getByText('전체 1,500행 중 앞의 6행').waitFor({ timeout: 15000 })
 })
 
 await check('DuckDB: 되돌리며 미리보기(세이브포인트 없이 트랜잭션째), 커밋하지 않은 변경이 있으면 거절', async () => {

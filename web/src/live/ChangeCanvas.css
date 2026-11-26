@@ -529,3 +529,22 @@
   opacity: 0.4;
   cursor: default;
 }
+
+/* 최종 결과 표 제목 옆: 50행까지 보기 · 6행만 보기 */
+.more-rows {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.more-rows:hover {
+  color: var(--text);
+  border-color: var(--accent-soft);
+}

@@ -703,6 +703,55 @@ describe('useSamples: WITH, 집합 연산, 분석 함수, ROLLUP', () => {
     expect(api.sampleSubquery).toHaveBeenCalledWith('SELECT * FROM big', W)
   })
 
+  it('최종 결과를 펼치면(resultRows) 그 행 수로 다시 묻고, 접으면 처음 것을 그대로 쓴다', async () => {
+    vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: ['X'], rows: [], total: 0 })
+    const shape = { state: 'query', keyword: 'PIVOT', with: null, result: { sql: 'PIVOT t ON g USING SUM(a)', complete: true, blocked: null } } as QueryShape
+    const { rerender } = renderHook(({ n }) => useSamples(shape, true, 0, undefined, null, n), { initialProps: { n: null as number | null } })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenLastCalledWith('PIVOT t ON g USING SUM(a)', null)
+    rerender({ n: 50 })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenLastCalledWith('PIVOT t ON g USING SUM(a)', null, 50)
+    rerender({ n: null })
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenCalledTimes(2)
+  })
+
+  it('구간으로 나눠 계산하는 최종 결과도 펼친 행 수로 묻는다', async () => {
+    vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: ['X'], rows: [], total: 0 })
+    const head = { start: 14, end: 17, alias: false }
+    const shape = { ...only(ORDERS), result: { sql: 'SELECT * FROM ORDERS', complete: true, blocked: null, head: { start: 14, end: 20, alias: false } } } as QueryShape
+    renderHook(() => useSamples(shape, true, 0, undefined, 2, 50))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSubquery).toHaveBeenCalledWith('SELECT * FROM ORDERS', null, 50, { index: 2, head: { ...head, end: 20 } })
+  })
+
+  it('집합 연산 결과를 펼치면 resultRows를 함께 보낸다', async () => {
+    vi.mocked(api.sampleSetOp).mockResolvedValue({ branches: [], columns: [], rows: [], total: 0 })
+    const shape: QueryShape = {
+      state: 'setop',
+      with: null,
+      branches: [
+        { sql: 'SELECT a FROM x', complete: true },
+        { sql: 'SELECT a FROM y', complete: true },
+      ],
+      ops: ['UNION'],
+      whole: 'SELECT a FROM x UNION SELECT a FROM y',
+      result: { sql: 'SELECT a FROM x UNION SELECT a FROM y', complete: true, blocked: null },
+      complete: true,
+      blocked: null,
+      note: null,
+    }
+    renderHook(() => useSamples(shape, true, 0, undefined, null, 50))
+    act(() => vi.advanceTimersByTime(SAMPLE_DELAY_MS))
+    await flush()
+    expect(api.sampleSetOp).toHaveBeenCalledWith({ branches: ['SELECT a FROM x', 'SELECT a FROM y'], whole: 'SELECT a FROM x UNION SELECT a FROM y', resultRows: 50 })
+  })
+
   it('집합 연산은 다 쓴 뒤 가지와 전체를 한 번에 묻는다', async () => {
     vi.mocked(api.sampleSetOp).mockResolvedValue({ branches: [], columns: [], rows: [], total: 0 })
     const shape: QueryShape = {
