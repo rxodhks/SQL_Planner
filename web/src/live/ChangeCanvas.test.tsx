@@ -1220,6 +1220,14 @@ describe('ChangeCanvas: 집합 연산', () => {
     expect(screen.getByText('MINUS: 첫째 SELECT에서 둘째 SELECT에도 있는 행을 뺍니다. 흐린 행이 빠지는 행입니다. 결과 1행')).toBeInTheDocument()
   })
 
+  it('집합 연산 결과도 50행까지 펼침', async () => {
+    const onResultRows = vi.fn()
+    render(<ChangeCanvas shape={shape} samples={{ ...none, setop: ready({ ...data, total: 4000 }) }} connected onResultRows={onResultRows} />)
+    expect(screen.getByText(/전체 4,000행 중 앞의/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '50행까지 보기' }))
+    expect(onResultRows).toHaveBeenLastCalledWith(50)
+  })
+
   it('UNION은 합쳐진 중복 수를 알린다', () => {
     show({ ...shape, ops: ['UNION'] }, { ...none, setop: ready({ ...data, total: 5 }) })
     expect(screen.getByText('UNION: 이어 붙인 뒤 같은 행은 하나만 남깁니다. 7행 중 2행이 합쳐져 결과 5행')).toBeInTheDocument()
@@ -1345,6 +1353,39 @@ describe('ChangeCanvas: 최종 결과', () => {
     const final = screen.getByRole('table', { name: '최종 결과' })
     expect(within(final).getAllByRole('row')).toHaveLength(3)
     expect(screen.getByText('전체 7행 중 앞의 2행')).toBeInTheDocument()
+  })
+
+  it('큰 행 수는 쉼표로 끊어 보여 준다', () => {
+    show(select(table(ORDERS, 'o')), { ...none, base: ready(ordersSample), result: ready({ columns: ['ORDER_ID'], rows: [[1], [2]], total: 150000 }) })
+    expect(screen.getByText('전체 150,000행 중 앞의 2행')).toBeInTheDocument()
+  })
+
+  it('더 있으면 "50행까지 보기", 펼친 뒤에는 "6행만 보기"로 되돌림', async () => {
+    const onResultRows = vi.fn()
+    const s = { ...none, base: ready(ordersSample), result: ready({ columns: ['ORDER_ID'], rows: [[1], [2], [3], [4], [5], [6]], total: 90000 }) }
+    const { rerender } = render(<ChangeCanvas shape={select(table(ORDERS, 'o'))} samples={s} connected onResultRows={onResultRows} />)
+    await userEvent.click(screen.getByRole('button', { name: '50행까지 보기' }))
+    expect(onResultRows).toHaveBeenLastCalledWith(50)
+    const wide = { ...s, result: ready({ columns: ['ORDER_ID'], rows: Array.from({ length: 50 }, (_, i) => [i + 1]), total: 90000 }) }
+    rerender(<ChangeCanvas shape={select(table(ORDERS, 'o'))} samples={wide} connected resultRows={50} onResultRows={onResultRows} />)
+    expect(within(screen.getByRole('table', { name: '최종 결과' })).getAllByRole('row')).toHaveLength(51)
+    expect(screen.getByText('전체 90,000행 중 앞의 50행')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '6행만 보기' }))
+    expect(onResultRows).toHaveBeenLastCalledWith(null)
+  })
+
+  it('6행 이하로 다 보이면 더 보기 버튼이 없다', () => {
+    show(select(table(ORDERS, 'o')), { ...none, base: ready(ordersSample), result: ready({ columns: ['ORDER_ID'], rows: [[1], [2]], total: 2 }) })
+    expect(screen.queryByRole('button', { name: '50행까지 보기' })).toBeNull()
+  })
+
+  it('SELECT로 시작하지 않는 조회와 집합 연산의 결과에도 더 보기', async () => {
+    const onResultRows = vi.fn()
+    const q = { state: 'query', keyword: 'PIVOT', with: null, result: { sql: 'PIVOT t ON g USING SUM(a)', complete: true, blocked: null } } as QueryShape
+    render(<ChangeCanvas shape={q} samples={{ ...none, result: ready({ columns: ['A'], rows: [[1]], total: 1200 }) }} connected onResultRows={onResultRows} />)
+    expect(screen.getByText('전체 1,200행 중 앞의 1행')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '50행까지 보기' }))
+    expect(onResultRows).toHaveBeenLastCalledWith(50)
   })
 
   it('틀린 쿼리는 DB 오류 문구', () => {

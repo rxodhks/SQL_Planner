@@ -433,7 +433,7 @@ export const sampleSubquery = (sql: string, withText?: string | null, rows?: num
   })
 
 /** 집합 연산: 가지마다 앞쪽 행과 그 행이 결과에 남는지(inResult), 전체 결과의 앞쪽 행 */
-export type SetOpRequest = { with?: string; branches: string[]; whole: string }
+export type SetOpRequest = { with?: string; branches: string[]; whole: string; /** 최종 결과 행 수(없으면 6, 최대 50) */ resultRows?: number }
 export type SetOpBranch = { columns: string[]; rows: CellValue[][]; inResult: boolean[]; total: number }
 export type SetOpSample = { branches: SetOpBranch[]; columns: string[]; rows: CellValue[][]; total: number }
 export const sampleSetOp = (req: SetOpRequest) => call<SetOpSample>('/api/sample/setop', 'POST', req)

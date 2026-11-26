@@ -151,6 +151,21 @@ class SetOpWindowApiTest {
     }
 
     @Test
+    void resultRowsWidensTheFinalResultUpToFifty() throws Exception {
+        String branches = "\"branches\":[\"SELECT CUSTOMER_ID FROM W_ORDERS\",\"SELECT CUSTOMER_ID FROM W_CUSTOMERS\"],"
+                + "\"whole\":\"SELECT CUSTOMER_ID FROM W_ORDERS UNION ALL SELECT CUSTOMER_ID FROM W_CUSTOMERS\"";
+        String plain = body("/api/sample/setop", "{" + branches + "}");
+        assertThat(((Number) JsonPath.read(plain, "$.total")).intValue()).as(plain).isEqualTo(10);
+        assertThat(JsonPath.<List<Object>>read(plain, "$.rows")).as(plain).hasSize(SetOpService.RESULT_ROWS);
+        String wide = body("/api/sample/setop", "{" + branches + ",\"resultRows\":8}");
+        assertThat(JsonPath.<List<Object>>read(wide, "$.rows")).as(wide).hasSize(8);
+        // 가지의 앞쪽 행 수는 그대로
+        assertThat(JsonPath.<List<Object>>read(wide, "$.branches[0].rows")).as(wide).hasSize(SetOpService.BRANCH_ROWS);
+        String capped = body("/api/sample/setop", "{" + branches + ",\"resultRows\":999}");
+        assertThat(JsonPath.<List<Object>>read(capped, "$.rows")).as(capped).hasSize(10);
+    }
+
+    @Test
     void minusKeepsOnlyFirstBranchRowsMissingFromTheSecond() throws Exception {
         String b = body("/api/sample/setop", "{\"branches\":[\"SELECT CUSTOMER_ID FROM W_ORDERS\",\"SELECT CUSTOMER_ID FROM W_CUSTOMERS\"],"
                 + "\"whole\":\"SELECT CUSTOMER_ID FROM W_ORDERS MINUS SELECT CUSTOMER_ID FROM W_CUSTOMERS\"}");

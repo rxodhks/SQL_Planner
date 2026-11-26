@@ -464,6 +464,17 @@ function withChunk(w: Wanted, chunk: number | null): Wanted {
   }
 }
 
+/** 최종 결과(문장 전체·집합 연산)를 펼친 행 수로 묻는다. 행 수가 키에 들어가 접으면 처음 것을 그대로 쓴다. */
+function withResultRows(w: Wanted, rows: number | null): Wanted {
+  if (rows === null) return w
+  const result = w.result && w.result.kind === 'result' ? { ...w.result, rows, key: `${w.result.key}␟rows${rows}` } : w.result
+  const setop =
+    w.setop && w.setop.kind === 'setop'
+      ? { ...w.setop, setop: { ...w.setop.setop, resultRows: rows }, key: `${w.setop.key}␟rows${rows}` }
+      : w.setop
+  return { ...w, result, setop }
+}
+
 export function useSamples(
   shape: QueryShape,
   enabled: boolean,
@@ -471,11 +482,13 @@ export function useSamples(
   subqueries: ReadonlyMap<string, Load<SubquerySample>> = NO_SUBQUERIES,
   /** 데이터를 나눠 계산할 때 첫 테이블의 구간 번호(0부터). null이면 전체로 계산한다. */
   chunk: number | null = null,
+  /** 최종 결과를 펼쳐 볼 행 수. null이면 처음대로(앞의 몇 행만) 묻는다. */
+  resultRows: number | null = null,
 ): Samples {
   type Any = TableSample | JoinSample | GroupSample | DmlPreview | LimitSample | SetOpSample | WindowSample | SubquerySample | AddColumnPreview | ConstraintPreview | MergePreview | InsertMultiPreview
   const [cache, setCache] = useState<ReadonlyMap<string, Load<Any>>>(() => new Map())
   const inflight = useRef(new Set<string>())
-  const wanted = withChunk(requestsFor(shape, version), chunk)
+  const wanted = withResultRows(withChunk(requestsFor(shape, version), chunk), resultRows)
   const keys = [wanted.base, wanted.right, wanted.join, wanted.filtered, wanted.grouped, wanted.preview, wanted.projected, wanted.limited, wanted.chain, wanted.setop, wanted.windowed, wanted.result, wanted.hierarchy, wanted.hierarchyStats, wanted.ddl, wanted.change].filter(
     (r): r is Request => !!r,
   )
@@ -491,7 +504,7 @@ export function useSamples(
         const promise: Promise<Any> =
           r.kind === 'result'
             ? r.chunk !== undefined && r.head
-              ? sampleSubquery(r.sql, r.with, r.rows, { index: r.chunk, head: r.head })
+              ? sampleSubquery(r.sql, r.with, r.rows ?? undefined, { index: r.chunk, head: r.head })
               : r.rows
               ? sampleSubquery(r.sql, r.with, r.rows)
               : sampleSubquery(r.sql, r.with)

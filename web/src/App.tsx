@@ -101,7 +101,9 @@ export default function App() {
   const headTable = shape.state === 'select' && shape.base.kind === 'table' ? shape.base.table.name : null
   const [chunk, setChunk] = useState<{ table: string; index: number; version: number } | null>(null)
   const activeChunk = chunk && chunk.table === headTable && chunk.version === dataVersion ? chunk.index : null
-  const samples = useSamples(shape, canSample, dataVersion, subqueries, activeChunk)
+  // 변화 칸 최종 결과를 펼친 행 수. 펼치면 다른 쿼리를 써도 접을 때까지 유지한다.
+  const [resultRows, setResultRows] = useState<number | null>(null)
+  const samples = useSamples(shape, canSample, dataVersion, subqueries, activeChunk, resultRows)
   // 최종 결과는 첫 테이블 자리를 알 때만(그 자리를 구간으로 바꿔 다시 물을 수 있을 때) 나눠 계산하는 계기가 된다.
   const resultChunkable = shape.state === 'select' && !!shape.result?.head
   const timedOut = [
@@ -386,6 +388,8 @@ export default function App() {
                       plsql={cursorPiece?.kind === 'plsql'}
                       tables={tables ?? []}
                       onChunk={changeChunk}
+                      resultRows={resultRows}
+                      onResultRows={setResultRows}
                     />
                   </div>
                 </section>

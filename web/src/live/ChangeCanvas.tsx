@@ -1,5 +1,5 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
-import { useState } from 'react'
+import { createContext, useContext, useState } from 'react'
 import { rehearse, type Rehearsal } from '../api'
 import type { CellValue, GroupSample, JoinSample, LimitSample, SetOpSample, SubquerySample, TableInfo, TableSample, WindowSample } from '../api'
 import { whereExample } from '../sqlBuilders'
@@ -8,6 +8,40 @@ import type { DdlConstraint, DdlShape } from './ddl'
 import { joinReady, subqueryKey, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type PivotShape, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
 import type { Load, Samples } from './useSamples'
 import './ChangeCanvas.css'
+
+/** 행 수 등 큰 숫자를 1,234처럼 쉼표로 끊는다. */
+const fmt = (n: number) => n.toLocaleString('ko-KR')
+
+/** 최종 결과 표에서 처음 보여 주는 행 수와 펼쳤을 때의 행 수(서버 최대) */
+export const RESULT_ROWS = 6
+export const MORE_RESULT_ROWS = 50
+
+/** 최종 결과를 펼쳤는지(rows)와 바꾸는 함수. 여러 본문 함수에 넘기지 않으려고 컨텍스트로 둔다. */
+const ResultRows = createContext<{ rows: number | null; set?: (rows: number | null) => void }>({ rows: null })
+
+/** 최종 결과 표 제목 옆: 전체 행 수, 보이는 행 수, 더 보기·접기 버튼 */
+function ResultCaption({ total, shown, prefix = '' }: { total: number; shown: number; prefix?: string }) {
+  const { rows, set } = useContext(ResultRows)
+  const more = rows === null && shown < total && total > RESULT_ROWS
+  return (
+    <>
+      <span className="alias">
+        {/* 구간으로 계산하면 행 수가 그 구간 기준이라 '전체'라 하지 않는다 */}
+        {prefix || '전체 '}{fmt(total)}행{shown < total ? ` 중 앞의 ${fmt(shown)}행` : ''}
+      </span>
+      {set && more && (
+        <button type="button" className="more-rows" onClick={() => set(MORE_RESULT_ROWS)}>
+          {fmt(MORE_RESULT_ROWS)}행까지 보기
+        </button>
+      )}
+      {set && rows !== null && (
+        <button type="button" className="more-rows" onClick={() => set(null)}>
+          {RESULT_ROWS}행만 보기
+        </button>
+      )}
+    </>
+  )
+}
 
 /** 행 높이를 고정해 연결선 좌표를 계산으로 정한다. CSS와 같은 값. */
 const NAME_H = 26
@@ -236,20 +270,20 @@ function pivotText(p: PivotShape): string {
 function limitText(limit: LimitShape, data: LimitSample): string {
   const s = limit.syntax
   if (limit.percent) {
-    const skip = data.offset > 0 ? `앞의 ${data.offset}행을 건너뛰고 ` : ''
-    return `FETCH ${limit.count} PERCENT: 전체 ${data.total}행의 ${limit.count}%를 올림한 ${skip}${data.resultCount}행만 남고 나머지는 잘립니다`
+    const skip = data.offset > 0 ? `앞의 ${fmt(data.offset)}행을 건너뛰고 ` : ''
+    return `FETCH ${limit.count} PERCENT: 전체 ${fmt(data.total)}행의 ${limit.count}%를 올림한 ${skip}${fmt(data.resultCount)}행만 남고 나머지는 잘립니다`
   }
   if (limit.ties) {
-    return `FETCH … WITH TIES: 앞의 ${limit.count}행에 더해 마지막 행과 ORDER BY 값이 같은 행까지 ${data.resultCount}행이 남습니다`
+    return `FETCH … WITH TIES: 앞의 ${limit.count}행에 더해 마지막 행과 ORDER BY 값이 같은 행까지 ${fmt(data.resultCount)}행이 남습니다`
   }
-  if (s === 'ROWNUM') return `ROWNUM: WHERE를 통과한 행에 읽은 순서대로 번호를 붙여 ${data.resultCount}행만 남깁니다`
+  if (s === 'ROWNUM') return `ROWNUM: WHERE를 통과한 행에 읽은 순서대로 번호를 붙여 ${fmt(data.resultCount)}행만 남깁니다`
   if (data.offset > 0) {
     return limit.count === null
-      ? `${s}: 전체 ${data.total}행 중 앞의 ${data.offset}행을 건너뛰고 나머지 ${data.resultCount}행이 남습니다`
-      : `${s}: 전체 ${data.total}행 중 앞의 ${data.offset}행을 건너뛰고 다음 ${data.resultCount}행만 남습니다`
+      ? `${s}: 전체 ${fmt(data.total)}행 중 앞의 ${fmt(data.offset)}행을 건너뛰고 나머지 ${fmt(data.resultCount)}행이 남습니다`
+      : `${s}: 전체 ${fmt(data.total)}행 중 앞의 ${fmt(data.offset)}행을 건너뛰고 다음 ${fmt(data.resultCount)}행만 남습니다`
   }
-  if (data.resultCount >= data.total) return `${s}: 전체 ${data.total}행이 제한보다 적어 모두 남습니다`
-  return `${s}: 전체 ${data.total}행 중 앞의 ${data.resultCount}행만 남고 나머지는 잘립니다`
+  if (data.resultCount >= data.total) return `${s}: 전체 ${fmt(data.total)}행이 제한보다 적어 모두 남습니다`
+  return `${s}: 전체 ${fmt(data.total)}행 중 앞의 ${fmt(data.resultCount)}행만 남고 나머지는 잘립니다`
 }
 
 /** 행이 많은 표(데이터를 나눠 계산하는 구간)는 스크롤 안에서 보이는 행만 그린다. */
@@ -264,11 +298,14 @@ function Table({
   title,
   placeholderRows = 3,
   awaiting = false,
+  scrollTall = false,
 }: {
   view: Omit<TableView, 'name' | 'alias'>
   label: string
   title: React.ReactNode
   placeholderRows?: number
+  /** 최종 결과 표: 펼쳐서 행이 많으면 정해 둔 높이 안에서 스크롤 */
+  scrollTall?: boolean
   /** WHERE 판정을 기다리는 표: 행이 걸러질 준비로 살짝 출렁인다 */
   awaiting?: boolean
 }) {
@@ -322,6 +359,8 @@ function Table({
       transition={spring(view.rows.length)}
     >
       <div className="live-table-name">{title}</div>
+      {/* 펼친 최종 결과처럼 행이 많으면 정해 둔 높이 안에서 스크롤한다 */}
+      <ScrollWhen tall={scrollTall && view.rows.length > SCROLL_FROM}>
       <table aria-label={label} aria-busy={view.busy}>
         <thead>
           <tr>
@@ -372,8 +411,22 @@ function Table({
             ))}
         </tbody>
       </table>
+      </ScrollWhen>
       {view.error && <p className="live-error">대표 행을 가져오지 못했습니다: {view.error}</p>}
     </motion.div>
+  )
+}
+
+/** 이 행 수를 넘으면 표를 SCROLL_HEIGHT 안에서 스크롤한다(펼친 최종 결과 50행 등). */
+const SCROLL_FROM = 13
+
+function ScrollWhen({ tall, children }: { tall: boolean; children: React.ReactNode }) {
+  return tall ? (
+    <div className="live-scroll" style={{ maxHeight: SCROLL_HEIGHT }}>
+      {children}
+    </div>
+  ) : (
+    <>{children}</>
   )
 }
 
@@ -477,11 +530,15 @@ type Props = {
   /** 데이터를 나눠 계산하는 중 다른 구간으로 넘길 때 */
   onChunk?: (index: number) => void
   tables?: TableInfo[]
+  /** 최종 결과를 펼친 행 수(null이면 처음대로)와 바꾸는 함수 */
+  resultRows?: number | null
+  onResultRows?: (rows: number | null) => void
 }
 
 /** 입력에 따라 바로 변하는 캔버스. 구조는 즉시, 값은 대표 행이 오면 채운다. */
-export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [], onChunk }: Props) {
+export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [], onChunk, resultRows = null, onResultRows }: Props) {
   return (
+    <ResultRows.Provider value={{ rows: resultRows, set: onResultRows }}>
     <MotionConfig reducedMotion="user">
       <div className="live-canvas">
         {!connected ? (
@@ -496,6 +553,7 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
         )}
       </div>
     </MotionConfig>
+    </ResultRows.Provider>
   )
 }
 
@@ -543,8 +601,8 @@ function Rehearse({ shape, statement, plsql, tables }: { shape: QueryShape; stat
   const summary = (d: Rehearsal) => {
     const parts = d.tables.map((t) =>
       t.exact
-        ? `${t.table} ${t.beforeTotal}행 → ${t.afterTotal}행, ${t.addedCount}행이 늘고 ${t.removedCount}행이 줄었습니다`
-        : `${t.table} ${t.beforeTotal}행 → ${t.afterTotal}행(행이 많아 행 수만 비교했습니다)`,
+        ? `${t.table} ${fmt(t.beforeTotal)}행 → ${fmt(t.afterTotal)}행, ${fmt(t.addedCount)}행이 늘고 ${fmt(t.removedCount)}행이 줄었습니다`
+        : `${t.table} ${fmt(t.beforeTotal)}행 → ${fmt(t.afterTotal)}행(행이 많아 행 수만 비교했습니다)`,
     )
     const changed = d.tables.some((t) => t.exact && t.addedCount > 0 && t.removedCount > 0) ? '. 값이 바뀐 행은 줄어든 행(이전)과 늘어난 행(이후)에 함께 보입니다' : ''
     const count = parts.length ? parts.join(' / ') : d.updateCount !== null ? `${d.updateCount}행이 바뀌었습니다` : '실행했습니다'
@@ -653,8 +711,8 @@ function dmlBody(shape: DmlShape, load: Samples['preview']) {
         p.total === 0
           ? { text: '조건에 맞는 행이 없어 바뀌는 것이 없습니다', tone: 'info' }
           : p.whole
-            ? { text: `WHERE가 없어 모든 행(${p.total}행)이 ${words.verb}. ${run}${shown}`, tone: 'error' }
-            : { text: `${p.total}행이 ${words.verb}. ${run}${shown}`, tone: 'info' }
+            ? { text: `WHERE가 없어 모든 행(${fmt(p.total)}행)이 ${words.verb}. ${run}${shown}`, tone: 'error' }
+            : { text: `${fmt(p.total)}행이 ${words.verb}. ${run}${shown}`, tone: 'info' }
     } else {
       status = { text: '바뀔 행을 찾는 중', tone: 'wait' }
     }
@@ -758,8 +816,8 @@ function ddlBody(d: DdlShape, samples: Samples) {
             view = make('ddl-new', d.name, sub, { columns: r.data.columns, rows: keyed(r.data.rows.map((cells) => ({ cells, tone: (d.kind === 'CREATE_TABLE' ? 'insert' : 'plain') as Tone })), 'n') })
             lines.push(
               d.kind === 'CREATE_TABLE'
-                ? { text: `CREATE TABLE … AS SELECT: SELECT 결과 ${r.data.total}행을 그대로 담은 새 테이블 ${d.name}가 생깁니다`, tone: 'info' }
-                : { text: `CREATE VIEW: 데이터를 복사하지 않고, ${d.name}를 부를 때마다 이 SELECT를 실행합니다(지금 ${r.data.total}행)`, tone: 'info' },
+                ? { text: `CREATE TABLE … AS SELECT: SELECT 결과 ${fmt(r.data.total)}행을 그대로 담은 새 테이블 ${d.name}가 생깁니다`, tone: 'info' }
+                : { text: `CREATE VIEW: 데이터를 복사하지 않고, ${d.name}를 부를 때마다 이 SELECT를 실행합니다(지금 ${fmt(r.data.total)}행)`, tone: 'info' },
             )
           } else if (r.status === 'error') {
             lines.push({ text: `SQL 오류: ${r.error}`, tone: 'error' })
@@ -797,12 +855,12 @@ function ddlBody(d: DdlShape, samples: Samples) {
             fresh: [...p.columns.map(() => false), true],
           })
           if (d.notNull && !d.defaultValue && p.total > 0) {
-            lines.push({ text: `기존 행이 ${p.total}개 있어 DEFAULT 없이 NOT NULL 컬럼을 추가하면 DB가 오류를 냅니다`, tone: 'error' })
+            lines.push({ text: `기존 행이 ${fmt(p.total)}개 있어 DEFAULT 없이 NOT NULL 컬럼을 추가하면 DB가 오류를 냅니다`, tone: 'error' })
           } else {
             lines.push({
               text: d.defaultValue
-                ? `ADD ${col.name}: 기존 ${p.total}행의 새 컬럼은 DEFAULT ${d.defaultValue} 값(${show(p.value)})으로 채워집니다`
-                : `ADD ${col.name}: 기존 ${p.total}행의 새 컬럼은 NULL로 채워집니다`,
+                ? `ADD ${col.name}: 기존 ${fmt(p.total)}행의 새 컬럼은 DEFAULT ${d.defaultValue} 값(${show(p.value)})으로 채워집니다`
+                : `ADD ${col.name}: 기존 ${fmt(p.total)}행의 새 컬럼은 NULL로 채워집니다`,
               tone: 'info',
             })
           }
@@ -826,10 +884,10 @@ function ddlBody(d: DdlShape, samples: Samples) {
           const p = c.data
           if (p.violating > 0) {
             view = make('ddl-bad', tableName, '제약을 어기는 행', { columns: p.columns, rows: keyed(p.rows.map((cells) => ({ cells, tone: 'delete' as Tone })), 'v') })
-            lines.push({ text: `${label}: ${p.total}행 중 ${p.violating}행이 어겨 DB가 제약을 추가하지 않습니다(빨간 행)`, tone: 'error' })
+            lines.push({ text: `${label}: ${fmt(p.total)}행 중 ${fmt(p.violating)}행이 어겨 DB가 제약을 추가하지 않습니다(빨간 행)`, tone: 'error' })
           } else {
             if (baseData) view = make('ddl-ok', tableName, '대표 행', { columns: baseData.columns, rows: plainRows('match') })
-            lines.push({ text: `${label}: ${p.total}행 모두 지켜 제약이 추가됩니다`, tone: 'info' })
+            lines.push({ text: `${label}: ${fmt(p.total)}행 모두 지켜 제약이 추가됩니다`, tone: 'info' })
           }
         } else if (!err) {
           lines.push({ text: '제약을 어기는 행을 찾는 중', tone: 'wait' })
@@ -932,7 +990,7 @@ function mergeBody(m: MergeShape, samples: Samples) {
       })),
     ]
     view = { columns: p.columns, rows: keyed(rows, 'm'), keyColumn: -1, busy: false, error: null }
-    const del = p.deletedTotal ? `(그중 ${p.deletedTotal}행은 DELETE WHERE로 지워짐)` : ''
+    const del = p.deletedTotal ? `(그중 ${fmt(p.deletedTotal)}행은 DELETE WHERE로 지워짐)` : ''
     if (p.duplicateTargets > 0) {
       status = {
         text: `원본의 여러 행과 짝이 맞는 ${name} 행이 ${p.duplicateTargets}행 있어, 어느 값으로 바꿀지 정할 수 없으므로 DB가 MERGE를 거부합니다(오라클 ORA-30926). ON 조건이 대상 한 행에 원본 한 행만 맞도록 고치세요`,
@@ -940,8 +998,8 @@ function mergeBody(m: MergeShape, samples: Samples) {
       }
     } else {
     const parts = [
-      p.changed.length ? `짝이 맞는 ${p.updatedTotal}행은 바뀌고${del}` : '',
-      m.insertValues.length ? `짝이 없는 ${p.insertedTotal}행은 새로 들어갑니다` : '',
+      p.changed.length ? `짝이 맞는 ${fmt(p.updatedTotal)}행은 바뀌고${del}` : '',
+      m.insertValues.length ? `짝이 없는 ${fmt(p.insertedTotal)}행은 새로 들어갑니다` : '',
     ].filter(Boolean)
     status = { text: `MERGE: ${parts.join(', ')}. ${RUN_NOTE}`, tone: 'info' }
     }
@@ -982,7 +1040,7 @@ function insertMultiBody(m: InsertMultiShape, samples: Samples) {
     status = { text: `미리보기 오류: ${load.error}`, tone: 'error' }
   } else if (data) {
     const how = m.mode === 'FIRST' ? '처음 맞는 WHEN 하나에만' : m.branches.some((b) => b.when) ? '맞는 WHEN마다 모두' : '모든 INTO에 한 번씩'
-    status = { text: `INSERT ${m.mode}: SELECT 결과 ${data.sourceTotal}행을 ${how} 넣습니다 — ${data.branches.map((b) => `${b.table} ${b.total}행`).join(', ')}. ${RUN_NOTE}`, tone: 'info' }
+    status = { text: `INSERT ${m.mode}: SELECT 결과 ${fmt(data.sourceTotal)}행을 ${how} 넣습니다 — ${data.branches.map((b) => `${b.table} ${fmt(b.total)}행`).join(', ')}. ${RUN_NOTE}`, tone: 'info' }
   } else {
     status = { text: '들어갈 행을 찾는 중', tone: 'wait' }
   }
@@ -1004,7 +1062,7 @@ function insertMultiBody(m: InsertMultiShape, samples: Samples) {
                   view={{ columns: b.columns, rows, keyColumn: -1, busy: false, error: null }}
                   label={`${b.table} ${sub}`}
                   placeholderRows={0}
-                  title={<>{b.table} <span className="alias">{sub} · {b.total}행</span></>}
+                  title={<>{b.table} <span className="alias">{sub} · {fmt(b.total)}행</span></>}
                 />
               )
             })}
@@ -1023,21 +1081,21 @@ type SetOpShape = Extract<QueryShape, { state: 'setop' }>
 function setopText(ops: string[], data: SetOpSample): string {
   const totals = data.branches.map((b) => b.total)
   if (ops.length > 1) {
-    return `${ops.join(', ')}: DB의 규칙대로 차례로 적용했습니다(오라클은 왼쪽부터 차례로, 다른 DB는 INTERSECT를 먼저). 결과 ${data.total}행`
+    return `${ops.join(', ')}: DB의 규칙대로 차례로 적용했습니다(오라클은 왼쪽부터 차례로, 다른 DB는 INTERSECT를 먼저). 결과 ${fmt(data.total)}행`
   }
   const [a, b] = totals
   switch (ops[0]) {
     case 'UNION ALL':
-      return `UNION ALL: 두 SELECT의 행을 그대로 이어 붙입니다. 결과 ${data.total}행 = ${a} + ${b}`
+      return `UNION ALL: 두 SELECT의 행을 그대로 이어 붙입니다. 결과 ${fmt(data.total)}행 = ${fmt(a)} + ${fmt(b)}`
     case 'UNION':
     case 'UNION DISTINCT':
-      return `UNION: 이어 붙인 뒤 같은 행은 하나만 남깁니다. ${a + b}행 중 ${a + b - data.total}행이 합쳐져 결과 ${data.total}행`
+      return `UNION: 이어 붙인 뒤 같은 행은 하나만 남깁니다. ${fmt(a + b)}행 중 ${fmt(a + b - data.total)}행이 합쳐져 결과 ${fmt(data.total)}행`
     case 'INTERSECT':
     case 'INTERSECT DISTINCT':
     case 'INTERSECT ALL':
-      return `INTERSECT: 두 SELECT 모두에 있는 행만 남습니다. 흐린 행은 다른 쪽에 없어 빠지는 행입니다. 결과 ${data.total}행`
+      return `INTERSECT: 두 SELECT 모두에 있는 행만 남습니다. 흐린 행은 다른 쪽에 없어 빠지는 행입니다. 결과 ${fmt(data.total)}행`
     default:
-      return `${ops[0]}: 첫째 SELECT에서 둘째 SELECT에도 있는 행을 뺍니다. 흐린 행이 빠지는 행입니다. 결과 ${data.total}행`
+      return `${ops[0]}: 첫째 SELECT에서 둘째 SELECT에도 있는 행을 뺍니다. 흐린 행이 빠지는 행입니다. 결과 ${fmt(data.total)}행`
   }
 }
 
@@ -1054,7 +1112,7 @@ function queryBody(shape: ReadQueryShape, load: Samples['result']) {
   } else if (load.status === 'error') {
     status = { text: `SQL 오류: ${load.error}`, tone: 'error' }
   } else if (data) {
-    status = { text: `${shape.keyword}: DB가 문장 전체를 실행한 결과입니다. 전체 ${data.total}행`, tone: 'info' }
+    status = { text: `${shape.keyword}: DB가 문장 전체를 실행한 결과입니다. 전체 ${fmt(data.total)}행`, tone: 'info' }
   } else {
     status = { text: 'DB가 실행하는 중', tone: 'wait' }
   }
@@ -1068,9 +1126,10 @@ function queryBody(shape: ReadQueryShape, load: Samples['result']) {
               view={{ columns: data.columns, rows: keyed(data.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), 'f'), keyColumn: -1, busy: false, error: null, pick: null }}
               label="최종 결과"
               placeholderRows={0}
+              scrollTall
               title={
                 <span className="combined-title">
-                  최종 결과 <span className="alias">전체 {data.total}행{data.rows.length < data.total ? ` 중 앞의 ${data.rows.length}행` : ''}</span>
+                  최종 결과 <ResultCaption total={data.total} shown={data.rows.length} />
                 </span>
               }
             />
@@ -1116,7 +1175,7 @@ function setopBody(shape: SetOpShape, load: Samples['setop']) {
                   placeholderRows={0}
                   title={
                     <span className="combined-title">
-                      {name} <span className="alias">전체 {b.total}행{k > 0 ? ` · ${shape.ops[k - 1]}` : ''}</span>
+                      {name} <span className="alias">전체 {fmt(b.total)}행{k > 0 ? ` · ${shape.ops[k - 1]}` : ''}</span>
                     </span>
                   }
                 />
@@ -1129,9 +1188,10 @@ function setopBody(shape: SetOpShape, load: Samples['setop']) {
               view={{ columns: data.columns, rows: keyed(data.rows.map((cells) => ({ cells, tone: 'match' as Tone })), 'r'), keyColumn: -1, busy: false, error: null, pick: null }}
               label={`${label} 결과`}
               placeholderRows={0}
+              scrollTall
               title={
                 <span className="combined-title">
-                  {label} 결과 <span className="alias">전체 {data.total}행{data.rows.length < data.total ? ` 중 앞의 ${data.rows.length}행` : ''}</span>
+                  {label} 결과 <ResultCaption total={data.total} shown={data.rows.length} />
                 </span>
               }
             />
@@ -1167,7 +1227,7 @@ function windowText(w: { func: string; partition: string[]; order: { expr: strin
   const body =
     what[w.func] ??
     (agg ? (w.order.length || w.frame ? `${w.func} 값을 창 범위까지 누적해 계산합니다` : `${w.func} 값을 파티션 전체로 계산합니다`) : `${w.func} 값을 계산합니다`)
-  return `${w.func} … OVER: ${part}${ord} ${body}. GROUP BY와 달리 행이 줄지 않습니다. 값은 전체 ${data.total}행으로 DB가 계산했습니다`
+  return `${w.func} … OVER: ${part}${ord} ${body}. GROUP BY와 달리 행이 줄지 않습니다. 값은 전체 ${fmt(data.total)}행으로 DB가 계산했습니다`
 }
 
 /** 화면에 쓸 테이블 이름. 인라인 뷰는 '인라인 뷰'. */
@@ -1223,7 +1283,7 @@ function chainPick(columns: string[], slots: Slot[], sides: ('all' | string[] | 
 
 /** WHERE 속 서브쿼리가 하는 일 */
 function subqueryText(q: SubqueryUse, data: SubquerySample | null): string {
-  const n = data ? `${data.total}행` : ''
+  const n = data ? `${fmt(data.total)}행` : ''
   if (q.correlated) {
     const what = q.role === 'EXISTS' || q.role === 'NOT EXISTS' ? q.role : `${q.role === 'SCALAR' ? '비교' : q.role} 서브쿼리`
     return `상관 서브쿼리(${what}): 바깥 행마다 그 행의 값을 넣어 다시 실행합니다. 행마다 통과 여부는 DB가 판정했습니다`
@@ -1543,9 +1603,9 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
     if (!gl.complete) {
       groupSteps.push('행 개수 제한 입력 대기')
     } else {
-      const head = gl.syntax === 'LIMIT' ? `LIMIT ${gl.count ?? ''}` : gl.count === null ? `OFFSET ${gl.offset}` : `FETCH FIRST ${gl.count}${gl.percent ? ' PERCENT' : ''}${gl.ties ? ' WITH TIES' : ''}`
+      const head = gl.syntax === 'LIMIT' ? `LIMIT ${gl.count ?? ''}` : gl.count === null ? `OFFSET ${fmt(gl.offset)}` : `FETCH FIRST ${gl.count}${gl.percent ? ' PERCENT' : ''}${gl.ties ? ' WITH TIES' : ''}`
       const what = distinct ? '중복을 뺀 결과' : '정렬한 그룹'
-      const skip = gl.offset > 0 ? `앞의 ${gl.offset}개를 건너뛰고 ` : ''
+      const skip = gl.offset > 0 ? `앞의 ${fmt(gl.offset)}개를 건너뛰고 ` : ''
       const keep = gl.count === null ? '나머지' : gl.percent ? `${gl.count}%` : `앞의 ${gl.count}개`
       const final = grouped.finalGroups != null ? `. 최종 ${grouped.finalGroups}행` : ''
       groupSteps.push(`${head}: ${what} 중 ${skip}${keep}만 남고 나머지는 잘립니다(빨간 점선 아래 흐린 행)${final}`)
@@ -1620,7 +1680,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
       hierarchyView = {
         columns: ['LEVEL', ...hl.data.columns.filter((_, k) => k !== levelAt)],
         rows: keyed(rows, 'h'),
-        caption: `전체 ${hl.data.total}행${hl.data.rows.length < hl.data.total ? ` 중 앞의 ${hl.data.rows.length}행` : ''}`,
+        caption: `전체 ${fmt(hl.data.total)}행${hl.data.rows.length < hl.data.total ? ` 중 앞의 ${fmt(hl.data.rows.length)}행` : ''}`,
       }
       const st = samples.hierarchyStats.status === 'ready' ? samples.hierarchyStats.data.rows[0] : null
       const [n, depth, roots] = st ? st.map((v) => Number(v)) : [hl.data.total, null, null]
@@ -1658,7 +1718,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
         columns: output.items.map((i) => i.label),
         fresh: output.items.map((i) => i.computed),
         rows: keyed(rows, 'w'),
-        caption: `전체 ${wl.data.total}행${wl.data.rows.length < wl.data.total ? ` 중 앞의 ${wl.data.rows.length}행` : ''}`,
+        caption: `전체 ${fmt(wl.data.total)}행${wl.data.rows.length < wl.data.total ? ` 중 앞의 ${fmt(wl.data.rows.length)}행` : ''}`,
       }
       windowStatus = {
         text: windowText(win, wl.data) + (distinct ? '. DISTINCT는 이 값을 계산한 다음에 중복을 뺍니다' : ''),
@@ -1779,8 +1839,8 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
     else if (load?.status === 'ready')
       viewLines.push({
         text: cte
-          ? `WITH ${cte}: WITH에 정의한 쿼리를 DB가 먼저 실행한 결과(전체 ${load.data.total}행)를 테이블처럼 씁니다`
-          : `인라인 뷰: FROM 속 서브쿼리를 DB가 먼저 실행한 결과(전체 ${load.data.total}행)를 테이블처럼 씁니다`,
+          ? `WITH ${cte}: WITH에 정의한 쿼리를 DB가 먼저 실행한 결과(전체 ${fmt(load.data.total)}행)를 테이블처럼 씁니다`
+          : `인라인 뷰: FROM 속 서브쿼리를 DB가 먼저 실행한 결과(전체 ${fmt(load.data.total)}행)를 테이블처럼 씁니다`,
         tone: 'info',
       })
   }
@@ -1800,7 +1860,7 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
         label: q.role === 'SCALAR' || q.role === 'OTHER' ? '서브쿼리 결과' : `${q.role} 서브쿼리 결과`,
         view: { columns: d.columns, rows: keyed(d.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), `q${k}`) },
       })
-      subqueryLines.push({ text: subqueryText(q, d) + (d.rows.length < d.total ? ` (앞의 ${d.rows.length}행을 보여 줍니다)` : ''), tone: 'info' })
+      subqueryLines.push({ text: subqueryText(q, d) + (d.rows.length < d.total ? ` (앞의 ${fmt(d.rows.length)}행을 보여 줍니다)` : ''), tone: 'info' })
     } else if (load?.status === 'error') {
       subqueryLines.push({ text: `서브쿼리를 따로 실행할 수 없습니다: ${load.error}`, tone: 'info' })
     } else if (load) {
@@ -1823,15 +1883,16 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
       ? {
           columns: res.data.columns,
           rows: keyed(res.data.rows.map((cells) => ({ cells, tone: 'plain' as Tone })), 'f'),
-          caption: resultChunk
+          total: res.data.total,
+          shown: res.data.rows.length,
+          prefix: resultChunk
             ? (() => {
                 const from = resultChunk.index * resultChunk.size + 1
                 const last = from + resultChunk.size - 1
                 const to = resultChunk.total === null ? last : Math.min(last, resultChunk.total)
-                const shown = res.data.rows.length < res.data.total ? ` 중 앞의 ${res.data.rows.length}행` : ''
-                return `${left?.name ?? ''} ${from.toLocaleString('ko-KR')}~${to.toLocaleString('ko-KR')}행 구간으로 계산 · ${res.data.total}행${shown}`
+                return `${left?.name ?? ''} ${fmt(from)}~${fmt(to)}행 구간으로 계산 · `
               })()
-            : `전체 ${res.data.total}행${res.data.rows.length < res.data.total ? ` 중 앞의 ${res.data.rows.length}행` : ''}`,
+            : '',
         }
       : null
   const resultTimeout = res.status === 'error' && !!res.timeout
@@ -2028,9 +2089,10 @@ function body(shape: QueryShape, samples: Samples, onExample: string | null, onC
               view={{ columns: finalView.columns, rows: finalView.rows, keyColumn: -1, busy: false, error: null, pick: null }}
               label="최종 결과"
               placeholderRows={0}
+              scrollTall
               title={
                 <span className="combined-title">
-                  최종 결과 <span className="alias">{finalView.caption}</span>
+                  최종 결과 <ResultCaption total={finalView.total} shown={finalView.shown} prefix={finalView.prefix} />
                 </span>
               }
             />

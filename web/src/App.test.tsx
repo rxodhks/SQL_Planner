@@ -455,4 +455,34 @@ describe('App: 큰 테이블을 나눠 계산하기', () => {
     const at = sql.indexOf('big')
     expect(api.sampleSubquery).toHaveBeenCalledWith(sql, null, undefined, { index: 0, head: { start: at, end: at + 3, alias: false } })
   })
+
+  it('최종 결과의 "50행까지 보기"를 누르면 50행으로 다시 묻고, 다른 쿼리를 써도 펼친 채 유지', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([{ name: 'BIG', columns: [{ name: 'ID', type: 'NUMBER' }] }])
+    vi.mocked(api.listRelations).mockResolvedValue([])
+    vi.mocked(api.sampleTable).mockResolvedValue({ table: 'BIG', columns: ['ID'], rows: [[1]] })
+    vi.mocked(api.sampleGroup).mockResolvedValue({ left: { table: 'BIG', columns: ['ID'] }, right: null, keys: [], aggregates: ['COUNT(*)'], totalGroups: 1, groups: [] })
+    vi.mocked(api.sampleSubquery).mockImplementation(async (_sql, _w, rows) => ({
+      columns: ['ID'],
+      rows: Array.from({ length: rows ?? 6 }, (_, i) => [i + 1]),
+      total: 90000,
+    }))
+    render(<App />)
+    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    const type = (sql: string) =>
+      act(() => {
+        view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: sql }, selection: { anchor: sql.length }, userEvent: 'input.type' })
+      })
+    type('SELECT id FROM big ORDER BY id')
+    const canvas = within(screen.getByRole('region', { name: '변화' }))
+    await waitFor(() => expect(canvas.getByText('전체 90,000행 중 앞의 6행')).toBeInTheDocument(), { timeout: 3000 })
+    await userEvent.click(canvas.getByRole('button', { name: '50행까지 보기' }))
+    await waitFor(() => expect(canvas.getByText('전체 90,000행 중 앞의 50행')).toBeInTheDocument(), { timeout: 3000 })
+    expect(api.sampleSubquery).toHaveBeenLastCalledWith('SELECT id FROM big ORDER BY id', null, 50)
+    type('SELECT id FROM big ORDER BY id DESC')
+    await waitFor(() => expect(api.sampleSubquery).toHaveBeenLastCalledWith('SELECT id FROM big ORDER BY id DESC', null, 50), { timeout: 3000 })
+    await userEvent.click(canvas.getByRole('button', { name: '6행만 보기' }))
+    await waitFor(() => expect(canvas.getByText('전체 90,000행 중 앞의 6행')).toBeInTheDocument(), { timeout: 3000 })
+  })
 })
