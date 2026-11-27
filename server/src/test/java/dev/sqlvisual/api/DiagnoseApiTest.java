@@ -102,7 +102,7 @@ class DiagnoseApiTest {
     void joinWithNoPairsIsTheStepThatEmptiesAndNumbersAreHintedToo() throws Exception {
         diagnose("""
                 {"table":"D_ORDERS","alias":"o",
-                 "joins":[{"table":"D_CUSTOMERS","alias":"c","kind":"INNER","on":"o.order_no = c.customer_id || 'x'"}],
+                 "joins":[{"table":"D_CUSTOMERS","alias":"c","kind":"INNER","on":"o.customer_id = c.customer_id || 'x'"}],
                  "conditions":[]}
                 """)
                 .andExpect(status().isOk())

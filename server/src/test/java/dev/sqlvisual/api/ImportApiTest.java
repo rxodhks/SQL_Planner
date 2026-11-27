@@ -68,6 +68,10 @@ class ImportApiTest {
     @MockitoBean
     LimitService limitService;
 
+    /** 0행 진단(이 테스트의 관심사가 아니다: 컨트롤러가 뜨도록만) */
+    @MockitoBean
+    DiagnoseService diagnoseService;
+
 
     @MockitoBean
 
