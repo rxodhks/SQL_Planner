@@ -61,6 +61,13 @@ page.on('response', async (r) => {
   if (sampleLog.length > 8) sampleLog.shift()
 })
 
+/** 자동완성 목록의 이름들(설명 빼고) */
+async function completionLabels() {
+  const list = page.locator('.cm-tooltip-autocomplete li')
+  await list.first().waitFor({ timeout: 5000 })
+  return list.evaluateAll((items) => items.map((li) => li.querySelector('.cm-completionLabel')?.textContent ?? ''))
+}
+
 async function setSql(sql) {
   // 자동 완성 목록이 열려 있으면 편집기 위를 덮으므로 먼저 닫는다.
   if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
@@ -289,6 +296,21 @@ await check('H2: 관계로 JOIN 쓰기 → 실행하면 짝 없는 행이 NULL',
   const text = (await resultPanel.innerText()).trim()
   expect(text.includes('10행'), text)
   expect((await resultPanel.locator('td.null').count()) >= 2, 'C99 주문의 고객 칸이 NULL이 아님')
+})
+
+await check('H2: 자동완성 — 관계로 찾은 ON 조건, 별칭 뒤 컬럼', async () => {
+  await setSql('SELECT * FROM R_ORDERS o JOIN R_CUSTOMERS c ON o')
+  await page.keyboard.press('Control+Space')
+  let labels = await completionLabels()
+  expect(labels[0] === 'o.CUSTOMER_ID = c.CUSTOMER_ID', `ON 뒤 첫 제안: ${labels.slice(0, 3).join(' / ')}`)
+  // 목록이 막 열린 직후(75ms)의 Enter는 CodeMirror가 받지 않는다
+  await page.waitForTimeout(150)
+  await page.keyboard.press('Enter')
+  expect((await editor.innerText()).includes('ON o.CUSTOMER_ID = c.CUSTOMER_ID'), await editor.innerText())
+  await page.keyboard.type(' WHERE c.', { delay: 10 })
+  labels = await completionLabels()
+  expect(labels.includes('CUSTOMER_ID') && labels.includes('NAME'), `c. 뒤: ${labels.join(' / ')}`)
+  await page.keyboard.press('Escape')
 })
 
 await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT JOIN → 테이블 → ON → INNER)', async () => {
@@ -1016,6 +1038,16 @@ SELECT * FROM dual`)
 await check('커밋 버튼', async () => {
   await tools.getByRole('button', { name: '커밋' }).click()
   await page.getByRole('status').getByText('커밋했습니다').waitFor()
+})
+
+await check('오라클: 자동완성 — 오라클 테이블의 컬럼', async () => {
+  await setSql('SELECT c. FROM customers c')
+  await page.keyboard.press('Control+Home')
+  for (let i = 0; i < 'SELECT c.'.length; i++) await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Control+Space')
+  const labels = await completionLabels()
+  expect(labels.includes('CUSTOMER_ID') && labels.includes('CITY'), `c. 뒤: ${labels.join(' / ')}`)
+  await page.keyboard.press('Escape')
 })
 
 await check('LEFT JOIN: 한글, 소수, 날짜, NULL 표시', async () => {

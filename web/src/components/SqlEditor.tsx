@@ -1,11 +1,12 @@
 import { PLSQL, sql } from '@codemirror/lang-sql'
+import { type CompletionData, sqlCompletions } from '../completion'
 import { pieceAt } from '../script'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { Prec } from '@codemirror/state'
 import { EditorView, keymap } from '@codemirror/view'
 import { tags as t } from '@lezer/highlight'
 import CodeMirror, { type ReactCodeMirrorRef } from '@uiw/react-codemirror'
-import { type Ref, useImperativeHandle, useMemo, useRef } from 'react'
+import { type Ref, useEffect, useImperativeHandle, useMemo, useRef } from 'react'
 
 /** 선택한 글자가 있으면 그 부분만, 없으면 전체를 실행한다. */
 /** 실행할 글과 그 글이 입력창에서 시작하는 위치 */
@@ -39,6 +40,8 @@ type Props = {
   onChange: (value: string) => void
   onRun: (target: RunTarget) => void
   onSelectionChange?: (from: number, to: number) => void
+  /** 자동완성에 쓸 지금 DB의 테이블·컬럼·관계. 부를 때마다 최신 값을 돌려준다. */
+  completion?: () => CompletionData
 }
 
 const editorTheme = EditorView.theme(
@@ -53,6 +56,14 @@ const editorTheme = EditorView.theme(
       backgroundColor: 'var(--surface-raised) !important',
     },
     '.cm-tooltip': { backgroundColor: 'var(--surface-editor)', border: '1px solid var(--line)' },
+    // 자동완성 목록: 앱 창과 같은 어두운 바탕, 이름은 고정폭, 설명(타입·관계)은 흐리게
+    '.cm-tooltip.cm-tooltip-autocomplete': { borderRadius: '6px', overflow: 'hidden', boxShadow: '0 8px 24px rgb(0 0 0 / 0.35)' },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul': { fontFamily: 'var(--font-mono)', fontSize: '12px', maxHeight: '16em' },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul > li': { padding: '3px 10px 3px 6px', lineHeight: '20px', color: 'var(--text)' },
+    '.cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]': { backgroundColor: 'rgb(138 180 255 / 0.18) !important', color: 'var(--text) !important' },
+    '.cm-completionDetail': { fontStyle: 'normal', color: 'var(--text-muted)', marginLeft: '12px', fontFamily: 'var(--font-ui)' },
+    '.cm-completionMatchedText': { textDecoration: 'none', color: 'var(--accent-text)', fontWeight: '600' },
+    '.cm-completionIcon': { opacity: '0.55', width: '1.4em' },
   },
   { dark: true },
 )
@@ -66,7 +77,7 @@ const highlight = HighlightStyle.define([
   { tag: t.operator, color: 'var(--text-soft)' },
 ])
 
-export default function SqlEditor({ ref, value, onChange, onRun, onSelectionChange }: Props) {
+export default function SqlEditor({ ref, value, onChange, onRun, onSelectionChange, completion }: Props) {
   const cmRef = useRef<ReactCodeMirrorRef>(null)
   useImperativeHandle(
     ref,
@@ -100,10 +111,17 @@ export default function SqlEditor({ ref, value, onChange, onRun, onSelectionChan
   onRunRef.current = onRun
   const onSelectionRef = useRef(onSelectionChange)
   onSelectionRef.current = onSelectionChange
+  const completionRef = useRef(completion)
+  useEffect(() => {
+    completionRef.current = completion
+  }, [completion])
 
   const extensions = useMemo(
     () => [
       sql({ dialect: PLSQL, upperCaseKeywords: true }),
+      // SQL 키워드 제안에 더해 테이블·컬럼·관계로 찾은 JOIN 조건을 제안한다(ref는 그릴 때가 아니라 제안할 때 읽는다)
+      // oxlint-disable-next-line react/refs
+      PLSQL.language.data.of({ autocomplete: sqlCompletions(() => completionRef.current?.() ?? null) }),
       syntaxHighlighting(highlight),
       editorTheme,
       EditorView.contentAttributes.of({ 'aria-label': 'SQL 입력창' }),

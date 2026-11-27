@@ -369,6 +369,7 @@ export default function App() {
                     onChange={setSqlText}
                     onRun={run}
                     onSelectionChange={(from, to) => setSelection({ from, to })}
+                    completion={() => (session.connected && tables ? { tables, relations, engine: session.engine } : null)}
                   />
                 </section>
                 </Panel>
