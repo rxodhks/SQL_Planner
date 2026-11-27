@@ -313,6 +313,22 @@ await check('H2: 자동완성 — 관계로 찾은 ON 조건, 별칭 뒤 컬럼'
   await page.keyboard.press('Escape')
 })
 
+await check('H2: 0행이면 어느 조건에서 빠졌는지와 비슷한 실제 값을 보여 줌', async () => {
+  await setSql("SELECT * FROM R_ORDERS o JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID WHERE o.ORDER_ID < 5 AND c.NAME = 'A'")
+  const box = page.getByRole('region', { name: '왜 0행인가요?' })
+  await box.getByText('대소문자·앞뒤 공백만 다른 값').waitFor({ timeout: 15000 })
+  const rows = (await box.getByRole('listitem').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim())
+  expect(
+    rows.join(' | ') === "R_ORDERS 10행 | INNER JOIN R_CUSTOMERS 9행 | WHERE o.ORDER_ID < 5 4행 | AND c.NAME = 'A' 0행 ← 여기서 모두 빠짐",
+    rows.join(' | '),
+  )
+  const text = await box.innerText()
+  expect(text.includes("c.NAME에 'A'는 없지만, 대소문자·앞뒤 공백만 다른 값이 있습니다: 'a' 1행"), text)
+  // 결과가 있으면 사라진다
+  await setSql("SELECT * FROM R_ORDERS o JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID WHERE o.ORDER_ID < 5 AND c.NAME = 'a'")
+  await box.waitFor({ state: 'detached', timeout: 10000 })
+})
+
 await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT JOIN → 테이블 → ON → INNER)', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   const typeMore = async (text) => {
@@ -1038,6 +1054,15 @@ SELECT * FROM dual`)
 await check('커밋 버튼', async () => {
   await tools.getByRole('button', { name: '커밋' }).click()
   await page.getByRole('status').getByText('커밋했습니다').waitFor()
+})
+
+await check('오라클: 0행이면 자주 나오는 실제 값을 보여 줌', async () => {
+  await setSql("SELECT * FROM customers WHERE city = '대구'")
+  const box = page.getByRole('region', { name: '왜 0행인가요?' })
+  await box.getByText('자주 나오는 값').waitFor({ timeout: 15000 })
+  const text = (await box.innerText()).replace(/\s+/g, ' ')
+  expect(text.includes("WHERE city = '대구' 0행"), text)
+  expect(text.includes("city에 '대구'는 없습니다. 자주 나오는 값:") && text.includes("'서울' 1행") && text.includes('NULL 1행'), text)
 })
 
 await check('오라클: 자동완성 — 오라클 테이블의 컬럼', async () => {

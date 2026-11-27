@@ -13,6 +13,8 @@ beforeEach(() => {
   // 캔버스가 입력 뒤 150ms에 대표 행을 묻는다. 가짜도 항상 Promise를 돌려줘야 테스트가 끝난 뒤 오류가 나지 않는다.
   vi.mocked(api.sampleTable).mockResolvedValue({ table: '', columns: [], rows: [] })
   vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: [], rows: [], total: 0 })
+  // 0행 진단은 이 파일의 관심사가 아니다: 답하지 않은 채로 둔다
+  vi.mocked(api.diagnoseEmpty).mockReturnValue(new Promise(() => {}))
   vi.mocked(api.sampleJoin).mockResolvedValue({
     left: { table: '', columns: [] },
     right: { table: '', columns: [] },

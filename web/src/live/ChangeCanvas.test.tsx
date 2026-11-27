@@ -1441,6 +1441,19 @@ describe('ChangeCanvas: 최종 결과', () => {
     expect(screen.getByText('실행하면 DB가 오류를 냅니다: ORA-00936: missing expression').className).toBe('live-error')
   })
 
+  it('최종 결과가 0행이면 왜 0행인지 진단을 보여 준다', () => {
+    const q = { state: 'query', keyword: 'SELECT', with: null, result: { sql: 'SELECT 1', complete: true, blocked: null } } as QueryShape
+    render(
+      <ChangeCanvas
+        shape={q}
+        samples={none}
+        connected
+        diagnosis={{ status: 'ready', data: { steps: [{ label: 'ORDERS', rows: 0 }], conditions: [], hint: null } }}
+      />,
+    )
+    expect(screen.getByRole('region', { name: '왜 0행인가요?' }).textContent).toContain('ORDERS 테이블에 행이 없습니다')
+  })
+
   it('틀린 쿼리는 DB 오류 문구', () => {
     show(select(table(ORDERS, 'o')), { ...none, base: ready(ordersSample), result: { status: 'error', error: 'ORA-00904: "NOPE": invalid identifier' } })
     expect(screen.getByText('SQL 오류: ORA-00904: "NOPE": invalid identifier')).toBeInTheDocument()

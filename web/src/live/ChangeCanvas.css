@@ -548,3 +548,47 @@
   color: var(--text);
   border-color: var(--accent-soft);
 }
+
+/* 최종 결과가 0행일 때: 어느 단계에서 행이 다 빠졌는지 */
+.empty-diagnosis {
+  margin: 10px 12px 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-editor);
+}
+.empty-diagnosis h3 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.empty-diagnosis ol {
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+}
+.empty-diagnosis li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 2px 0;
+  color: var(--text-muted);
+}
+.empty-diagnosis li code {
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+.empty-diagnosis li .rows {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.empty-diagnosis li.culprit .rows,
+.empty-diagnosis .culprit-mark {
+  color: var(--danger, #ff8a80);
+  font-weight: 600;
+}
+.empty-diagnosis p {
+  margin: 4px 0 0;
+}
