@@ -204,7 +204,8 @@ function tableRequest(version: number, slot: TableSlot, call: string | null, wit
   return { key: `${version}␟table␟${slot.table.name}␟${JSON.stringify(filter)}`, kind: 'table', table: slot.table.name, filter }
 }
 
-const fromItem = (j: JoinShape): FromItem => {
+/** 조인 하나를 서버의 FROM 항목으로 */
+export const fromItem = (j: JoinShape): FromItem => {
   const slot = j.table as TableSlot
   return {
     table: slot.table.name,

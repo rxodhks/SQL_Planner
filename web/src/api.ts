@@ -302,6 +302,27 @@ export type DmlPreview = {
 }
 
 export const previewDml = (request: DmlPreviewRequest) => call<DmlPreview>('/api/preview/dml', 'POST', request)
+/** 결과가 0행일 때 묻는 것: FROM 첫 테이블, 이은 테이블들, WHERE를 AND로 나눈 조건들 */
+export type DiagnoseRequest = {
+  with?: string
+  table: string
+  subquery?: string
+  alias: string | null
+  joins: FromItem[]
+  conditions: string[]
+}
+export type ValueCount = { value: CellValue; rows: number }
+/**
+ * steps: 첫 테이블, JOIN마다 여기까지 이은 행 수. conditions: 조건을 하나씩 더했을 때(after)와 하나만 걸었을 때(alone)의 행 수.
+ * hint: 처음 0이 된 조건이 "컬럼 = 값"이면 대소문자·공백만 다른 실제 값(near)과 자주 나오는 값(common).
+ */
+export type Diagnosis = {
+  steps: { label: string; rows: number }[]
+  conditions: { text: string; after: number; alone: number }[]
+  hint: { condition: number; column: string; value: string; near: ValueCount[]; common: ValueCount[] } | null
+}
+export const diagnoseEmpty = (request: DiagnoseRequest) => call<Diagnosis>('/api/diagnose/empty', 'POST', request)
+
 /** 실행하지 않고 DB가 해석만 해 본다. 거절하면 그 DB 오류로 실패한다. */
 export const parseSql = (sql: string) => call<{ ok: boolean }>('/api/preview/parse', 'POST', { sql })
 

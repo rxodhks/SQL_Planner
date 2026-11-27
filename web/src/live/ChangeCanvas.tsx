@@ -1,12 +1,13 @@
 import { AnimatePresence, MotionConfig, motion, type Transition } from 'motion/react'
 import { createContext, useContext, useState } from 'react'
 import { rehearse, type Rehearsal } from '../api'
-import type { CellValue, GroupSample, JoinSample, LimitSample, SetOpSample, SubquerySample, TableInfo, TableSample, WindowSample } from '../api'
+import type { CellValue, Diagnosis, GroupSample, JoinSample, LimitSample, SetOpSample, SubquerySample, TableInfo, TableSample, WindowSample } from '../api'
 import { whereExample } from '../sqlBuilders'
 import type { InsertMultiShape, MergeShape } from './change'
 import type { DdlConstraint, DdlShape } from './ddl'
 import { joinReady, subqueryKey, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type PivotShape, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
 import { distinctOrderInSelect, type Load, type Samples } from './useSamples'
+import { EmptyDiagnosis } from './EmptyDiagnosis'
 import './ChangeCanvas.css'
 
 /** 행 수 등 큰 숫자를 1,234처럼 쉼표로 끊는다. */
@@ -534,10 +535,12 @@ type Props = {
   /** 최종 결과를 펼친 행 수(null이면 처음대로)와 바꾸는 함수 */
   resultRows?: number | null
   onResultRows?: (rows: number | null) => void
+  /** 최종 결과가 0행일 때 어디서 행이 빠졌는지(물을 수 없는 문장이면 없음) */
+  diagnosis?: Load<Diagnosis>
 }
 
 /** 입력에 따라 바로 변하는 캔버스. 구조는 즉시, 값은 대표 행이 오면 채운다. */
-export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [], onChunk, resultRows = null, onResultRows }: Props) {
+export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [], onChunk, resultRows = null, onResultRows, diagnosis }: Props) {
   return (
     <ResultRows.Provider value={{ rows: resultRows, set: onResultRows }}>
     <MotionConfig reducedMotion="user">
@@ -555,6 +558,7 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
                 <p className="live-error">{samples.parsed.error}</p>
               </div>
             )}
+            {diagnosis && <EmptyDiagnosis load={diagnosis} />}
             {statement && <Rehearse key={statement} shape={shape} statement={statement} plsql={plsql} tables={tables} />}
           </>
         )}

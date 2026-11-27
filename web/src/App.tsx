@@ -29,6 +29,7 @@ import ChangeCanvas from './live/ChangeCanvas'
 import { onExample } from './sqlBuilders'
 import { readShape } from './live/queryShape'
 import { derivedColumns, subqueriesToRun, useSamples, useSubqueries } from './live/useSamples'
+import { useEmptyDiagnosis } from './live/useDiagnosis'
 
 export default function App() {
   const [session, setSession] = useState<SessionState>({ connected: false })
@@ -104,6 +105,8 @@ export default function App() {
   // 변화 칸 최종 결과를 펼친 행 수. 펼치면 다른 쿼리를 써도 접을 때까지 유지한다.
   const [resultRows, setResultRows] = useState<number | null>(null)
   const samples = useSamples(shape, canSample, dataVersion, subqueries, activeChunk, resultRows)
+  // 최종 결과가 0행이면 어느 단계에서 행이 다 빠졌는지 묻는다
+  const diagnosis = useEmptyDiagnosis(shape, samples.result, canSample, dataVersion)
   // 지금 SQL의 값을 아직 다 받지 못했으면 변화 칸이 계산 중이다(먼저 따로 실행하는 서브쿼리 포함).
   const canvasBusy = canSample && (!!samples.pending || [...subqueries.values()].some((l) => l.status === 'loading'))
   // 최종 결과는 첫 테이블 자리를 알 때만(그 자리를 구간으로 바꿔 다시 물을 수 있을 때) 나눠 계산하는 계기가 된다.
@@ -385,6 +388,7 @@ export default function App() {
                       shape={shape}
                       samples={samples}
                       connected={session.connected}
+                      diagnosis={diagnosis}
                       tablesLoading={tables === null && !tablesError}
                       onExample={joinOnExample}
                       statement={cursorPiece?.text ?? null}
