@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { queryCount, queryPage } from '../api'
-import type { CellValue, CompileError, QueryResult } from '../api'
+import type { CellValue, CompileError, Plan, QueryResult } from '../api'
 import { failedToCompile } from '../script'
+import PlanView from './PlanView'
 import './ResultGrid.css'
 
 /** 문장 하나를 실행한 결과. sourceLine은 컴파일 오류 1번 줄이 입력창의 몇 번째 줄인지. */
@@ -20,6 +21,8 @@ export type ResultState =
   | { kind: 'note'; note: string }
   /** 여러 문장을 차례로 실행한 기록. total은 실행하려던 문장 수. */
   | { kind: 'script'; steps: Step[]; running: boolean; total: number }
+  /** 실행 계획(실행하지 않았다) */
+  | { kind: 'plan'; plan: Plan; sql: string }
 
 type Jump = (line: number, column: number) => void
 
@@ -356,6 +359,9 @@ export default function ResultGrid({ state, onJump }: { state: ResultState; onJu
   }
   if (state.kind === 'note') {
     return <p className="result-message">{state.note}</p>
+  }
+  if (state.kind === 'plan') {
+    return <PlanView plan={state.plan} sql={state.sql} />
   }
   if (state.kind === 'error') {
     return (

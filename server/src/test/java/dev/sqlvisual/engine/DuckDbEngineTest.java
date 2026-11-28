@@ -32,6 +32,22 @@ class DuckDbEngineTest {
     }
 
     @Test
+    void explainShowsThePlanWithoutRunningTheStatement() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL), (2, 'b', 2, NULL)", 10);
+        engine.commit();
+        Plan plan = engine.explain("DELETE FROM t WHERE id = 1");
+        assertThat(plan.nodes()).extracting(PlanNode::operation).contains("DELETE");
+        assertThat(plan.nodes()).anySatisfy(n -> {
+            assertThat(n.object()).isEqualTo("t");
+            assertThat(n.detail()).contains("id=1");
+        });
+        assertThat(plan.estimates()).isTrue();
+        // 실행하지 않았다: 행도 그대로, 커밋하지 않은 변경도 생기지 않았다
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
+        assertThat(engine.samplesSeeCommittedOnly()).isFalse();
+    }
+
+    @Test
     void whileChangesAreUncommittedTheCanvasSeesOnlyCommittedData() {
         engine.commit();
         assertThat(engine.samplesSeeCommittedOnly()).isFalse();

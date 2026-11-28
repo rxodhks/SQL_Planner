@@ -58,6 +58,7 @@ describe('App session header', () => {
     const toolbar = screen.getByRole('toolbar', { name: '쿼리 실행' })
     expect(within(toolbar).getByRole('button', { name: '실행' })).toBeDisabled()
     expect(within(toolbar).getByRole('button', { name: '커밋' })).toBeDisabled()
+    expect(within(toolbar).getByRole('button', { name: '실행 계획' })).toBeDisabled()
     expect(within(toolbar).getByRole('button', { name: '롤백' })).toBeDisabled()
   })
 
@@ -135,6 +136,32 @@ describe('App query run', () => {
     vi.mocked(api.getSession).mockResolvedValue({ connected: true, engine: 'DUCKDB', canvasCommittedOnly: false })
     await userEvent.click(screen.getByRole('button', { name: '실행' }))
     await waitFor(() => expect(within(canvas).queryByText(/커밋된 데이터로 계산합니다/)).toBeNull())
+  })
+
+  it('실행 계획 버튼: 커서가 있는 문장을 실행하지 않고 DB의 계획만 받아 결과 칸에 보여 준다', async () => {
+    vi.mocked(api.explainSql).mockResolvedValue({
+      costs: true,
+      estimates: true,
+      text: null,
+      nodes: [
+        { id: 0, parent: null, depth: 0, operation: 'SELECT STATEMENT', object: null, detail: null, rows: 1, cost: 2, access: null },
+        { id: 1, parent: 0, depth: 1, operation: 'TABLE ACCESS FULL', object: 'DUAL', detail: null, rows: 1, cost: 2, access: 'FULL' },
+      ],
+    })
+    await connected()
+    await userEvent.click(screen.getByRole('button', { name: '실행 계획' }))
+    expect(api.explainSql).toHaveBeenCalledWith('SELECT * FROM dual')
+    expect(api.runQuery).not.toHaveBeenCalled()
+    const results = screen.getByRole('region', { name: '결과' })
+    expect(await within(results).findByText('TABLE ACCESS FULL')).toBeInTheDocument()
+    expect(within(results).getByText('전체 읽기')).toBeInTheDocument()
+  })
+
+  it('실행 계획을 세우지 못하면 그 오류를 보여 준다', async () => {
+    vi.mocked(api.explainSql).mockRejectedValue(new Error('실행 계획은 조회와 INSERT·UPDATE·DELETE·MERGE 문장만 볼 수 있습니다'))
+    await connected()
+    await userEvent.click(screen.getByRole('button', { name: '실행 계획' }))
+    expect(await screen.findByText('실행 계획은 조회와 INSERT·UPDATE·DELETE·MERGE 문장만 볼 수 있습니다')).toBeInTheDocument()
   })
 
   it('disables run while a query is running', async () => {
