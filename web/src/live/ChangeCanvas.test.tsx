@@ -1441,6 +1441,16 @@ describe('ChangeCanvas: 최종 결과', () => {
     expect(screen.getByText('실행하면 DB가 오류를 냅니다: ORA-00936: missing expression').className).toBe('live-error')
   })
 
+  it('커밋된 데이터로 계산하는 동안은 결과 칸과 다를 수 있다고 알린다', () => {
+    const q = { state: 'query', keyword: 'SELECT', with: null, result: { sql: 'SELECT 1', complete: true, blocked: null } } as QueryShape
+    const { rerender } = render(<ChangeCanvas shape={q} samples={none} connected committedOnly />)
+    const note = screen.getByText(/커밋하지 않은 변경이 있어 변화 칸은 커밋된 데이터로 계산합니다/)
+    expect(note.textContent).toContain('결과 칸에는 커밋하지 않은 변경까지 보입니다')
+    expect(note.className).toContain('live-info')
+    rerender(<ChangeCanvas shape={q} samples={none} connected />)
+    expect(screen.queryByText(/커밋된 데이터로 계산합니다/)).toBeNull()
+  })
+
   it('최종 결과가 0행이면 왜 0행인지 진단을 보여 준다', () => {
     const q = { state: 'query', keyword: 'SELECT', with: null, result: { sql: 'SELECT 1', complete: true, blocked: null } } as QueryShape
     render(

@@ -52,6 +52,13 @@ class JdbcEngineTest {
     }
 
     @Test
+    void h2CanvasSeesUncommittedChangesOnTheSameConnection() {
+        insertTwo();
+        // H2는 오류가 나도 트랜잭션이 취소되지 않아 같은 연결에서 계산한다: 결과 칸과 같은 데이터
+        assertThat(engine.samplesSeeCommittedOnly()).isFalse();
+    }
+
+    @Test
     void decidesWhetherAStatementMayHaveChangedData() {
         assertThat(JdbcEngine.mayChangeData("UPDATE t SET a = 1", false)).isTrue();
         assertThat(JdbcEngine.mayChangeData("CREATE TABLE x(a INT)", false)).isTrue();

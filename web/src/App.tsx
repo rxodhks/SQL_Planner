@@ -32,7 +32,13 @@ import { derivedColumns, subqueriesToRun, useSamples, useSubqueries } from './li
 import { useEmptyDiagnosis } from './live/useDiagnosis'
 
 export default function App() {
-  const [session, setSession] = useState<SessionState>({ connected: false })
+  const [session, setSessionState] = useState<SessionState>({ connected: false })
+  // 변화 칸이 지금 커밋된 데이터만 보는지(DuckDB에서 커밋하지 않은 변경이 있을 때): 실행·커밋·롤백·연결마다 맞춘다
+  const [committedOnly, setCommittedOnly] = useState(false)
+  const setSession = useCallback((s: SessionState) => {
+    setSessionState(s)
+    setCommittedOnly(!!s.canvasCommittedOnly)
+  }, [])
   const [dialogOpen, setDialogOpen] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
   const [sqlText, setSqlText] = useState('SELECT * FROM dual')
@@ -197,8 +203,14 @@ export default function App() {
       const job = toRunnable(p)
       if ('note' in job) return { kind: 'note', note: job.note }
       try {
-        return { kind: 'done', result: await runQuery(job.sql), sourceLine: sourceLine(p) }
+        const result = await runQuery(job.sql)
+        setCommittedOnly(!!result.canvasCommittedOnly)
+        return { kind: 'done', result, sourceLine: sourceLine(p) }
       } catch (e) {
+        // DuckDB는 오류로 트랜잭션이 취소될 수 있다: 변화 칸이 어떤 데이터를 보는지 세션에 다시 묻는다
+        getSession()
+          .then((s) => setCommittedOnly(!!s?.canvasCommittedOnly))
+          .catch(() => {})
         return { kind: 'error', message: e instanceof Error ? e.message : String(e), output: e instanceof ApiError ? e.output : null }
       }
     }
@@ -228,7 +240,7 @@ export default function App() {
     getSession()
       .then(setSession)
       .catch((e: unknown) => setStatus(e instanceof Error ? e.message : String(e)))
-  }, [])
+  }, [setSession])
 
   const closeDialog = useCallback(() => setDialogOpen(false), [])
 
@@ -338,7 +350,12 @@ export default function App() {
                         스크립트
                       </button>
                       <span className="tool-sep" aria-hidden="true" />
-                      <button className="tool" title="커밋" disabled={!session.connected} onClick={() => act(commit, '커밋했습니다')}>
+                      <button className="tool" title="커밋" disabled={!session.connected} onClick={() =>
+                        act(async () => {
+                          await commit()
+                          setCommittedOnly(false)
+                        }, '커밋했습니다')
+                      }>
                         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
                           <path d="M2.5 6.5l2.3 2.3 4.7-5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
                         </svg>
@@ -351,6 +368,7 @@ export default function App() {
                         onClick={() =>
                           act(async () => {
                             await rollback()
+                            setCommittedOnly(false)
                             void refreshTables()
                           }, '롤백했습니다')
                         }
@@ -389,6 +407,7 @@ export default function App() {
                       samples={samples}
                       connected={session.connected}
                       diagnosis={diagnosis}
+                      committedOnly={committedOnly}
                       tablesLoading={tables === null && !tablesError}
                       onExample={joinOnExample}
                       statement={cursorPiece?.text ?? null}

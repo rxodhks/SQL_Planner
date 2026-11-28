@@ -592,3 +592,8 @@
 .empty-diagnosis p {
   margin: 4px 0 0;
 }
+
+/* DuckDB에서 커밋하지 않은 변경이 있는 동안: 변화 칸은 커밋된 데이터로 계산한다는 알림 */
+.committed-only {
+  margin: 8px 12px 0;
+}

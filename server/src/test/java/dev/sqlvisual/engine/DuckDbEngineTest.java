@@ -32,6 +32,24 @@ class DuckDbEngineTest {
     }
 
     @Test
+    void whileChangesAreUncommittedTheCanvasSeesOnlyCommittedData() {
+        engine.commit();
+        assertThat(engine.samplesSeeCommittedOnly()).isFalse();
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        // 화면이 스스로 하는 계산은 따로 연 연결(커밋된 데이터)에서 한다: 변화 칸에 그렇게 알린다
+        assertThat(engine.samplesSeeCommittedOnly()).isTrue();
+        engine.commit();
+        assertThat(engine.samplesSeeCommittedOnly()).isFalse();
+        engine.execute("DELETE FROM t", 10);
+        assertThat(engine.samplesSeeCommittedOnly()).isTrue();
+        engine.rollback();
+        assertThat(engine.samplesSeeCommittedOnly()).isFalse();
+        // 조회만 해서는 바뀌지 않는다
+        engine.execute("SELECT * FROM t", 10);
+        assertThat(engine.samplesSeeCommittedOnly()).isFalse();
+    }
+
+    @Test
     void selectInsertUpdateCounts() {
         QueryResult ins = engine.execute("INSERT INTO t VALUES (1, '가', 10.50, DATE '2026-11-01'), (2, NULL, 3, NULL)", 10);
         assertThat(ins.updateCount()).isEqualTo(2);

@@ -970,6 +970,20 @@ await check('DuckDB: 되돌리며 미리보기(세이브포인트 없이 트랜�
   await page.waitForTimeout(500)
 })
 
+await check('DuckDB: 커밋하지 않은 변경이 있으면 변화 칸이 커밋된 데이터로 계산한다고 알리고, 롤백하면 지움', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  const note = canvas.getByText(/커밋하지 않은 변경이 있어 변화 칸은 커밋된 데이터로 계산합니다/)
+  expect(!(await note.isVisible()), '변경 전부터 알림이 보임')
+  await run('INSERT INTO sales VALUES (9998, 0, 1)')
+  await note.waitFor({ timeout: 10000 })
+  // 결과 칸은 커밋하지 않은 행까지(1,501행), 변화 칸은 커밋된 데이터(1,500행): 알림이 그 차이를 설명한다
+  await run('SELECT count(*) AS n FROM sales')
+  expect((await cellTexts(0))[1] === '1501', `결과 칸 ${(await cellTexts(0)).join('|')}`)
+  await canvas.locator('[data-final-result] tbody td', { hasText: /^1,?500$/ }).first().waitFor({ timeout: 15000 })
+  await tools.getByRole('button', { name: '롤백' }).click()
+  await note.waitFor({ state: 'detached', timeout: 10000 })
+})
+
 await check('DuckDB: USING과 인라인 뷰도 DuckDB가 판정', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('SELECT * FROM sales s JOIN (SELECT grp, COUNT(*) AS n FROM sales GROUP BY grp) g USING (grp)')

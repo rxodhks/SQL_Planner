@@ -113,6 +113,30 @@ describe('App query run', () => {
     expect(await within(results).findByRole('cell', { name: 'X' })).toBeInTheDocument()
   })
 
+  it('DuckDB에서 커밋하지 않은 변경이 있으면 변화 칸이 커밋된 데이터로 계산한다고 알리고, 커밋하면 지운다', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue({ columns: [], rows: [], truncated: false, updateCount: 1, elapsedMs: 5, canvasCommittedOnly: true })
+    vi.mocked(api.commit).mockResolvedValue()
+    await connected()
+    const canvas = screen.getByRole('region', { name: '변화' })
+    expect(within(canvas).queryByText(/커밋된 데이터로 계산합니다/)).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '실행' }))
+    expect(await within(canvas).findByText(/커밋하지 않은 변경이 있어 변화 칸은 커밋된 데이터로 계산합니다/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '커밋' }))
+    await waitFor(() => expect(within(canvas).queryByText(/커밋된 데이터로 계산합니다/)).toBeNull())
+  })
+
+  it('실행이 오류로 끝나면 세션에 다시 물어 알림을 맞춘다(DuckDB는 오류로 트랜잭션이 취소된다)', async () => {
+    vi.mocked(api.runQuery).mockResolvedValueOnce({ columns: [], rows: [], truncated: false, updateCount: 1, elapsedMs: 5, canvasCommittedOnly: true })
+    await connected()
+    const canvas = screen.getByRole('region', { name: '변화' })
+    await userEvent.click(screen.getByRole('button', { name: '실행' }))
+    await within(canvas).findByText(/커밋된 데이터로 계산합니다/)
+    vi.mocked(api.runQuery).mockRejectedValueOnce(new Error('Conversion Error'))
+    vi.mocked(api.getSession).mockResolvedValue({ connected: true, engine: 'DUCKDB', canvasCommittedOnly: false })
+    await userEvent.click(screen.getByRole('button', { name: '실행' }))
+    await waitFor(() => expect(within(canvas).queryByText(/커밋된 데이터로 계산합니다/)).toBeNull())
+  })
+
   it('disables run while a query is running', async () => {
     vi.mocked(api.runQuery).mockReturnValue(new Promise(() => {}))
     await connected()
