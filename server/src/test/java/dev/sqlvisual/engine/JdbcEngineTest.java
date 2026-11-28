@@ -52,6 +52,35 @@ class JdbcEngineTest {
     }
 
     @Test
+    void sequenceDdlCommitsLikeOracle() {
+        insertTwo();
+        // 오라클처럼 시퀀스를 만들거나 바꾸거나 지우면 커밋된다(H2는 CREATE TABLE 등만 스스로 커밋한다)
+        engine.execute("CREATE SEQUENCE s_ddl START WITH 10", 1000);
+        assertThat(engine.hasUncommitted()).isFalse();
+        engine.rollback();
+        assertThat(engine.execute("SELECT COUNT(*) FROM t", 10).rows().get(0).get(0)).isEqualTo(2L);
+        engine.execute("ALTER SEQUENCE s_ddl INCREMENT BY 2", 1000);
+        engine.execute("DROP SEQUENCE s_ddl", 1000);
+        assertThat(engine.hasUncommitted()).isFalse();
+    }
+
+    @Test
+    void afterRollingBackNextvalFromANewSequenceTheFileDatabaseCanBeOpenedAgain(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        H2Engine file = new H2Engine(dir);
+        file.connect(null);
+        file.execute("CREATE TABLE p(id NUMBER PRIMARY KEY)", 10);
+        file.execute("CREATE SEQUENCE q START WITH 10", 10);
+        file.execute("INSERT INTO p VALUES (q.NEXTVAL)", 10);
+        file.rollback();
+        file.disconnect();
+        // H2 2.3은 같은 트랜잭션에서 만든 시퀀스를 쓰고 롤백하면 닫아도 파일을 놓지 않았다
+        H2Engine again = new H2Engine(dir);
+        again.connect(null);
+        assertThat(again.execute("SELECT COUNT(*) FROM p", 10).rows().get(0).get(0)).isEqualTo(0L);
+        again.disconnect();
+    }
+
+    @Test
     void h2CanvasSeesUncommittedChangesOnTheSameConnection() {
         insertTwo();
         // H2는 오류가 나도 트랜잭션이 취소되지 않아 같은 연결에서 계산한다: 결과 칸과 같은 데이터

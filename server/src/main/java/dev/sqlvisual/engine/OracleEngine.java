@@ -133,7 +133,8 @@ public class OracleEngine extends JdbcEngine {
                     }
                 }
                 try {
-                    return cursorPlan(c, tag).withNotes(notes);
+                    Plan p = cursorPlan(c, tag);
+                    return new Plan(p.source(), p.columns(), p.nodes(), p.text(), changesData, p.notes()).withNotes(notes);
                 } catch (SQLException e) {
                     if (e.getErrorCode() == 942 || e.getErrorCode() == 1031) {
                         throw new SqlEngineException(noViewAccess(c), e);
