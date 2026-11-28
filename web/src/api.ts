@@ -330,6 +330,25 @@ export type Diagnosis = {
   conditions: { text: string; after: number; alone: number }[]
   hint: { condition: number; column: string; value: string; near: ValueCount[]; common: ValueCount[] } | null
 }
+/**
+ * 실행 계획의 한 단계. rows·cost는 DB가 어림한 값(알려 주지 않는 DB는 null).
+ * access: 테이블을 읽는 방법 — FULL(전체 읽기)·INDEX(인덱스)·null.
+ */
+export type PlanNode = {
+  id: number
+  parent: number | null
+  depth: number
+  operation: string
+  object: string | null
+  detail: string | null
+  rows: number | null
+  cost: number | null
+  access: 'FULL' | 'INDEX' | null
+}
+/** 실행하지 않고 DB가 세운 계획. text: DB가 준 원문(있으면). costs·estimates: 비용·예상 행 수를 DB가 알려 주는지. */
+export type Plan = { nodes: PlanNode[]; text: string | null; costs: boolean; estimates: boolean }
+export const explainSql = (sql: string) => call<Plan>('/api/explain', 'POST', { sql })
+
 export const diagnoseEmpty = (request: DiagnoseRequest) => call<Diagnosis>('/api/diagnose/empty', 'POST', request)
 
 /** 실행하지 않고 DB가 해석만 해 본다. 거절하면 그 DB 오류로 실패한다. */

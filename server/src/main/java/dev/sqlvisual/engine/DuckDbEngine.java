@@ -118,4 +118,11 @@ public class DuckDbEngine extends JdbcEngine {
         }
         return out;
     }
+
+    /** DuckDB의 EXPLAIN (FORMAT json)은 (explain_key, explain_value=계획 JSON) 한 행을 돌려준다(실행하지 않는다). */
+    @Override
+    public synchronized Plan explain(String sql) {
+        QueryResult r = execute("EXPLAIN (FORMAT json) " + sql, 1, EXPLAIN_TIMEOUT_SECONDS);
+        return PlanParsers.duckDb(String.valueOf(r.rows().get(0).get(1)));
+    }
 }

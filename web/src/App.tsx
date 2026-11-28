@@ -8,6 +8,7 @@ import {
   previewCsv,
   rollback,
   runQuery,
+  explainSql,
   type Relation,
   type SessionState,
   type TableInfo,
@@ -169,6 +170,32 @@ export default function App() {
       return
     }
     void startImport(file)
+  }
+
+  /** 실행 계획: 커서가 있는 문장(또는 고른 한 문장)을 실행하지 않고 DB가 세운 계획만 받는다. */
+  async function explain(target: RunTarget | null) {
+    if (running || !target) return
+    if (!session.connected) {
+      setResult({ kind: 'error', message: '먼저 데이터베이스에 연결하세요' })
+      return
+    }
+    const pieces = splitScript(target.text)
+    if (pieces.length === 0) return
+    if (pieces.length > 1) {
+      setResult({ kind: 'error', message: '실행 계획은 한 문장씩 볼 수 있습니다. 볼 문장에 커서를 두거나 한 문장만 고르세요' })
+      return
+    }
+    const job = toRunnable(pieces[0])
+    if ('note' in job) {
+      setResult({ kind: 'note', note: job.note })
+      return
+    }
+    setResult({ kind: 'running' })
+    try {
+      setResult({ kind: 'plan', plan: await explainSql(job.sql), sql: job.sql })
+    } catch (e) {
+      setResult({ kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
   }
 
   /**
@@ -334,6 +361,18 @@ export default function App() {
                           <path d="M2 1.2l7 3.8-7 3.8z" fill="currentColor" />
                         </svg>
                         실행
+                      </button>
+                      <button
+                        className="tool"
+                        title="실행 계획: 실행하지 않고 DB가 세운 계획(테이블을 읽는 순서·방법, 비용)"
+                        aria-label="실행 계획"
+                        disabled={!session.connected || running}
+                        onClick={() => explain(runTarget(sqlText, selection.from, selection.to))}
+                      >
+                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                          <path d="M2 2h3M4 6h3M6 10h4M3 2v4h1M5 6v4h1" fill="none" stroke="currentColor" strokeWidth="1.2" />
+                        </svg>
+                        계획
                       </button>
                       <button
                         className="tool"

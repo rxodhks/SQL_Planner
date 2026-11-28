@@ -72,6 +72,10 @@ class ImportApiTest {
     @MockitoBean
     DiagnoseService diagnoseService;
 
+    /** 실행 계획(이 테스트의 관심사가 아니다: 컨트롤러가 뜨도록만) */
+    @MockitoBean
+    ExplainService explainService;
+
 
     @MockitoBean
 

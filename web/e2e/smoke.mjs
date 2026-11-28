@@ -68,6 +68,18 @@ async function completionLabels() {
   return list.evaluateAll((items) => items.map((li) => li.querySelector('.cm-completionLabel')?.textContent ?? ''))
 }
 
+/** 실행 계획 버튼을 누르고 결과 칸의 계획(단계 줄들의 글)을 돌려준다 */
+async function planRows() {
+  await tools.getByRole('button', { name: '실행 계획' }).click()
+  const view = page.getByRole('region', { name: '결과' }).getByRole('region', { name: '실행 계획' })
+  await view.locator('tbody tr').first().waitFor({ timeout: 15000 })
+  return {
+    view,
+    rows: (await view.locator('tbody tr').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()),
+    summary: (await view.getByRole('status').innerText()).replace(/\s+/g, ' '),
+  }
+}
+
 async function setSql(sql) {
   // 자동 완성 목록이 열려 있으면 편집기 위를 덮으므로 먼저 닫는다.
   if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
@@ -311,6 +323,24 @@ await check('H2: 자동완성 — 관계로 찾은 ON 조건, 별칭 뒤 컬럼'
   labels = await completionLabels()
   expect(labels.includes('CUSTOMER_ID') && labels.includes('NAME'), `c. 뒤: ${labels.join(' / ')}`)
   await page.keyboard.press('Escape')
+})
+
+await check('H2: 실행 계획 — 테이블을 읽는 순서와 방법(실행하지 않음)', async () => {
+  // 주문은 키 없이 전체 읽고, 고객은 기본 키 인덱스로 찾는다
+  await setSql('SELECT * FROM h2_orders o JOIN h2_customers c ON o.customer_id = c.customer_id')
+  const { rows, summary } = await planRows()
+  expect(rows[0] === 'SELECT', rows.join(' | '))
+  expect(rows.some((r) => r.startsWith('테이블 전체 읽기') && r.includes('H2_ORDERS') && r.includes('전체 읽기')), rows.join(' | '))
+  expect(rows.some((r) => r.startsWith('INNER JOIN · 인덱스로 찾기') && r.includes('H2_CUSTOMERS') && r.includes('인덱스')), rows.join(' | '))
+  expect(summary.includes('이 DB는 비용과 예상 행 수를 알려 주지 않습니다'), summary)
+  // 실행하지 않았다: DELETE의 계획을 봐도 행이 그대로
+  await run('SELECT COUNT(*) AS n FROM h2_orders')
+  const before = (await cellTexts(0))[1]
+  await setSql('DELETE FROM h2_orders')
+  const del = await planRows()
+  expect(del.rows[0] === 'DELETE', del.rows.join(' | '))
+  await run('SELECT COUNT(*) AS n FROM h2_orders')
+  expect((await cellTexts(0))[1] === before && Number(before) > 0, `계획만 본 뒤 행 수 ${before} → ${(await cellTexts(0))[1]}`)
 })
 
 await check('H2: 0행이면 어느 조건에서 빠졌는지와 비슷한 실제 값을 보여 줌', async () => {
@@ -984,6 +1014,14 @@ await check('DuckDB: 커밋하지 않은 변경이 있으면 변화 칸이 커�
   await note.waitFor({ state: 'detached', timeout: 10000 })
 })
 
+await check('DuckDB: 실행 계획 — 단계와 예상 행 수', async () => {
+  await setSql('SELECT * FROM sales WHERE id <= 10')
+  const { view, rows } = await planRows()
+  expect(rows.some((r) => r.includes('SEQ_SCAN') && r.includes('sales') && r.includes('전체 읽기') && r.includes('조건:')), rows.join(' | '))
+  expect(await view.getByRole('columnheader', { name: '예상 행' }).isVisible(), '예상 행 열이 없음')
+  expect((await view.getByRole('columnheader', { name: '비용' }).count()) === 0, 'DuckDB에 비용 열이 보임')
+})
+
 await check('DuckDB: USING과 인라인 뷰도 DuckDB가 판정', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql('SELECT * FROM sales s JOIN (SELECT grp, COUNT(*) AS n FROM sales GROUP BY grp) g USING (grp)')
@@ -1068,6 +1106,17 @@ SELECT * FROM dual`)
 await check('커밋 버튼', async () => {
   await tools.getByRole('button', { name: '커밋' }).click()
   await page.getByRole('status').getByText('커밋했습니다').waitFor()
+})
+
+await check('오라클: 실행 계획 — 비용·예상 행 수와 인덱스, PLAN_TABLE은 비워 둠', async () => {
+  await setSql("SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id WHERE c.customer_id = 'C01'")
+  const { view, rows, summary } = await planRows()
+  expect(rows[0].startsWith('SELECT STATEMENT'), rows.join(' | '))
+  expect(rows.some((r) => r.includes('INDEX') && r.includes('인덱스')), rows.join(' | '))
+  expect(summary.includes('전체 비용') && summary.includes('가장 무거운 단계'), summary)
+  expect(await view.getByRole('columnheader', { name: '비용' }).isVisible(), '비용 열이 없음')
+  await run("SELECT COUNT(*) AS n FROM PLAN_TABLE WHERE STATEMENT_ID LIKE 'SQLP%'")
+  expect((await cellTexts(0))[1] === '0', `PLAN_TABLE에 남은 계획 ${(await cellTexts(0)).join('|')}`)
 })
 
 await check('오라클: 0행이면 자주 나오는 실제 값을 보여 줌', async () => {

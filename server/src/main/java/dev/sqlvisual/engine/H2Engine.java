@@ -32,4 +32,11 @@ public class H2Engine extends JdbcEngine {
     protected Connection open(ConnectionInfo info) throws SQLException {
         return DriverManager.getConnection(jdbcUrl(info), "sa", "");
     }
+
+    /** H2의 EXPLAIN은 계획을 담은 SQL 원문 한 칸을 돌려준다(실행하지 않는다). */
+    @Override
+    public synchronized Plan explain(String sql) {
+        QueryResult r = execute("EXPLAIN " + sql, 1, EXPLAIN_TIMEOUT_SECONDS);
+        return PlanParsers.h2(String.valueOf(r.rows().get(0).get(0)));
+    }
 }
