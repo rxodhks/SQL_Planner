@@ -225,6 +225,11 @@ function judge(c, snap, truth) {
       pool.splice(i, 1)
     }
   }
+  // ORDER BY가 순서를 하나로 정하면, 변화 칸의 행은 결과 칸(DB)의 앞 행과 같은 순서여야 한다
+  if (c.ordered && !problems.length) {
+    const at = final.rows.findIndex((row, i) => JSON.stringify(row) !== JSON.stringify(truth.rows[i]))
+    if (at >= 0) problems.push(`order: ${at + 1}번째 행이 다름 · 변화 칸 ${JSON.stringify(final.rows[at])} · DB ${JSON.stringify(truth.rows[at])}`)
+  }
   return problems
 }
 

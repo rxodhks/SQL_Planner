@@ -250,6 +250,11 @@ public abstract class JdbcEngine implements SqlEngine {
     }
 
     @Override
+    public synchronized boolean samplesSeeCommittedOnly() {
+        return uncommitted && abortsTransactionOnError();
+    }
+
+    @Override
     public synchronized QueryResult executeOwn(String sql, int maxRows, int timeoutSeconds) {
         return run(sql, maxRows, timeoutSeconds, false);
     }

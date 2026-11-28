@@ -66,6 +66,8 @@ public class SessionController {
         m.put("engine", engine.kind().name());
         m.put("engineLabel", engine.kind().label());
         m.put("label", manager.label());
+        // 변화 칸이 지금 커밋된 데이터만 보는지(DuckDB에서 커밋하지 않은 변경이 있을 때)
+        m.put("canvasCommittedOnly", engine.samplesSeeCommittedOnly());
         return m;
     }
 }

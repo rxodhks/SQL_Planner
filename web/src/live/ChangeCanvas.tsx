@@ -537,10 +537,12 @@ type Props = {
   onResultRows?: (rows: number | null) => void
   /** 최종 결과가 0행일 때 어디서 행이 빠졌는지(물을 수 없는 문장이면 없음) */
   diagnosis?: Load<Diagnosis>
+  /** 변화 칸이 커밋된 데이터만 보는 중(DuckDB에서 커밋하지 않은 변경이 있을 때): 결과 칸과 다를 수 있다 */
+  committedOnly?: boolean
 }
 
 /** 입력에 따라 바로 변하는 캔버스. 구조는 즉시, 값은 대표 행이 오면 채운다. */
-export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [], onChunk, resultRows = null, onResultRows, diagnosis }: Props) {
+export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [], onChunk, resultRows = null, onResultRows, diagnosis, committedOnly = false }: Props) {
   return (
     <ResultRows.Provider value={{ rows: resultRows, set: onResultRows }}>
     <MotionConfig reducedMotion="user">
@@ -551,6 +553,12 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
           <Hint>테이블 목록을 불러오는 중입니다</Hint>
         ) : (
           <>
+            {committedOnly && (
+              <p className="live-info committed-only">
+                커밋하지 않은 변경이 있어 변화 칸은 커밋된 데이터로 계산합니다(DuckDB). 결과 칸에는 커밋하지 않은 변경까지 보입니다. 커밋하면
+                같아집니다.
+              </p>
+            )}
             {body(shape, samples, onExample, onChunk)}
             {/* 데이터를 바꿀 수 있는 단어가 있어 실행하지 않은 문장도 DB가 해석해 보고 거절했으면 그 오류 */}
             {samples.parsed?.status === 'error' && (

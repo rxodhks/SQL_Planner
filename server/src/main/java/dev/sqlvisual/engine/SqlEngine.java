@@ -82,6 +82,14 @@ public interface SqlEngine {
     }
 
     /** 테이블의 기본 키·UNIQUE·NOT NULL·기본값·값의 종류. 알 수 없으면 null. */
+    /**
+     * 화면이 스스로 하는 계산(변화 칸)이 지금 커밋된 데이터만 보는지.
+     * 오류로 트랜잭션이 취소되는 DB(DuckDB)는 커밋하지 않은 변경이 있는 동안 따로 연 연결에서 계산하므로 true.
+     */
+    default boolean samplesSeeCommittedOnly() {
+        return false;
+    }
+
     default TableRules rules(String table) {
         return null;
     }

@@ -30,10 +30,12 @@ public class QueryController {
 
     /** QueryResult에 pageId(페이지를 나눠 읽을 수 있으면)를 더한 응답 */
     public record QueryResponse(List<String> columns, List<List<Object>> rows, boolean truncated, Integer updateCount,
-                                long elapsedMs, List<String> output, List<CompileError> compileErrors, String pageId) {
-        static QueryResponse of(QueryResult r, String pageId) {
+                                long elapsedMs, List<String> output, List<CompileError> compileErrors, String pageId,
+                                boolean canvasCommittedOnly) {
+        /** canvasCommittedOnly: 이 문장을 실행한 뒤 변화 칸이 커밋된 데이터만 보는지(DuckDB에서 커밋하지 않은 변경이 있을 때) */
+        static QueryResponse of(QueryResult r, String pageId, boolean canvasCommittedOnly) {
             return new QueryResponse(r.columns(), r.rows(), r.truncated(), r.updateCount(), r.elapsedMs(), r.output(),
-                    r.compileErrors(), pageId);
+                    r.compileErrors(), pageId, canvasCommittedOnly);
         }
     }
 
@@ -84,9 +86,9 @@ public class QueryController {
         if (r.truncated() && sql != null) {
             Paged p = new Paged(UUID.randomUUID().toString(), engine, sql);
             paged = p;
-            return QueryResponse.of(r, p.id());
+            return QueryResponse.of(r, p.id(), engine.samplesSeeCommittedOnly());
         }
-        return QueryResponse.of(r, null);
+        return QueryResponse.of(r, null, engine.samplesSeeCommittedOnly());
     }
 
     @PostMapping("/api/query/page")

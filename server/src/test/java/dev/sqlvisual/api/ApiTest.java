@@ -96,7 +96,11 @@ class ApiTest {
                 .andExpect(jsonPath("$.connected").value(true))
                 .andExpect(jsonPath("$.engine").value("H2"))
                 .andExpect(jsonPath("$.engineLabel").value("내장 H2 · 오라클식"))
-                .andExpect(jsonPath("$.label").value("/home/me/.sql-planner/h2"));
+                .andExpect(jsonPath("$.label").value("/home/me/.sql-planner/h2"))
+                .andExpect(jsonPath("$.canvasCommittedOnly").value(false));
+        // 실행이 오류로 끝나도 화면이 물어볼 수 있게 세션 상태에도 담는다
+        when(engine.samplesSeeCommittedOnly()).thenReturn(true);
+        mvc.perform(get("/api/session")).andExpect(jsonPath("$.canvasCommittedOnly").value(true));
     }
 
     @Test
@@ -169,7 +173,17 @@ class ApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.columns[0]").value("1"))
                 .andExpect(jsonPath("$.rows[0][0]").value(1))
-                .andExpect(jsonPath("$.updateCount").isEmpty());
+                .andExpect(jsonPath("$.updateCount").isEmpty())
+                .andExpect(jsonPath("$.canvasCommittedOnly").value(false));
+    }
+
+    @Test
+    void queryTellsWhetherTheCanvasSeesOnlyCommittedData() throws Exception {
+        when(engine.execute(eq("DELETE FROM t"), eq(1000))).thenReturn(new QueryResult(List.of(), List.of(), false, 3, 4));
+        when(engine.samplesSeeCommittedOnly()).thenReturn(true);
+        mvc.perform(post("/api/query").contentType(MediaType.APPLICATION_JSON).content("{\"sql\":\"DELETE FROM t\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.canvasCommittedOnly").value(true));
     }
 
     @Test

@@ -4,7 +4,14 @@ export type ConnectRequest =
   | { engine: 'H2' | 'DUCKDB' }
   | { engine: 'ORACLE'; host: string; port: number; serviceName: string; username: string; password: string }
 
-export type SessionState = { connected: boolean; engine?: string; engineLabel?: string; label?: string }
+export type SessionState = {
+  connected: boolean
+  engine?: string
+  engineLabel?: string
+  label?: string
+  /** 변화 칸이 지금 커밋된 데이터만 보는지(DuckDB에서 커밋하지 않은 변경이 있을 때) */
+  canvasCommittedOnly?: boolean
+}
 
 export type CellValue = string | number | boolean | null
 
@@ -23,6 +30,8 @@ export type QueryResult = {
   compileErrors?: CompileError[] | null
   /** 1,000행이 넘는 읽기 전용 조회면 다음 페이지·전체 행 수를 물을 때 쓰는 번호 */
   pageId?: string | null
+  /** 이 문장을 실행한 뒤 변화 칸이 커밋된 데이터만 보는지(DuckDB에서 커밋하지 않은 변경이 있을 때) */
+  canvasCommittedOnly?: boolean
 }
 
 /** 큰 결과의 한 페이지(0부터). hasMore: 뒤에 행이 더 있는지 */

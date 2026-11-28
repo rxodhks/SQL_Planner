@@ -3,7 +3,8 @@
 //   (A) 절 조합: WHERE·GROUP BY·HAVING·DISTINCT·ORDER BY·행 제한·분석 함수를 켜고 끄는 모든 경우 × FROM 모양 여러 개
 //   (B) 짝 조합(all-pairs): FROM 모양·WHERE 형태·SELECT 형태·ORDER BY 형태·행 제한 형태에서 어떤 두 형태를 골라도 한 번은 같이 나온다
 //   (C) 따로 모은 것: 집합 연산, 서브쿼리 자리, 계층 쿼리, PIVOT, 재귀 WITH, DML, 틀린 SQL, 쓰기 습관(주석·대소문자·세미콜론 등)
-// 각 문장: { id, sql, kind: 'select' | 'dml', exact: 행까지 비교해도 되는지(행 제한이 순서에 따라 달라지지 않는지) }
+// 각 문장: { id, sql, kind: 'select' | 'dml', exact: 행까지 비교해도 되는지(행 제한이 순서에 따라 달라지지 않는지),
+//   ordered: ORDER BY가 행 순서를 하나로 정하는지(출력 열 전부나 겹치지 않는 키로 정렬) — 그러면 행 순서까지 비교한다 }
 
 /** 엔진마다 즐겨 쓰는 문법(다른 쪽 문법도 (C)에서 따로 써 본다. 맞는지는 DB가 정한다) */
 export const DIALECT = {
@@ -145,7 +146,8 @@ function clauseSql(c, on, d) {
   if (on.having) sql += ' HAVING COUNT(*) > 1'
   if (on.order) sql += ` ORDER BY ${order(orderBy)}`
   if (on.limit) sql += ` ${d.limit(3)}`
-  return { sql, exact: !on.limit || on.order }
+  // ORDER BY는 늘 출력 열 전부로 정렬한다: 순서가 하나로 정해진다
+  return { sql, exact: !on.limit || on.order, ordered: !!on.order }
 }
 
 export function clauseCases(engine) {
@@ -156,9 +158,9 @@ export function clauseCases(engine) {
     const on = Object.fromEntries(CLAUSES.map((k, i) => [k, !!(mask & (1 << i))]))
     if (on.having && !on.group) continue
     for (const s of sources) {
-      const { sql, exact } = clauseSql(SOURCES[s], on, d)
+      const { sql, exact, ordered } = clauseSql(SOURCES[s], on, d)
       const name = CLAUSES.filter((k) => on[k]).join('+') || 'plain'
-      out.push({ id: `A:${s}:${name}`, sql, kind: 'select', exact })
+      out.push({ id: `A:${s}:${name}`, sql, kind: 'select', exact, ordered })
     }
   }
   return out
@@ -281,7 +283,7 @@ export function pairCases() {
     if (lim.sql) sql += lim.sql()
     const limited = r.limit !== 'none'
     // ROWNUM으로 고르면 DB가 읽는 순서에 따라 행이 달라질 수 있어(실행할 때마다) 행 수·행은 비교하지 않는다
-    return { id: `B:${r.src}:${r.where}:${r.proj}:${r.order}:${r.limit}`, sql, kind: 'select', exact: !limited || (o.all && r.limit !== 'rownum'), nondet: r.limit === 'rownum' }
+    return { id: `B:${r.src}:${r.where}:${r.proj}:${r.order}:${r.limit}`, sql, kind: 'select', exact: !limited || (o.all && r.limit !== 'rownum'), ordered: o.all && r.limit !== 'rownum', nondet: r.limit === 'rownum' }
   })
 }
 
@@ -290,6 +292,8 @@ export function specialCases(engine) {
   const d = DIALECT[engine]
   const S = (id, sql, exact = true) => ({ id: `C:${id}`, sql, kind: 'select', exact })
   const M = (id, sql) => ({ id: `C:${id}`, sql, kind: 'dml', exact: true })
+  // ORDER BY가 순서를 하나로 정하는 문장(겹치지 않는 키나 출력 열 전부로 정렬): 행 순서까지 비교한다
+  const O = (id, sql) => ({ ...S(id, sql), ordered: true })
   return [
     // 집합 연산
     S('union', 'SELECT dept_id FROM CB_EMP UNION SELECT dept_id FROM CB_DEPT'),
@@ -298,7 +302,7 @@ export function specialCases(engine) {
     S('minus', `SELECT dept_id FROM CB_DEPT ${d.minus} SELECT dept_id FROM CB_EMP`),
     S('minusKw', 'SELECT dept_id FROM CB_DEPT MINUS SELECT dept_id FROM CB_EMP'),
     S('exceptKw', 'SELECT dept_id FROM CB_DEPT EXCEPT SELECT dept_id FROM CB_EMP'),
-    S('unionOrder', 'SELECT emp_id AS id, name FROM CB_EMP UNION ALL SELECT dept_id, dept_name FROM CB_DEPT ORDER BY 1, 2'),
+    O('unionOrder', 'SELECT emp_id AS id, name FROM CB_EMP UNION ALL SELECT dept_id, dept_name FROM CB_DEPT ORDER BY 1, 2'),
     S('unionOrderAlias', 'SELECT emp_id AS id, name FROM CB_EMP WHERE salary > 3000 UNION SELECT dept_id, dept_name FROM CB_DEPT ORDER BY id DESC'),
     S('union3', 'SELECT dept_id FROM CB_EMP UNION SELECT dept_id FROM CB_DEPT UNION ALL SELECT 99' + d.dual),
     S('unionMixed', `SELECT dept_id FROM CB_DEPT ${d.minus} SELECT dept_id FROM CB_EMP UNION SELECT 10${d.dual}`),
@@ -307,7 +311,7 @@ export function specialCases(engine) {
     S('unionJoin', 'SELECT e.name FROM CB_EMP e JOIN CB_DEPT d ON e.dept_id = d.dept_id UNION SELECT dept_name FROM CB_DEPT'),
     S('unionWith', 'WITH v AS (SELECT dept_id FROM CB_EMP) SELECT dept_id FROM v UNION SELECT dept_id FROM CB_DEPT'),
     S('unionInView', 'SELECT COUNT(*) AS n FROM (SELECT dept_id FROM CB_EMP UNION SELECT dept_id FROM CB_DEPT) u'),
-    S('unionLimit', `SELECT emp_id FROM CB_EMP UNION ALL SELECT dept_id FROM CB_DEPT ORDER BY 1 ${d.limit(4)}`),
+    O('unionLimit', `SELECT emp_id FROM CB_EMP UNION ALL SELECT dept_id FROM CB_DEPT ORDER BY 1 ${d.limit(4)}`),
     S('unionColsMismatch', 'SELECT emp_id, name FROM CB_EMP UNION SELECT dept_id FROM CB_DEPT'),
     S('unionTypeMismatch', 'SELECT name FROM CB_EMP UNION SELECT hired FROM CB_EMP'),
     S('unionEmpty', 'SELECT emp_id FROM CB_EMP WHERE 1 = 0 UNION SELECT dept_id FROM CB_DEPT WHERE 1 = 0'),
@@ -324,7 +328,7 @@ export function specialCases(engine) {
     S('subFromAgg', 'SELECT v.dept_id, v.cnt FROM (SELECT dept_id, COUNT(*) AS cnt FROM CB_EMP GROUP BY dept_id) v WHERE v.cnt > 1'),
     S('subFromNoAlias', 'SELECT * FROM (SELECT emp_id, name FROM CB_EMP WHERE salary > 3000)'),
     S('subTwoViews', 'SELECT a.dept_id, a.cnt, b.total FROM (SELECT dept_id, COUNT(*) cnt FROM CB_EMP GROUP BY dept_id) a JOIN (SELECT e.dept_id, SUM(s.amount) total FROM CB_SALE s JOIN CB_EMP e ON e.emp_id = s.emp_id GROUP BY e.dept_id) b ON a.dept_id = b.dept_id'),
-    S('withChain', 'WITH a AS (SELECT dept_id, salary FROM CB_EMP), b AS (SELECT dept_id, SUM(salary) AS total FROM a GROUP BY dept_id), c AS (SELECT * FROM b WHERE total > 3000) SELECT * FROM c ORDER BY dept_id'),
+    O('withChain', 'WITH a AS (SELECT dept_id, salary FROM CB_EMP), b AS (SELECT dept_id, SUM(salary) AS total FROM a GROUP BY dept_id), c AS (SELECT * FROM b WHERE total > 3000) SELECT * FROM c ORDER BY dept_id'),
     S('withColumns', 'WITH v (id, pay) AS (SELECT emp_id, salary FROM CB_EMP) SELECT id, pay FROM v WHERE pay > 3000'),
     S('withUsedTwice', 'WITH v AS (SELECT dept_id, COUNT(*) AS cnt FROM CB_EMP GROUP BY dept_id) SELECT a.dept_id, a.cnt, b.cnt FROM v a JOIN v b ON a.dept_id = b.dept_id'),
     S('withJoinTable', 'WITH big AS (SELECT * FROM CB_EMP WHERE salary >= 3000) SELECT big.name, d.dept_name FROM big JOIN CB_DEPT d ON d.dept_id = big.dept_id'),
@@ -336,8 +340,8 @@ export function specialCases(engine) {
     S('connectByPath', "SELECT name, SYS_CONNECT_BY_PATH(name, '/') AS path FROM CB_EMP START WITH emp_id = 101 CONNECT BY PRIOR emp_id = mgr_id"),
     S('connectByWhere', 'SELECT emp_id, LEVEL FROM CB_EMP WHERE salary > 2000 START WITH mgr_id IS NULL CONNECT BY PRIOR emp_id = mgr_id'),
     S('connectByLevel', `SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 5`),
-    S('recursiveStd', 'WITH RECURSIVE t (emp_id, name, depth) AS (SELECT emp_id, name, 1 FROM CB_EMP WHERE mgr_id IS NULL UNION ALL SELECT e.emp_id, e.name, t.depth + 1 FROM CB_EMP e JOIN t ON e.mgr_id = t.emp_id) SELECT * FROM t ORDER BY depth, emp_id'),
-    S('recursiveOracle', 'WITH t (emp_id, name, depth) AS (SELECT emp_id, name, 1 FROM CB_EMP WHERE mgr_id IS NULL UNION ALL SELECT e.emp_id, e.name, t.depth + 1 FROM CB_EMP e JOIN t ON e.mgr_id = t.emp_id) SELECT * FROM t ORDER BY depth, emp_id'),
+    O('recursiveStd', 'WITH RECURSIVE t (emp_id, name, depth) AS (SELECT emp_id, name, 1 FROM CB_EMP WHERE mgr_id IS NULL UNION ALL SELECT e.emp_id, e.name, t.depth + 1 FROM CB_EMP e JOIN t ON e.mgr_id = t.emp_id) SELECT * FROM t ORDER BY depth, emp_id'),
+    O('recursiveOracle', 'WITH t (emp_id, name, depth) AS (SELECT emp_id, name, 1 FROM CB_EMP WHERE mgr_id IS NULL UNION ALL SELECT e.emp_id, e.name, t.depth + 1 FROM CB_EMP e JOIN t ON e.mgr_id = t.emp_id) SELECT * FROM t ORDER BY depth, emp_id'),
 
     // PIVOT
     S('pivotOracle', "SELECT * FROM (SELECT region, EXTRACT(YEAR FROM sold_on) AS yr, amount FROM CB_SALE) PIVOT (SUM(amount) FOR region IN ('동' AS east, '서' AS west))"),
@@ -407,8 +411,8 @@ export function specialCases(engine) {
     S('likeEscape', "SELECT name FROM CB_EMP WHERE name LIKE '%!_%' ESCAPE '!'"),
     S('selectStarExtra', 'SELECT e.*, d.dept_name FROM CB_EMP e LEFT JOIN CB_DEPT d ON d.dept_id = e.dept_id'),
     S('countDistinctAll', 'SELECT COUNT(DISTINCT dept_id), COUNT(dept_id), COUNT(*) FROM CB_EMP'),
-    S('bigLimit', `SELECT emp_id FROM CB_EMP ORDER BY emp_id ${d.limit(100)}`),
-    S('offsetOnly', 'SELECT emp_id FROM CB_EMP ORDER BY emp_id OFFSET 10 ROWS'),
+    O('bigLimit', `SELECT emp_id FROM CB_EMP ORDER BY emp_id ${d.limit(100)}`),
+    O('offsetOnly', 'SELECT emp_id FROM CB_EMP ORDER BY emp_id OFFSET 10 ROWS'),
     S('limitZero', `SELECT emp_id FROM CB_EMP ${d.limit(0)}`),
 
     // 틀린 SQL(DB가 거절하면 변화 칸도 오류를 보여야 한다)
