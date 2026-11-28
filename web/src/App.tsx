@@ -172,7 +172,7 @@ export default function App() {
     void startImport(file)
   }
 
-  /** 실행 계획: 커서가 있는 문장(또는 고른 한 문장)을 실행하지 않고 DB가 세운 계획만 받는다. */
+  /** 실행 계획: 커서가 있는 문장(또는 고른 한 문장)을 실제로 실행해 DB가 쓴 계획을 받는다(데이터를 바꾸는 문장은 서버가 되돌린다). */
   async function explain(target: RunTarget | null) {
     if (running || !target) return
     if (!session.connected) {
@@ -364,7 +364,7 @@ export default function App() {
                       </button>
                       <button
                         className="tool"
-                        title="실행 계획: 실행하지 않고 DB가 세운 계획(테이블을 읽는 순서·방법, 비용)"
+                        title="실행 계획: 문장을 실제로 실행해 DB가 쓴 계획과 실제 행 수를 봅니다(INSERT·UPDATE·DELETE·MERGE는 실행한 뒤 되돌림)"
                         aria-label="실행 계획"
                         disabled={!session.connected || running}
                         onClick={() => explain(runTarget(sqlText, selection.from, selection.to))}

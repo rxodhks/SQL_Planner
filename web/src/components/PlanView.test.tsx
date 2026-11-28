@@ -4,59 +4,65 @@ import type { Plan } from '../api'
 import PlanView from './PlanView'
 
 const oracle: Plan = {
-  costs: true,
-  estimates: true,
-  text: null,
+  source: "DBMS_XPLAN.DISPLAY_CURSOR(sql_id, child, 'ALLSTATS LAST +COST +PREDICATE')",
+  columns: ['Starts', 'E-Rows', 'A-Rows', 'A-Time(µs)', 'Cost'],
   nodes: [
-    { id: 0, parent: null, depth: 0, operation: 'SELECT STATEMENT', object: null, detail: null, rows: 4, cost: 10, access: null },
-    { id: 1, parent: 0, depth: 1, operation: 'HASH JOIN', object: null, detail: '찾는 조건: "O"."CID"="C"."CID"', rows: 4, cost: 10, access: null },
-    { id: 2, parent: 1, depth: 2, operation: 'TABLE ACCESS FULL', object: 'ORDERS', detail: '거르는 조건: "O"."AMT">10', rows: 4000, cost: 7, access: 'FULL' },
-    { id: 3, parent: 1, depth: 2, operation: 'INDEX UNIQUE SCAN', object: 'PK_CUSTOMERS', detail: null, rows: 1, cost: 1, access: 'INDEX' },
+    { id: 0, parent: null, depth: 0, operation: 'SELECT STATEMENT', object: null, predicates: [], values: { Starts: 1, 'E-Rows': null, 'A-Rows': 2, 'A-Time(µs)': 120, Cost: 4 } },
+    { id: 1, parent: 0, depth: 1, operation: 'HASH JOIN', object: null, predicates: ['access("O"."CID"="C"."CID")'], values: { Starts: 1, 'E-Rows': 3, 'A-Rows': 2, 'A-Time(µs)': 110, Cost: 4 } },
+    { id: 2, parent: 1, depth: 2, operation: 'TABLE ACCESS FULL', object: 'ORDERS', predicates: ['filter("O"."AMT">10)'], values: { Starts: 1, 'E-Rows': 3, 'A-Rows': 3, 'A-Time(µs)': 40, Cost: 2 } },
   ],
+  text: 'SQL_ID  abc, child number 0\n| Id | Operation | Name | Starts | E-Rows | A-Rows |',
+  rolledBack: false,
+  notes: [],
 }
 
 describe('PlanView', () => {
-  it('단계를 나무 순서로, 읽는 방법·예상 행·비용과 함께 보여 준다', () => {
+  it('DB가 준 단계·이름·값을 그대로, 나무 순서로 보여 준다(값을 바꾸거나 더하지 않는다)', () => {
     render(<PlanView plan={oracle} sql="SELECT …" />)
+    const headers = screen.getAllByRole('columnheader').map((h) => h.textContent)
+    expect(headers).toEqual(['Id', 'Operation', 'Name', 'Starts', 'E-Rows', 'A-Rows', 'A-Time(µs)', 'Cost'])
+    // 머리글의 뜻은 마우스를 올리면 한국어로
+    expect(screen.getByRole('columnheader', { name: 'A-Rows' }).getAttribute('title')).toBe('실제로 나온 행 수')
     const rows = screen.getAllByRole('row').slice(1)
-    expect(rows).toHaveLength(4)
-    const third = within(rows[2])
-    expect(third.getByText('TABLE ACCESS FULL')).toBeInTheDocument()
-    expect(third.getByText('ORDERS')).toBeInTheDocument()
-    expect(third.getByText('전체 읽기')).toBeInTheDocument()
-    expect(third.getByText('4,000')).toBeInTheDocument()
-    expect(third.getByText('거르는 조건: "O"."AMT">10')).toBeInTheDocument()
-    expect(within(rows[3]).getByText('인덱스')).toBeInTheDocument()
-    // 깊이만큼 들여 쓴다
+    expect(within(rows[2]).getAllByRole('cell').map((c) => c.textContent)).toEqual([
+      '2',
+      'TABLE ACCESS FULLfilter("O"."AMT">10)',
+      'ORDERS',
+      '1',
+      '3',
+      '3',
+      '40',
+      '2',
+    ])
+    // 비어 있는 값은 비워 둔다
+    expect(within(rows[0]).getAllByRole('cell')[4].textContent).toBe('')
     expect((rows[2].querySelector('.plan-op') as HTMLElement).style.paddingLeft).toBe('32px')
-    expect(screen.getByRole('columnheader', { name: '비용' })).toBeInTheDocument()
   })
 
-  it('요약: 전체 읽기·인덱스 수, 가장 무거운 단계(자기 몫 비용 = 비용 - 아래 단계 비용)', () => {
+  it('어떻게 얻은 계획인지 밝히고, DB가 준 원문도 펼쳐 볼 수 있다', () => {
     render(<PlanView plan={oracle} sql="SELECT …" />)
     const summary = screen.getByRole('status').textContent
-    expect(summary).toContain('전체 비용 10')
-    expect(summary).toContain('테이블 전체 읽기 1곳 · 인덱스 1곳')
-    // HASH JOIN 자기 몫 10-7-1=2, ORDERS 7 → 가장 무거운 단계는 ORDERS(70%)
-    expect(summary).toContain('가장 무거운 단계: TABLE ACCESS FULL ORDERS (비용 7, 70%)')
-    // 행이 많은 표를 전체 읽은 뒤 조건으로 거르면 알려 준다
-    expect(screen.getByText(/ORDERS 테이블을 전체 읽으며 조건으로 거릅니다/)).toBeInTheDocument()
+    expect(summary).toContain('문장을 실제로 실행해 DB가 쓴 실행 계획입니다')
+    expect(summary).toContain("DBMS_XPLAN.DISPLAY_CURSOR(sql_id, child, 'ALLSTATS LAST +COST +PREDICATE')")
+    expect(screen.getByText('DB가 준 원문').closest('details')?.textContent).toContain('SQL_ID  abc, child number 0')
+    // 우리 해석(가장 무거운 단계, 인덱스 권유 등)은 덧붙이지 않는다
+    expect(screen.queryByText(/가장 무거운 단계|인덱스가 있으면/)).toBeNull()
   })
 
-  it('H2는 비용·예상 행 수가 없다고 알리고 원문을 펼쳐 볼 수 있다', () => {
+  it('표로 주지 않는 DB(H2)는 원문을 바로 보여 주고, 되돌린 문장과 덧붙일 사실을 알린다', () => {
     const h2: Plan = {
-      costs: false,
-      estimates: false,
-      text: 'SELECT\n  *\nFROM "PUBLIC"."O"\n    /* PUBLIC.O.tableScan */',
-      nodes: [
-        { id: 0, parent: null, depth: 0, operation: 'SELECT', object: null, detail: null, rows: null, cost: null, access: null },
-        { id: 1, parent: 0, depth: 1, operation: '테이블 전체 읽기', object: 'O', detail: null, rows: null, cost: null, access: 'FULL' },
-      ],
+      source: 'EXPLAIN ANALYZE',
+      columns: [],
+      nodes: [],
+      text: 'DELETE FROM "PUBLIC"."O"\n    /* PUBLIC.PRIMARY_KEY_4: ID = 1 */\n    /* scanCount: 2 */',
+      rolledBack: true,
+      notes: ['시퀀스 번호(NEXTVAL)는 되돌려지지 않아 다음 번호로 넘어갔습니다'],
     }
-    render(<PlanView plan={h2} sql="SELECT * FROM o" />)
-    expect(screen.getByRole('status').textContent).toContain('이 DB는 비용과 예상 행 수를 알려 주지 않습니다')
-    expect(screen.queryByRole('columnheader', { name: '비용' })).toBeNull()
-    expect(screen.queryByRole('columnheader', { name: '예상 행' })).toBeNull()
-    expect(screen.getByText('DB가 준 원문').closest('details')?.textContent).toContain('PUBLIC.O.tableScan')
+    render(<PlanView plan={h2} sql="DELETE FROM o WHERE id = 1" />)
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.getByText(/scanCount: 2/).tagName).toBe('PRE')
+    const summary = screen.getByRole('status').textContent
+    expect(summary).toContain('데이터를 바꾸는 문장이라 실행한 뒤 되돌렸습니다')
+    expect(summary).toContain('시퀀스 번호(NEXTVAL)는 되돌려지지 않아 다음 번호로 넘어갔습니다')
   })
 })

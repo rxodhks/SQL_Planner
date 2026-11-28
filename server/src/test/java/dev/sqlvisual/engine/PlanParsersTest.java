@@ -7,138 +7,52 @@ import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** DB마다 다른 실행 계획 출력을 같은 나무 모양(작업·대상·조건·예상 행·비용·읽는 방법)으로 바꾼다. */
+/** DB가 실제로 실행한 계획을 그대로 옮긴다: 단계 이름·값을 바꾸거나 빼지 않는다. */
 class PlanParsersTest {
 
-    private static String row(PlanNode n) {
-        return "  ".repeat(n.depth()) + n.operation() + (n.object() == null ? "" : " " + n.object())
-                + (n.access() == null ? "" : " [" + n.access() + "]") + (n.detail() == null ? "" : " | " + n.detail())
-                + (n.rows() == null ? "" : " rows=" + n.rows()) + (n.cost() == null ? "" : " cost=" + n.cost());
-    }
-
-    private static List<String> rows(Plan p) {
-        return p.nodes().stream().map(PlanParsersTest::row).toList();
+    @Test
+    void duckDbAnalyzeKeepsEveryOperatorWithItsActualAndEstimatedNumbers() {
+        Plan p = PlanParsers.duckDbAnalyze("""
+                {"latency": 0.0, "rows_returned": 0, "children": [{"operator_name": "EXPLAIN_ANALYZE", "operator_type": "EXPLAIN_ANALYZE", "operator_cardinality": 0, "operator_rows_scanned": 0, "operator_timing": 1.0749999999999999e-06, "extra_info": {}, "children": [{"operator_name": "PROJECTION", "operator_type": "PROJECTION", "operator_cardinality": 9, "operator_rows_scanned": 0, "operator_timing": 0.000206243, "extra_info": {"Projections": ["__internal_decompress_string(#0)", "#1"], "Estimated Cardinality": "8"}, "children": [{"operator_name": "HASH_GROUP_BY", "operator_type": "HASH_GROUP_BY", "operator_cardinality": 9, "operator_rows_scanned": 0, "operator_timing": 0.001462545, "extra_info": {"Groups": "#0", "Aggregates": "count_star()", "Estimated Cardinality": "8"}, "children": [{"operator_name": "PROJECTION", "operator_type": "PROJECTION", "operator_cardinality": 9, "operator_rows_scanned": 0, "operator_timing": 2.22e-07, "extra_info": {"Projections": "cid", "Estimated Cardinality": "200"}, "children": [{"operator_name": "PROJECTION", "operator_type": "PROJECTION", "operator_cardinality": 9, "operator_rows_scanned": 0, "operator_timing": 7.916e-06, "extra_info": {"Projections": "__internal_compress_string_uinteger(#0)", "Estimated Cardinality": "200"}, "children": [{"operator_name": "SEQ_SCAN ", "operator_type": "TABLE_SCAN", "operator_cardinality": 9, "operator_rows_scanned": 1000, "operator_timing": 3.9479e-05, "extra_info": {"Table": "o", "Type": "Sequential Scan", "Projections": "cid", "Filters": "amt>990", "Estimated Cardinality": "200"}, "children": []}]}]}]}]}]}]}""");
+        assertThat(p.columns()).containsExactly("operator_cardinality", "Estimated Cardinality", "operator_rows_scanned", "operator_timing");
+        // 접거나 빼지 않는다: EXPLAIN_ANALYZE와 PROJECTION까지 DB가 준 순서 그대로
+        assertThat(p.nodes()).extracting(PlanNode::operation)
+                .containsExactly("EXPLAIN_ANALYZE", "PROJECTION", "HASH_GROUP_BY", "PROJECTION", "PROJECTION", "SEQ_SCAN");
+        assertThat(p.nodes()).extracting(PlanNode::depth).containsExactly(0, 1, 2, 3, 4, 5);
+        PlanNode scan = p.nodes().get(5);
+        assertThat(scan.object()).isEqualTo("o");
+        assertThat(scan.parent()).isEqualTo(4);
+        assertThat(scan.values().get("operator_cardinality")).isEqualTo(9L);
+        assertThat(scan.values().get("operator_rows_scanned")).isEqualTo(1000L);
+        assertThat(scan.values().get("Estimated Cardinality")).isEqualTo("200");
+        assertThat(scan.values().get("operator_timing")).isInstanceOf(Double.class);
+        // extra_info는 Table·Estimated Cardinality 말고 전부 이름 그대로
+        assertThat(scan.predicates()).contains("Type: Sequential Scan", "Filters: amt>990");
+        assertThat(p.nodes().get(2).predicates()).containsExactly("Groups: #0", "Aggregates: count_star()");
+        assertThat(p.source()).isEqualTo("EXPLAIN (ANALYZE, FORMAT json)");
+        assertThat(p.text()).contains("\"operator_name\"");
     }
 
     @Test
-    void h2ShowsWhichTablesAreReadInOrderAndWhetherByFullScanOrIndex() {
-        String text = """
-                SELECT
-                    "C"."CITY",
-                    COUNT(*)
-                FROM "PUBLIC"."O"
-                    /* PUBLIC.O.tableScan */
-                    /* WHERE O.AMT > CAST(1E+1 AS DECFLOAT)
-                    */
-                INNER JOIN "PUBLIC"."C"
-                    /* PUBLIC.PRIMARY_KEY_43: CID = O.CID */
-                    ON 1=1
-                WHERE ("O"."AMT" > CAST(1E+1 AS DECFLOAT))
-                    AND ("O"."CID" = "C"."CID")
-                GROUP BY "C"."CITY"
-                ORDER BY 2""";
-        Plan p = PlanParsers.h2(text);
-        assertThat(rows(p)).containsExactly(
-                "SELECT",
-                "  테이블 전체 읽기 O [FULL]",
-                "  INNER JOIN · 인덱스로 찾기 C [INDEX] | PRIMARY_KEY_43: CID = O.CID");
-        assertThat(p.text()).isEqualTo(text);
-        assertThat(p.costs()).isFalse();
-        assertThat(p.estimates()).isFalse();
-        assertThat(p.nodes().get(1).parent()).isEqualTo(0);
-    }
-
-    @Test
-    void h2IndexWithoutConditionInlineViewsAndSubqueries() {
-        Plan derived = PlanParsers.h2("""
-                SELECT
-                    "V"."CID"
-                FROM (
-                    SELECT
-                        "CID",
-                        MAX("AMT") AS "M"
-                    FROM "PUBLIC"."O"
-                    GROUP BY "CID"
-                ) "V"
-                    /* SELECT
-                        CID,
-                        MAX(AMT) AS M
-                    FROM PUBLIC.O
-                        /* PUBLIC.O_CID */
-                    GROUP BY CID
-                    /* group sorted */
-                     */
-                INNER JOIN "PUBLIC"."C"
-                    /* PUBLIC.PRIMARY_KEY_43: CID = V.CID */
-                    ON 1=1
-                WHERE "V"."CID" = "C"."CID\"""");
-        assertThat(rows(derived)).containsExactly(
-                "SELECT",
-                "    인덱스 전체 읽기 O [INDEX] | O_CID",
-                "  INNER JOIN · 인덱스로 찾기 C [INDEX] | PRIMARY_KEY_43: CID = V.CID");
-        Plan sub = PlanParsers.h2("""
-                SELECT
-                    "PUBLIC"."O"."ID"
-                FROM "PUBLIC"."O"
-                    /* PUBLIC.O.tableScan */
-                WHERE "ID" IN(    SELECT DISTINCT
-                        1
-                    FROM "PUBLIC"."C"
-                        /* PUBLIC.PRIMARY_KEY_43 */)""");
-        assertThat(rows(sub)).containsExactly("SELECT", "  테이블 전체 읽기 O [FULL]", "    인덱스 전체 읽기 C [INDEX] | PRIMARY_KEY_43");
-        Plan delete = PlanParsers.h2("""
-                DELETE FROM "PUBLIC"."O"
-                    /* PUBLIC.PRIMARY_KEY_4: ID = CAST(5 AS DECFLOAT) */
-                WHERE "ID" = CAST(5 AS DECFLOAT)""");
-        assertThat(rows(delete)).containsExactly("DELETE", "  인덱스로 찾기 O [INDEX] | PRIMARY_KEY_4: ID = CAST(5 AS DECFLOAT)");
-        // MERGE: 바꿀 테이블과 USING으로 읽는 테이블 둘 다
-        Plan merge = PlanParsers.h2("""
-                MERGE INTO "PUBLIC"."P_ORDERS" "T"
-                    /* PUBLIC.PRIMARY_KEY_A */
-                USING "PUBLIC"."P_CUSTOMERS" "S"
-                    /* PUBLIC.PRIMARY_KEY_3 */
-                ON ("T"."CUSTOMER_ID" = "S"."CUSTOMER_ID")
-                WHEN MATCHED THEN UPDATE
-                SET
-                    "AMOUNT" = 0""");
-        assertThat(rows(merge)).containsExactly("MERGE", "  인덱스 전체 읽기 P_ORDERS [INDEX] | PRIMARY_KEY_A",
-                "  USING · 인덱스 전체 읽기 P_CUSTOMERS [INDEX] | PRIMARY_KEY_3");
-    }
-
-    @Test
-    void duckDbTreeWithEstimatesAndNoisyProjectionsFolded() {
-        String json = """
-                [{"name": "PROJECTION", "children": [{"name": "ORDER_BY", "children": [{"name": "PROJECTION", "children": [{"name": "PERFECT_HASH_GROUP_BY", "children": [{"name": "HASH_JOIN", "children": [{"name": "SEQ_SCAN ", "children": [], "extra_info": {"Table": "o", "Type": "Sequential Scan", "Projections": "cid", "Filters": "amt>10", "Estimated Cardinality": "200"}}, {"name": "INDEX_SCAN ", "children": [], "extra_info": {"Table": "c", "Type": "Index Scan", "Projections": ["cid", "city"], "Estimated Cardinality": "10"}}], "extra_info": {"Join Type": "INNER", "Conditions": "cid = cid", "Estimated Cardinality": "222"}}], "extra_info": {"Groups": "#0", "Aggregates": "count_star()"}}], "extra_info": {"Projections": ["__internal_decompress_string(#0)", "#1"], "Estimated Cardinality": "199"}}], "extra_info": {"Order By": "count_star() ASC"}}], "extra_info": {"Projections": ["#0", "#1"], "Estimated Cardinality": "199"}}]""";
-        Plan p = PlanParsers.duckDb(json);
-        assertThat(rows(p)).containsExactly(
-                "ORDER_BY | 정렬: count_star() ASC",
-                "  PERFECT_HASH_GROUP_BY | 묶음: #0 · 집계: count_star()",
-                "    HASH_JOIN | 조인: INNER · 조인 조건: cid = cid rows=222",
-                "      SEQ_SCAN o [FULL] | 조건: amt>10 rows=200",
-                "      INDEX_SCAN c [INDEX] rows=10");
-        assertThat(p.estimates()).isTrue();
-        assertThat(p.costs()).isFalse();
-        assertThat(p.nodes().get(3).parent()).isEqualTo(p.nodes().get(2).id());
-    }
-
-    @Test
-    void oracleRowsBecomeTheTreeWithCostAndPredicates() {
-        // ID, PARENT_ID, DEPTH, OPERATION, OPTIONS, OBJECT_NAME, COST, CARDINALITY, ACCESS_PREDICATES, FILTER_PREDICATES
-        List<List<Object>> table = List.of(
-                Arrays.asList(0L, null, 0L, "SELECT STATEMENT", null, null, 7L, 4L, null, null),
-                Arrays.asList(1L, 0L, 1L, "HASH JOIN", null, null, 7L, 4L, "\"O\".\"CID\"=\"C\".\"CID\"", null),
-                Arrays.asList(2L, 1L, 2L, "TABLE ACCESS", "FULL", "ORDERS", 3L, 4L, null, "\"O\".\"AMT\">10"),
-                Arrays.asList(3L, 1L, 2L, "TABLE ACCESS", "BY INDEX ROWID", "CUSTOMERS", 2L, 3L, null, null),
-                Arrays.asList(4L, 3L, 3L, "INDEX", "UNIQUE SCAN", "PK_CUSTOMERS", 1L, 1L, "\"C\".\"CID\"='C1'", null));
-        Plan p = PlanParsers.oracle(table);
-        assertThat(rows(p)).containsExactly(
-                "SELECT STATEMENT rows=4 cost=7",
-                "  HASH JOIN | 찾는 조건: \"O\".\"CID\"=\"C\".\"CID\" rows=4 cost=7",
-                "    TABLE ACCESS FULL ORDERS [FULL] | 거르는 조건: \"O\".\"AMT\">10 rows=4 cost=3",
-                "    TABLE ACCESS BY INDEX ROWID CUSTOMERS [INDEX] rows=3 cost=2",
-                "      INDEX UNIQUE SCAN PK_CUSTOMERS [INDEX] | 찾는 조건: \"C\".\"CID\"='C1' rows=1 cost=1");
-        assertThat(p.costs()).isTrue();
-        assertThat(p.estimates()).isTrue();
-        assertThat(p.nodes().get(4).parent()).isEqualTo(3);
+    void oracleCursorStatisticsKeepOracleNamesAndValues() {
+        // ID, PARENT_ID, DEPTH, OPERATION, OPTIONS, OBJECT_NAME, LAST_STARTS, CARDINALITY, LAST_OUTPUT_ROWS, LAST_ELAPSED_TIME, COST, ACCESS_PREDICATES, FILTER_PREDICATES
+        List<List<Object>> rows = List.of(
+                Arrays.asList(0L, null, 0L, "SELECT STATEMENT", null, null, 1L, null, 2L, 120L, 4L, null, null),
+                Arrays.asList(1L, 0L, 1L, "HASH JOIN", null, null, 1L, 3L, 2L, 110L, 4L, "\"O\".\"CID\"=\"C\".\"CID\"", null),
+                Arrays.asList(2L, 1L, 2L, "TABLE ACCESS", "FULL", "ORDERS", 1L, 3L, 3L, 40L, 2L, null, "\"O\".\"AMT\">10"));
+        Plan p = PlanParsers.oracleCursor(rows, List.of("Plan hash value: 1", "| Id | Operation |"));
+        assertThat(p.columns()).containsExactly("Starts", "E-Rows", "A-Rows", "A-Time(µs)", "Cost");
+        assertThat(p.nodes()).extracting(PlanNode::operation).containsExactly("SELECT STATEMENT", "HASH JOIN", "TABLE ACCESS FULL");
+        PlanNode full = p.nodes().get(2);
+        assertThat(full.object()).isEqualTo("ORDERS");
+        assertThat(full.parent()).isEqualTo(1);
+        assertThat(full.values()).containsEntry("Starts", 1L).containsEntry("E-Rows", 3L).containsEntry("A-Rows", 3L)
+                .containsEntry("A-Time(µs)", 40L).containsEntry("Cost", 2L);
+        assertThat(full.predicates()).containsExactly("filter(\"O\".\"AMT\">10)");
+        assertThat(p.nodes().get(1).predicates()).containsExactly("access(\"O\".\"CID\"=\"C\".\"CID\")");
+        // 비어 있는 값은 비워 둔다(만들어 넣지 않는다)
+        assertThat(p.nodes().get(0).values()).containsEntry("E-Rows", null);
+        assertThat(p.text()).isEqualTo("Plan hash value: 1\n| Id | Operation |");
+        assertThat(p.source()).isEqualTo("DBMS_XPLAN.DISPLAY_CURSOR(sql_id, child, 'ALLSTATS LAST +COST +PREDICATE')");
     }
 }

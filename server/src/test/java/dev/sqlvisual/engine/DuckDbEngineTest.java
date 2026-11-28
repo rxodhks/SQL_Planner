@@ -32,19 +32,32 @@ class DuckDbEngineTest {
     }
 
     @Test
-    void explainShowsThePlanWithoutRunningTheStatement() {
+    void explainRunsTheStatementAndShowsTheOperatorsWithActualRows() {
         engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL), (2, 'b', 2, NULL)", 10);
         engine.commit();
-        Plan plan = engine.explain("DELETE FROM t WHERE id = 1");
-        assertThat(plan.nodes()).extracting(PlanNode::operation).contains("DELETE");
-        assertThat(plan.nodes()).anySatisfy(n -> {
+        Plan select = engine.explain("SELECT * FROM t WHERE id = 1", false);
+        assertThat(select.nodes()).anySatisfy(n -> {
             assertThat(n.object()).isEqualTo("t");
-            assertThat(n.detail()).contains("id=1");
+            assertThat(n.values().get("operator_cardinality")).isEqualTo(1L);
         });
-        assertThat(plan.estimates()).isTrue();
-        // 실행하지 않았다: 행도 그대로, 커밋하지 않은 변경도 생기지 않았다
+        assertThat(select.rolledBack()).isFalse();
+        // DML은 실행한 뒤 되돌린다: 행 수 그대로, 커밋하지 않은 변경도 남지 않는다
+        Plan delete = engine.explain("DELETE FROM t WHERE id = 1", true);
+        assertThat(delete.rolledBack()).isTrue();
+        assertThat(delete.nodes()).extracting(PlanNode::operation).contains("DELETE");
         assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(2L));
         assertThat(engine.samplesSeeCommittedOnly()).isFalse();
+    }
+
+    @Test
+    void withUncommittedChangesDmlCannotBeExplainedBecauseDuckDbHasNoSavepoints() {
+        engine.execute("INSERT INTO t VALUES (1, 'a', 1, NULL)", 10);
+        assertThatThrownBy(() -> engine.explain("DELETE FROM t", true))
+                .hasMessage("DuckDB는 되돌리기 지점(SAVEPOINT)이 없어, 커밋하지 않은 변경이 있는 동안에는 INSERT·UPDATE·DELETE·MERGE의 실제 실행 계획을 볼 수 없습니다. 커밋하거나 롤백한 뒤 다시 보세요");
+        // 커밋하지 않은 변경은 그대로
+        assertThat(engine.execute("SELECT count(*) FROM t", 10).rows()).containsExactly(List.of(1L));
+        // 조회는 볼 수 있다
+        assertThat(engine.explain("SELECT * FROM t", false).nodes()).isNotEmpty();
     }
 
     @Test

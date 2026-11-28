@@ -249,6 +249,11 @@ public abstract class JdbcEngine implements SqlEngine {
         return run(sql, maxRows, timeoutSeconds, false);
     }
 
+    /** 이 연결에 커밋하지 않은 변경이 있는지 */
+    protected synchronized boolean hasUncommitted() {
+        return uncommitted;
+    }
+
     @Override
     public synchronized boolean samplesSeeCommittedOnly() {
         return uncommitted && abortsTransactionOnError();

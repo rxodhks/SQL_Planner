@@ -8,8 +8,8 @@ import org.springframework.stereotype.Service;
 import java.util.regex.Pattern;
 
 /**
- * 실행 계획: 문장을 실행하지 않고 DB가 세운 계획을 돌려준다.
- * 조회와 INSERT·UPDATE·DELETE·MERGE 한 문장만 받는다(오라클은 구조를 바꾸는 문장을 계획만 세울 수도 없다).
+ * 실제 실행 계획: 문장을 실제로 실행해 DB가 쓴 계획(실제 행 수 등)을 DB가 준 그대로 돌려준다.
+ * 조회와 INSERT·UPDATE·DELETE·MERGE 한 문장만 받는다. 데이터를 바꾸는 문장은 실행한 뒤 되돌린다.
  */
 @Service
 public class ExplainService {
@@ -17,6 +17,8 @@ public class ExplainService {
     private static final Pattern START = Pattern.compile(
             "^(?:\\s|--[^\\n]*\\n|/\\*.*?\\*/)*(?:(SELECT|WITH|VALUES|INSERT|UPDATE|DELETE|MERGE)\\b|\\()",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+
+    private static final Pattern NEXTVAL = Pattern.compile("\\.\\s*NEXTVAL\\b|\\bnextval\\s*\\(", Pattern.CASE_INSENSITIVE);
 
     private final EngineManager manager;
 
@@ -32,13 +34,23 @@ public class ExplainService {
         if (text.isEmpty()) {
             throw new SqlEngineException("실행 계획을 볼 문장이 없습니다");
         }
-        if (!START.matcher(text).find()) {
+        java.util.regex.Matcher m = START.matcher(text);
+        if (!m.find()) {
             throw new SqlEngineException("실행 계획은 조회와 INSERT·UPDATE·DELETE·MERGE 문장만 볼 수 있습니다");
         }
         if (hasSeparator(text)) {
             throw new SqlEngineException("실행 계획은 한 문장씩 볼 수 있습니다");
         }
-        return manager.current().explain(text);
+        String keyword = m.group(1) == null ? "SELECT" : m.group(1).toUpperCase(java.util.Locale.ROOT);
+        boolean changesData = switch (keyword) {
+            case "INSERT", "UPDATE", "DELETE", "MERGE" -> true;
+            default -> false;
+        };
+        Plan plan = manager.current().explain(text, changesData);
+        if (changesData && NEXTVAL.matcher(text).find()) {
+            plan = plan.withNotes(java.util.List.of("시퀀스 번호(NEXTVAL)는 되돌려지지 않아 다음 번호로 넘어갔습니다"));
+        }
+        return plan;
     }
 
     /** 문자열·따옴표 이름·주석 밖의 세미콜론이 있는지 */
