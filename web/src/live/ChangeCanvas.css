@@ -597,3 +597,33 @@
 .committed-only {
   margin: 8px 12px 0;
 }
+
+/* 행 추적: 최종 결과의 행을 눌러 출처 행을 본다 */
+.live-table tr[aria-selected] {
+  cursor: pointer;
+}
+.live-table tr[aria-selected]:hover td {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+.live-table tr.picked td {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent);
+}
+.row-trace {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+.row-trace h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.trace-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.trace-part {
+  min-width: 0;
+}

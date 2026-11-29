@@ -7,6 +7,8 @@ import type { InsertMultiShape, MergeShape } from './change'
 import type { DdlConstraint, DdlShape } from './ddl'
 import { joinReady, subqueryKey, type DmlShape, type JoinKind, type JoinShape, type LimitShape, type OutputShape, type Picked, type PivotShape, type QueryShape, type Slot, type SubqueryUse } from './queryShape'
 import { distinctOrderInSelect, type Load, type Samples } from './useSamples'
+import RowTraceView from './RowTraceView'
+import type { RowTrace } from './useRowTrace'
 import { EmptyDiagnosis } from './EmptyDiagnosis'
 import './ChangeCanvas.css'
 
@@ -19,6 +21,9 @@ export const MORE_RESULT_ROWS = 50
 
 /** 최종 결과를 펼쳤는지(rows)와 바꾸는 함수. 여러 본문 함수에 넘기지 않으려고 컨텍스트로 둔다. */
 const ResultRows = createContext<{ rows: number | null; set?: (rows: number | null) => void }>({ rows: null })
+
+/** 최종 결과 표에서 눌린 행(행 추적). select가 있을 때만 행을 누를 수 있다. */
+const RowPick = createContext<{ selected: number | null; select?: (index: number | null) => void }>({ selected: null })
 
 /** 최종 결과 표 제목 옆: 전체 행 수, 보이는 행 수, 더 보기·접기 버튼 */
 function ResultCaption({ total, shown, prefix = '' }: { total: number; shown: number; prefix?: string }) {
@@ -311,6 +316,24 @@ function Table({
   awaiting?: boolean
 }) {
   const [scrollTop, setScrollTop] = useState(0)
+  const rowPick = useContext(RowPick)
+  // 최종 결과 표의 행은 눌러서 어디서 왔는지 볼 수 있다
+  const pickable = scrollTall && !!rowPick.select
+  const pickProps = (index: number) =>
+    pickable
+      ? {
+          'aria-selected': rowPick.selected === index,
+          tabIndex: 0,
+          onClick: () => rowPick.select?.(rowPick.selected === index ? null : index),
+          onKeyDown: (e: React.KeyboardEvent) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              rowPick.select?.(rowPick.selected === index ? null : index)
+            }
+          },
+        }
+      : {}
+  const pickedClass = (index: number) => (pickable && rowPick.selected === index ? 'picked' : '')
   if (view.rows.length > VIRTUAL_FROM) {
     const first = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN)
     const last = Math.min(view.rows.length, Math.ceil((scrollTop + SCROLL_HEIGHT) / ROW_HEIGHT) + OVERSCAN)
@@ -336,8 +359,8 @@ function Table({
             </thead>
             <tbody>
               {first > 0 && <tr aria-hidden="true" style={{ height: first * ROW_HEIGHT }} />}
-              {view.rows.slice(first, last).map((r) => (
-                <tr key={r.key} className={[`tone-${r.tone}`, r.group !== undefined ? `grp-${r.group % 4}` : '', r.dropped ? 'dropped' : ''].join(' ').trim()}>
+              {view.rows.slice(first, last).map((r, j) => (
+                <tr key={r.key} className={[`tone-${r.tone}`, r.group !== undefined ? `grp-${r.group % 4}` : '', r.dropped ? 'dropped' : '', pickedClass(first + j)].join(' ').trim()} {...pickProps(first + j)}>
                   {cell(r)}
                 </tr>
               ))}
@@ -375,11 +398,12 @@ function Table({
         </thead>
         <tbody>
           <AnimatePresence initial={false}>
-            {view.rows.map((r) => (
+            {view.rows.map((r, ri) => (
               <motion.tr
                 key={r.key}
                 layout="position"
-                className={[`tone-${r.tone}`, r.group !== undefined ? `grp-${r.group % 4}` : '', r.dropped ? 'dropped' : ''].join(' ').trim()}
+                className={[`tone-${r.tone}`, r.group !== undefined ? `grp-${r.group % 4}` : '', r.dropped ? 'dropped' : '', pickedClass(ri)].join(' ').trim()}
+                {...pickProps(ri)}
                 initial={r.tone === 'null' ? { opacity: 0, scaleY: 0.3 } : { opacity: 0, y: -8 }}
                 animate={{ opacity: 1, y: 0, scaleY: 1 }}
                 exit={{ opacity: 0, x: 16, transition: { duration: 0.12 } }}
@@ -539,12 +563,15 @@ type Props = {
   diagnosis?: Load<Diagnosis>
   /** 변화 칸이 커밋된 데이터만 보는 중(DuckDB에서 커밋하지 않은 변경이 있을 때): 결과 칸과 다를 수 있다 */
   committedOnly?: boolean
+  /** 최종 결과의 행을 눌러 어느 테이블의 어느 행에서 왔는지 보는 기능(없으면 쓰지 않음) */
+  rowTrace?: RowTrace
 }
 
 /** 입력에 따라 바로 변하는 캔버스. 구조는 즉시, 값은 대표 행이 오면 채운다. */
-export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [], onChunk, resultRows = null, onResultRows, diagnosis, committedOnly = false }: Props) {
+export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [], onChunk, resultRows = null, onResultRows, diagnosis, committedOnly = false, rowTrace }: Props) {
   return (
     <ResultRows.Provider value={{ rows: resultRows, set: onResultRows }}>
+    <RowPick.Provider value={{ selected: rowTrace?.selected ?? null, select: rowTrace?.available ? rowTrace.select : undefined }}>
     <MotionConfig reducedMotion="user">
       <div className="live-canvas">
         {!connected ? (
@@ -566,12 +593,20 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
                 <p className="live-error">{samples.parsed.error}</p>
               </div>
             )}
+            {rowTrace?.available && rowTrace.selected === null && (
+              <p className="live-info row-trace-hint">결과 행을 누르면 그 행이 어느 테이블의 어느 행에서 왔는지 보여 줍니다</p>
+            )}
+            {rowTrace?.reason && <p className="live-info row-trace-hint">행 추적: {rowTrace.reason}</p>}
+            {rowTrace && rowTrace.selected !== null && rowTrace.load && (
+              <RowTraceView index={rowTrace.selected} grouped={rowTrace.grouped} load={rowTrace.load} />
+            )}
             {diagnosis && <EmptyDiagnosis load={diagnosis} />}
             {statement && <Rehearse key={statement} shape={shape} statement={statement} plsql={plsql} tables={tables} />}
           </>
         )}
       </div>
     </MotionConfig>
+    </RowPick.Provider>
     </ResultRows.Provider>
   )
 }

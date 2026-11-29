@@ -15,6 +15,7 @@ beforeEach(() => {
   vi.mocked(api.sampleSubquery).mockResolvedValue({ columns: [], rows: [], total: 0 })
   // 0행 진단은 이 파일의 관심사가 아니다: 답하지 않은 채로 둔다
   vi.mocked(api.diagnoseEmpty).mockReturnValue(new Promise(() => {}))
+  vi.mocked(api.traceRow).mockReturnValue(new Promise(() => {}))
   vi.mocked(api.sampleJoin).mockResolvedValue({
     left: { table: '', columns: [] },
     right: { table: '', columns: [] },
