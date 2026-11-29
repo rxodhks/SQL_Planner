@@ -67,25 +67,36 @@ class ExplainApiTest {
     }
 
     @Test
-    void showsHowEachTableIsReadInJoinOrder() throws Exception {
+    void selectIsActuallyRunAndH2sAnalyzedPlanIsShownAsIs() throws Exception {
         explain("SELECT * FROM P_ORDERS o JOIN P_CUSTOMERS c ON o.customer_id = c.customer_id WHERE o.amount > 100;")
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.nodes[0].operation").value("SELECT"))
-                .andExpect(jsonPath("$.nodes[1].object").value("P_ORDERS"))
-                .andExpect(jsonPath("$.nodes[1].access").value("FULL"))
-                .andExpect(jsonPath("$.nodes[2].object").value("P_CUSTOMERS"))
-                .andExpect(jsonPath("$.nodes[2].access").value("INDEX"))
-                .andExpect(jsonPath("$.nodes[2].operation").value("INNER JOIN · 인덱스로 찾기"))
-                .andExpect(jsonPath("$.costs").value(false))
-                .andExpect(jsonPath("$.text").isString());
+                .andExpect(jsonPath("$.source").value("EXPLAIN ANALYZE"))
+                // H2가 준 원문 그대로: 실제로 읽은 수(scanCount)와 읽는 방법
+                .andExpect(jsonPath("$.text").value(org.hamcrest.Matchers.containsString("/* PUBLIC.P_ORDERS.tableScan */")))
+                .andExpect(jsonPath("$.text").value(org.hamcrest.Matchers.containsString("/* scanCount: 4 */")))
+                .andExpect(jsonPath("$.nodes").isEmpty())
+                .andExpect(jsonPath("$.rolledBack").value(false));
     }
 
     @Test
-    void dataChangingStatementsAreOnlyPlannedNotRun() throws Exception {
-        explain("DELETE FROM P_ORDERS WHERE order_no = 1")
+    void dataChangingStatementsAreRunThenRolledBackKeepingEarlierUncommittedChanges() throws Exception {
+        // 커밋하지 않은 변경이 먼저 있어도: 되돌리기 지점까지만 되돌려 그 변경은 남는다
+        sql("INSERT INTO P_ORDERS VALUES (4,'C2',400)");
+        explain("DELETE FROM P_ORDERS WHERE order_no <= 4")
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.nodes[*].operation", hasItem("DELETE")))
-                .andExpect(jsonPath("$.nodes[1].access").value("INDEX"));
+                .andExpect(jsonPath("$.rolledBack").value(true))
+                .andExpect(jsonPath("$.text").value(org.hamcrest.Matchers.containsString("scanCount")));
+        assertThat(orders()).isEqualTo(4);
+        manager.current().rollback();
+        assertThat(orders()).isEqualTo(3);
+    }
+
+    @Test
+    void sequenceNumbersAreNotRolledBackSoItSaysSo() throws Exception {
+        sql("CREATE SEQUENCE P_SEQ START WITH 10");
+        explain("INSERT INTO P_ORDERS VALUES (P_SEQ.NEXTVAL, 'C1', 1)")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.notes[0]").value("시퀀스 번호(NEXTVAL)는 되돌려지지 않아 다음 번호로 넘어갔습니다"));
         assertThat(orders()).isEqualTo(3);
     }
 

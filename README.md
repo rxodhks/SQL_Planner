@@ -93,13 +93,19 @@ SQL Developer와 같은 규칙으로 문장을 나눕니다.
 
 ### 실행 계획
 
-쿼리 입력창 툴바의 **계획** 버튼은 커서가 있는 문장(또는 고른 한 문장)을 실행하지 않고, DB가 세운 계획을 결과 칸에 나무 순서로 보여 줍니다. 조회와 INSERT·UPDATE·DELETE·MERGE 한 문장만 받습니다.
+쿼리 입력창 툴바의 **계획** 버튼은 커서가 있는 문장(또는 고른 한 문장)을 **실제로 실행해**, DB가 그 실행에 쓴 계획을 DB가 준 이름과 값 그대로 결과 칸에 보여 줍니다. 이름을 바꾸거나, 단계를 접거나 빼거나, 값을 계산해 넣지 않습니다(머리글에 마우스를 올리면 뜻만 한국어로 보입니다). 조회와 INSERT·UPDATE·DELETE·MERGE 한 문장만 받습니다.
 
-- 단계마다 대상 테이블·인덱스, 조건, 읽는 방법(**전체 읽기** / **인덱스**)을 보여 줍니다.
-- 오라클은 `EXPLAIN PLAN`으로 비용과 예상 행 수까지 보여 주고, 가장 무거운 단계(아래 단계 비용을 뺀 자기 몫)를 짚습니다. 계획을 적은 `PLAN_TABLE` 행은 읽은 뒤 지웁니다.
-- DuckDB는 `EXPLAIN (FORMAT json)`으로 단계와 예상 행 수를 보여 줍니다(열만 고르는 PROJECTION 단계는 접습니다).
-- H2는 비용과 예상 행 수를 알려 주지 않아, 테이블을 읽는 순서와 방법(전체 읽기 또는 어떤 인덱스로 어떤 조건을 찾는지)만 보여 주고 DB가 준 원문을 펼쳐 볼 수 있습니다.
-- 행이 많은(예상 1,000행 이상) 테이블을 전체 읽으며 조건으로 거르면, 조건 컬럼의 인덱스를 생각해 볼 수 있다고 알려 줍니다.
+| DB | 얻는 방법 | 보이는 것 |
+|---|---|---|
+| 오라클 | 이 세션만 SQL 트레이스(10046, `DBMS_SESSION.SESSION_TRACE_ENABLE(waits, plan_stat)`)를 켜고 실제 실행 → 트레이스 파일 원본을 `V$DIAG_TRACE_FILE_CONTENTS`로 읽어 TKPROF와 같은 방식으로 합침 | **TKPROF 형식**: Parse·Execute·Fetch별 count·cpu·elapsed·disk·query·current·rows, 라이브러리 캐시 미스·옵티마이저 모드·사용자, SQL ID·Plan Hash, Rows (1st)·(avg)·(max)·Row Source Operation(cr·pr·pw·time·starts·cost·size·card), 기다린 이벤트 |
+| DuckDB | `EXPLAIN (ANALYZE, FORMAT json)` | 실행한 연산자 전부와 실제 행 수(operator_cardinality)·읽은 행·시간·어림 행, JSON 원문 |
+| H2 | `EXPLAIN ANALYZE` | H2가 준 원문 그대로(읽는 방법과 실제로 읽은 수 `scanCount`) |
+
+- 조회는 결과를 끝까지 가져올 때까지 실행합니다(그래야 실제 행 수가 끝까지 센 값입니다). 오라클은 120초가 지나면 멈추고 그렇다고 알립니다.
+- INSERT·UPDATE·DELETE·MERGE는 실행한 뒤 되돌립니다. H2·오라클은 되돌리기 지점(SAVEPOINT)까지만 되돌리므로 그 전의 커밋하지 않은 변경은 남습니다. DuckDB는 되돌리기 지점이 없어, 커밋하지 않은 변경이 있으면 DML의 실제 계획은 볼 수 없다고 알립니다. 시퀀스 번호(NEXTVAL)는 되돌려지지 않으니 그렇다고 알립니다.
+- 오라클 숫자는 트레이스에 적힌 값 그대로 더한 것이라 서버에서 같은 트레이스를 `tkprof`로 돌린 결과와 같습니다. 시간은 TKPROF처럼 마이크로초를 초 단위 소수 둘째 자리로 보입니다. 모양은 최신(11.2 이후) TKPROF와 같습니다(트레이스의 `str=`는 TKPROF처럼 `starts=`로 보입니다).
+- 오라클은 12.2 이상이어야 하고(`V$DIAG_TRACE_FILE_CONTENTS`), 계정이 자기 세션의 트레이스를 켜고 V$ 뷰를 읽을 수 있어야 합니다. 권한이 없으면 관리자 계정으로 `GRANT ALTER SESSION, SELECT_CATALOG_ROLE TO <계정>;`을 실행한 뒤 다시 연결하라고 알려 줍니다.
+- 계획을 볼 때마다 DB 서버에 작은 트레이스 파일이 하나 생깁니다(이름에 `SQLP_PLAN_`). 오라클이 정한 보관 기간(ADR, 기본 30일)이 지나면 지워집니다.
 
 ### 왜 0행인가요?
 

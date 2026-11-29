@@ -249,6 +249,18 @@ public abstract class JdbcEngine implements SqlEngine {
         return run(sql, maxRows, timeoutSeconds, false);
     }
 
+    /**
+     * 오라클처럼 실행하면 저절로 커밋되어야 하는데 이 DB는 스스로 커밋하지 않는 문장인지. 맞으면 실행한 뒤 커밋한다.
+     */
+    protected boolean commitsImplicitly(String sql) {
+        return false;
+    }
+
+    /** 이 연결에 커밋하지 않은 변경이 있는지 */
+    protected synchronized boolean hasUncommitted() {
+        return uncommitted;
+    }
+
     @Override
     public synchronized boolean samplesSeeCommittedOnly() {
         return uncommitted && abortsTransactionOnError();
@@ -312,6 +324,10 @@ public abstract class JdbcEngine implements SqlEngine {
             boolean isQuery = st.execute(statementText);
             if (!aside && mayChangeData(statementText, isQuery)) {
                 uncommitted = true;
+            }
+            if (!aside && commitsImplicitly(statementText)) {
+                c.commit();
+                uncommitted = false;
             }
             if (!isQuery) {
                 int count = Math.max(st.getUpdateCount(), 0);

@@ -5,7 +5,9 @@ import dev.sqlvisual.csv.ColumnType;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 
 /** 내장 DuckDB. 분석용, 파일 하나에 저장한다. */
 public class DuckDbEngine extends JdbcEngine {
@@ -119,10 +121,32 @@ public class DuckDbEngine extends JdbcEngine {
         return out;
     }
 
-    /** DuckDB의 EXPLAIN (FORMAT json)은 (explain_key, explain_value=계획 JSON) 한 행을 돌려준다(실행하지 않는다). */
+    /**
+     * DuckDB의 EXPLAIN (ANALYZE, FORMAT json)은 문장을 실제로 실행하고, 실행한 연산자 나무를 실제 행 수·시간과 함께 돌려준다.
+     * DuckDB에는 되돌리기 지점(SAVEPOINT)이 없다. 그래서 데이터를 바꾸는 문장은 커밋하지 않은 변경이 없을 때만 실행하고,
+     * 실행한 뒤 트랜잭션째 되돌린다. 조회는 실행 버튼과 같은 연결·같은 방식으로 실행한다.
+     */
     @Override
-    public synchronized Plan explain(String sql) {
-        QueryResult r = execute("EXPLAIN (FORMAT json) " + sql, 1, EXPLAIN_TIMEOUT_SECONDS);
-        return PlanParsers.duckDb(String.valueOf(r.rows().get(0).get(1)));
+    public synchronized Plan explain(String sql, boolean changesData) {
+        String explain = PlanParsers.DUCK_SOURCE + " " + sql;
+        if (!changesData) {
+            return PlanParsers.duckDbAnalyze(String.valueOf(execute(explain, 1).rows().get(0).get(1)));
+        }
+        if (hasUncommitted()) {
+            throw new SqlEngineException("DuckDB는 되돌리기 지점(SAVEPOINT)이 없어, 커밋하지 않은 변경이 있는 동안에는 "
+                    + "INSERT·UPDATE·DELETE·MERGE의 실제 실행 계획을 볼 수 없습니다. 커밋하거나 롤백한 뒤 다시 보세요");
+        }
+        Connection c = requireConnection();
+        try {
+            try (Statement st = c.createStatement(); ResultSet rs = st.executeQuery(explain)) {
+                rs.next();
+                Plan p = PlanParsers.duckDbAnalyze(rs.getString(2));
+                return new Plan(p.source(), p.columns(), p.nodes(), p.text(), true, p.notes());
+            } finally {
+                c.rollback();
+            }
+        } catch (SQLException e) {
+            throw new SqlEngineException(e.getMessage(), e);
+        }
     }
 }

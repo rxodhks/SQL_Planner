@@ -7,6 +7,8 @@ const BASE_URL = process.env.BASE_URL ?? 'http://localhost:5173'
 const SERVICE = process.env.ORACLE_SERVICE ?? 'FREEPDB1'
 const USER = process.env.ORACLE_USER ?? 'planner'
 const PASSWORD = process.env.ORACLE_PASSWORD ?? 'planner'
+// 관리자(SYSTEM) 비밀번호: 실제 실행 계획에 필요한 권한을 주는 단계에서만 쓴다
+const ADMIN_PASSWORD = process.env.ORACLE_ADMIN_PASSWORD ?? 'sys_password'
 const SHOT_DIR = process.env.SHOT_DIR ?? 'e2e-shots'
 mkdirSync(SHOT_DIR, { recursive: true })
 
@@ -68,15 +70,16 @@ async function completionLabels() {
   return list.evaluateAll((items) => items.map((li) => li.querySelector('.cm-completionLabel')?.textContent ?? ''))
 }
 
-/** 실행 계획 버튼을 누르고 결과 칸의 계획(단계 줄들의 글)을 돌려준다 */
-async function planRows() {
+/** 실행 계획 버튼을 누르고 결과 칸의 실제 실행 계획(요약, 표의 줄들, 원문)을 돌려준다 */
+async function planOf() {
   await tools.getByRole('button', { name: '실행 계획' }).click()
   const view = page.getByRole('region', { name: '결과' }).getByRole('region', { name: '실행 계획' })
-  await view.locator('tbody tr').first().waitFor({ timeout: 15000 })
+  await view.getByRole('status').waitFor({ timeout: 60000 })
   return {
     view,
-    rows: (await view.locator('tbody tr').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()),
     summary: (await view.getByRole('status').innerText()).replace(/\s+/g, ' '),
+    rows: (await view.locator('tbody tr').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()),
+    text: await view.locator('pre').first().textContent(),
   }
 }
 
@@ -325,22 +328,20 @@ await check('H2: 자동완성 — 관계로 찾은 ON 조건, 별칭 뒤 컬럼'
   await page.keyboard.press('Escape')
 })
 
-await check('H2: 실행 계획 — 테이블을 읽는 순서와 방법(실행하지 않음)', async () => {
-  // 주문은 키 없이 전체 읽고, 고객은 기본 키 인덱스로 찾는다
+await check('H2: 실제 실행 계획 — EXPLAIN ANALYZE 원문 그대로, DML은 실행 후 되돌림', async () => {
   await setSql('SELECT * FROM h2_orders o JOIN h2_customers c ON o.customer_id = c.customer_id')
-  const { rows, summary } = await planRows()
-  expect(rows[0] === 'SELECT', rows.join(' | '))
-  expect(rows.some((r) => r.startsWith('테이블 전체 읽기') && r.includes('H2_ORDERS') && r.includes('전체 읽기')), rows.join(' | '))
-  expect(rows.some((r) => r.startsWith('INNER JOIN · 인덱스로 찾기') && r.includes('H2_CUSTOMERS') && r.includes('인덱스')), rows.join(' | '))
-  expect(summary.includes('이 DB는 비용과 예상 행 수를 알려 주지 않습니다'), summary)
-  // 실행하지 않았다: DELETE의 계획을 봐도 행이 그대로
+  const { summary, text } = await planOf()
+  expect(summary.includes('문장을 실제로 실행해 DB가 쓴 실행 계획입니다') && summary.includes('EXPLAIN ANALYZE'), summary)
+  // H2가 준 원문: 주문은 전체 읽기, 고객은 기본 키 인덱스, 실제로 읽은 수
+  expect(text.includes('/* PUBLIC.H2_ORDERS.tableScan */') && /\/\* PUBLIC\.PRIMARY_KEY_\w+: CUSTOMER_ID = O\.CUSTOMER_ID \*\//.test(text), text)
+  expect(text.includes('/* scanCount:'), text)
   await run('SELECT COUNT(*) AS n FROM h2_orders')
   const before = (await cellTexts(0))[1]
   await setSql('DELETE FROM h2_orders')
-  const del = await planRows()
-  expect(del.rows[0] === 'DELETE', del.rows.join(' | '))
+  const del = await planOf()
+  expect(del.summary.includes('데이터를 바꾸는 문장이라 실행한 뒤 되돌렸습니다') && del.text.startsWith('DELETE FROM'), del.summary)
   await run('SELECT COUNT(*) AS n FROM h2_orders')
-  expect((await cellTexts(0))[1] === before && Number(before) > 0, `계획만 본 뒤 행 수 ${before} → ${(await cellTexts(0))[1]}`)
+  expect((await cellTexts(0))[1] === before && Number(before) > 0, `되돌린 뒤 행 수 ${before} → ${(await cellTexts(0))[1]}`)
 })
 
 await check('H2: 0행이면 어느 조건에서 빠졌는지와 비슷한 실제 값을 보여 줌', async () => {
@@ -1014,12 +1015,18 @@ await check('DuckDB: 커밋하지 않은 변경이 있으면 변화 칸이 커�
   await note.waitFor({ state: 'detached', timeout: 10000 })
 })
 
-await check('DuckDB: 실행 계획 — 단계와 예상 행 수', async () => {
+await check('DuckDB: 실제 실행 계획 — 연산자마다 실제 행 수, DML은 실행 후 되돌림', async () => {
   await setSql('SELECT * FROM sales WHERE id <= 10')
-  const { view, rows } = await planRows()
-  expect(rows.some((r) => r.includes('SEQ_SCAN') && r.includes('sales') && r.includes('전체 읽기') && r.includes('조건:')), rows.join(' | '))
-  expect(await view.getByRole('columnheader', { name: '예상 행' }).isVisible(), '예상 행 열이 없음')
-  expect((await view.getByRole('columnheader', { name: '비용' }).count()) === 0, 'DuckDB에 비용 열이 보임')
+  const { view, rows, summary } = await planOf()
+  expect(summary.includes('EXPLAIN (ANALYZE, FORMAT json)'), summary)
+  expect(await view.getByRole('columnheader', { name: 'operator_cardinality' }).isVisible(), '실제 행 수 열이 없음')
+  // 표 읽는 단계: 대상 sales, 조건, 실제로 나온 10행
+  expect(rows.some((r) => r.includes('SEQ_SCAN') && r.includes('sales') && r.includes('Filters:') && / 10 /.test(` ${r} `)), rows.join(' | '))
+  await setSql('DELETE FROM sales WHERE id <= 10')
+  const del = await planOf()
+  expect(del.summary.includes('실행한 뒤 되돌렸습니다') && del.rows.some((r) => r.includes('DELETE')), del.summary)
+  await run('SELECT count(*) AS n FROM sales')
+  expect((await cellTexts(0))[1] === '1500', `되돌린 뒤 ${(await cellTexts(0)).join('|')}`)
 })
 
 await check('DuckDB: USING과 인라인 뷰도 DuckDB가 판정', async () => {
@@ -1106,17 +1113,6 @@ SELECT * FROM dual`)
 await check('커밋 버튼', async () => {
   await tools.getByRole('button', { name: '커밋' }).click()
   await page.getByRole('status').getByText('커밋했습니다').waitFor()
-})
-
-await check('오라클: 실행 계획 — 비용·예상 행 수와 인덱스, PLAN_TABLE은 비워 둠', async () => {
-  await setSql("SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id WHERE c.customer_id = 'C01'")
-  const { view, rows, summary } = await planRows()
-  expect(rows[0].startsWith('SELECT STATEMENT'), rows.join(' | '))
-  expect(rows.some((r) => r.includes('INDEX') && r.includes('인덱스')), rows.join(' | '))
-  expect(summary.includes('전체 비용') && summary.includes('가장 무거운 단계'), summary)
-  expect(await view.getByRole('columnheader', { name: '비용' }).isVisible(), '비용 열이 없음')
-  await run("SELECT COUNT(*) AS n FROM PLAN_TABLE WHERE STATEMENT_ID LIKE 'SQLP%'")
-  expect((await cellTexts(0))[1] === '0', `PLAN_TABLE에 남은 계획 ${(await cellTexts(0)).join('|')}`)
 })
 
 await check('오라클: 0행이면 자주 나오는 실제 값을 보여 줌', async () => {
@@ -1408,6 +1404,53 @@ await check('25만 행 결과를 10·100페이지씩, 맨 끝·맨 처음으로 
   await run('SELECT LEVEL AS n FROM dual CONNECT BY LEVEL <= 250000')
   await shot('07b-page-jumps')
   await checkJumps(250000)
+})
+
+await check('오라클: 실제 실행 계획 — 권한이 없으면 필요한 권한을, 권한을 주면 SQL 트레이스를 TKPROF 형식으로', async () => {
+  const sql = "SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id WHERE c.customer_id = 'C01'"
+  await setSql(sql)
+  await tools.getByRole('button', { name: '실행 계획' }).click()
+  const panel = page.getByRole('region', { name: '결과' })
+  await panel.getByText(/GRANT ALTER SESSION, SELECT_CATALOG_ROLE TO PLANNER/i).waitFor({ timeout: 30000 })
+  // 관리자 계정으로 권한을 주고, 다시 앱 계정으로 연결한다
+  await switchEngine(/^오라클/, async (d) => {
+    await d.getByLabel('서비스 이름').fill(SERVICE)
+    await d.getByLabel('사용자 이름').fill('system')
+    await d.getByLabel('비밀번호').fill(ADMIN_PASSWORD)
+  })
+  await header.getByText(/system@localhost/i).waitFor({ timeout: 15000 })
+  const granted = await run(`GRANT ALTER SESSION, SELECT_CATALOG_ROLE TO ${USER}`)
+  expect(!granted.includes('ORA-'), granted)
+  await switchEngine(/^오라클/, async (d) => {
+    await d.getByLabel('서비스 이름').fill(SERVICE)
+    await d.getByLabel('사용자 이름').fill(USER)
+    await d.getByLabel('비밀번호').fill(PASSWORD)
+  })
+  await header.getByText(`${USER}@localhost:1521/${SERVICE}`).waitFor({ timeout: 15000 })
+  await setSql(sql)
+  const { summary, text } = await planOf()
+  expect(summary.includes('TKPROF'), summary)
+  // TKPROF와 같은 칸: 호출 표, 라이브러리 캐시·옵티마이저·사용자, Row Source Operation, 기다림
+  console.log('---- 오라클 실제 실행 계획(TKPROF 형식) 원문 ----\n' + text + '\n---- 끝 ----')
+  expect(/^\*+\n\nSQL ID: \w+ Plan Hash: \d+\n\n\/\* SQLP_PLAN_\w+ \*\/ SELECT [^\n]+\n\ncall /.test(text), 'SQL ID 줄 모양이 다름(원문은 로그 위쪽)')
+  for (const t of ['call     count       cpu    elapsed       disk      query    current        rows', 'Parse ', 'Execute ', 'Fetch ', 'total ',
+    'Misses in library cache during parse:', 'Optimizer mode: ALL_ROWS', 'Parsing user id:', 'Number of plan statistics captured: 1', 'Rows (1st) Rows (avg) Rows (max)  Row Source Operation',
+    'Elapsed times include waiting on following events:']) expect(text.includes(t), `${t} 없음(원문은 로그 위쪽)`)
+  expect(/\n {8,}\d+ +\d+ +\d+  [A-Z]/.test(text), 'Rows (1st)/(avg)/(max) 줄이 없음(원문은 로그 위쪽)')
+  expect(text.includes('(cr=') && text.includes(' starts='), 'Row Source Operation에 (cr=…starts=…)가 없음(원문은 로그 위쪽)')
+  // Fetch 줄의 행 수 = 실제 결과 행 수
+  await run(sql.replace('SELECT *', 'SELECT COUNT(*) AS n')) // SELECT *를 감싸면 같은 이름 열(customer_id) 때문에 ORA-00918
+  const counted = (await cellTexts(0))[1]
+  const fetched = text.split('\n').find((l) => l.startsWith('Fetch '))
+  expect(fetched.trim().split(/\s+/).at(-1) === counted, `${fetched} / 결과 ${counted}행`)
+  // DML은 실행 후 되돌린다
+  await run('SELECT COUNT(*) AS n FROM orders')
+  const before = (await cellTexts(0))[1]
+  await setSql('DELETE FROM orders')
+  const del = await planOf()
+  expect(del.summary.includes('실행한 뒤 되돌렸습니다') && /\n[ \d]+  DELETE /.test(del.text), del.summary + '\n' + del.text)
+  await run('SELECT COUNT(*) AS n FROM orders')
+  expect((await cellTexts(0))[1] === before, `되돌린 뒤 행 수 ${before} → ${(await cellTexts(0))[1]}`)
 })
 
 await check('연결 해제 후 Ctrl+Enter → 연결 안내', async () => {

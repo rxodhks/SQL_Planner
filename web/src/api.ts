@@ -331,8 +331,8 @@ export type Diagnosis = {
   hint: { condition: number; column: string; value: string; near: ValueCount[]; common: ValueCount[] } | null
 }
 /**
- * 실행 계획의 한 단계. rows·cost는 DB가 어림한 값(알려 주지 않는 DB는 null).
- * access: 테이블을 읽는 방법 — FULL(전체 읽기)·INDEX(인덱스)·null.
+ * DB가 실제로 실행한 계획의 한 단계. 이름과 값은 DB가 준 그대로다.
+ * predicates: 조건 등 DB가 붙인 설명. values: Plan.columns의 이름마다 DB가 준 값(없으면 null).
  */
 export type PlanNode = {
   id: number
@@ -340,13 +340,15 @@ export type PlanNode = {
   depth: number
   operation: string
   object: string | null
-  detail: string | null
-  rows: number | null
-  cost: number | null
-  access: 'FULL' | 'INDEX' | null
+  predicates: string[]
+  values: Record<string, CellValue>
 }
-/** 실행하지 않고 DB가 세운 계획. text: DB가 준 원문(있으면). costs·estimates: 비용·예상 행 수를 DB가 알려 주는지. */
-export type Plan = { nodes: PlanNode[]; text: string | null; costs: boolean; estimates: boolean }
+/**
+ * 문장을 실제로 실행해 DB가 쓴 실행 계획. source: 계획을 얻은 DB 명령. columns: 값의 이름(DB가 쓰는 이름).
+ * nodes: 나무를 펼친 순서(표로 주지 않는 DB는 비어 있고 text만). text: DB가 준 원문.
+ * rolledBack: 데이터를 바꾸는 문장이라 실행한 뒤 되돌렸는지. notes: 덧붙일 사실.
+ */
+export type Plan = { source: string; columns: string[]; nodes: PlanNode[]; text: string; rolledBack: boolean; notes: string[] }
 export const explainSql = (sql: string) => call<Plan>('/api/explain', 'POST', { sql })
 
 export const diagnoseEmpty = (request: DiagnoseRequest) => call<Diagnosis>('/api/diagnose/empty', 'POST', request)

@@ -138,23 +138,25 @@ describe('App query run', () => {
     await waitFor(() => expect(within(canvas).queryByText(/커밋된 데이터로 계산합니다/)).toBeNull())
   })
 
-  it('실행 계획 버튼: 커서가 있는 문장을 실행하지 않고 DB의 계획만 받아 결과 칸에 보여 준다', async () => {
+  it('실행 계획 버튼: 커서가 있는 문장의 실제 실행 계획을 받아 결과 칸에 DB가 준 그대로 보여 준다', async () => {
     vi.mocked(api.explainSql).mockResolvedValue({
-      costs: true,
-      estimates: true,
-      text: null,
+      source: "DBMS_XPLAN.DISPLAY_CURSOR(sql_id, child, 'ALLSTATS LAST +COST +PREDICATE')",
+      columns: ['Starts', 'E-Rows', 'A-Rows', 'A-Time(µs)', 'Cost'],
       nodes: [
-        { id: 0, parent: null, depth: 0, operation: 'SELECT STATEMENT', object: null, detail: null, rows: 1, cost: 2, access: null },
-        { id: 1, parent: 0, depth: 1, operation: 'TABLE ACCESS FULL', object: 'DUAL', detail: null, rows: 1, cost: 2, access: 'FULL' },
+        { id: 0, parent: null, depth: 0, operation: 'SELECT STATEMENT', object: null, predicates: [], values: { Starts: 1, 'E-Rows': null, 'A-Rows': 1, 'A-Time(µs)': 5, Cost: 2 } },
+        { id: 1, parent: 0, depth: 1, operation: 'FAST DUAL', object: null, predicates: [], values: { Starts: 1, 'E-Rows': 1, 'A-Rows': 1, 'A-Time(µs)': 1, Cost: 2 } },
       ],
+      text: 'SQL_ID  x, child number 0',
+      rolledBack: false,
+      notes: [],
     })
     await connected()
     await userEvent.click(screen.getByRole('button', { name: '실행 계획' }))
     expect(api.explainSql).toHaveBeenCalledWith('SELECT * FROM dual')
     expect(api.runQuery).not.toHaveBeenCalled()
     const results = screen.getByRole('region', { name: '결과' })
-    expect(await within(results).findByText('TABLE ACCESS FULL')).toBeInTheDocument()
-    expect(within(results).getByText('전체 읽기')).toBeInTheDocument()
+    expect(await within(results).findByText('FAST DUAL')).toBeInTheDocument()
+    expect(within(results).getByRole('columnheader', { name: 'A-Rows' })).toBeInTheDocument()
   })
 
   it('실행 계획을 세우지 못하면 그 오류를 보여 준다', async () => {

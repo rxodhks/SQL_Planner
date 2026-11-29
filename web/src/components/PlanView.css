@@ -13,9 +13,9 @@
 .plan-summary span:nth-child(n + 2) {
   color: var(--text);
 }
-.plan-tip {
-  margin: 0 0 8px;
-  color: var(--text-muted);
+.plan-summary code {
+  font-family: var(--font-mono);
+  color: var(--text);
 }
 .plan-table {
   width: 100%;
@@ -53,33 +53,15 @@
 .plan-object {
   font-family: var(--font-mono);
 }
-.plan-badge {
-  display: inline-block;
-  padding: 0 6px;
-  border-radius: 8px;
-  font-size: 11px;
-  line-height: 18px;
-  white-space: nowrap;
-}
-.plan-badge.full {
-  background: rgb(255 170 90 / 0.16);
-  color: #ffb36b;
-}
-.plan-badge.index {
-  background: rgb(120 210 150 / 0.16);
-  color: #8fd8a8;
-}
-.plan-bar {
-  position: absolute;
-  inset: 3px auto 3px 0;
-  background: rgb(138 180 255 / 0.16);
-  border-radius: 2px;
-}
-.plan-table td.num > span:last-child {
-  position: relative;
-}
-.plan-table tr.heaviest .plan-name {
-  color: #ffb36b;
+.plan-raw {
+  margin: 0;
+  padding: 8px;
+  background: var(--surface-editor);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  white-space: pre;
+  overflow: auto;
 }
 .plan-text {
   margin-top: 8px;
