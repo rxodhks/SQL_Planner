@@ -20,6 +20,9 @@ import java.util.regex.Pattern;
 public final class OracleTrace {
 
     private static final Pattern PARSING = Pattern.compile("^PARSING IN CURSOR #(\\d+) .*?\\buid=(\\d+)");
+    private static final Pattern SQL_ID = Pattern.compile("\\bsqlid='([^']*)'");
+    private static final Pattern STARTS = Pattern.compile(" str=(\\d+)");
+    private static final Pattern TIME = Pattern.compile("time=\\d+ us");
     private static final Pattern CALL = Pattern.compile("^(PARSE|EXEC|FETCH) #(\\d+):(.*)$");
     private static final Pattern WAIT = Pattern.compile("^WAIT #(\\d+): nam='(.*?)' ela= *(\\d+)");
     private static final Pattern STAT = Pattern.compile("^STAT #(\\d+) id=(\\d+) cnt=(\\d+) pid=(\\d+) .*?op='(.*)'$");
@@ -70,9 +73,11 @@ public final class OracleTrace {
         calls.put("EXEC", new Calls());
         calls.put("FETCH", new Calls());
         Map<String, Waits> waits = new LinkedHashMap<>();
-        List<Stat> stats = new ArrayList<>();
+        List<List<Stat>> executions = new ArrayList<>(); // 실행마다 찍힌 STAT 묶음
         long og = -1;
+        long plh = -1;
         String uid = null;
+        String sqlId = null;
 
         String cursor = null; // 이 문장이 지금 쓰는 커서 번호(다른 문장이 같은 번호를 다시 쓰면 끝)
         boolean found = false;
@@ -90,6 +95,8 @@ public final class OracleTrace {
                     found = true;
                     cursor = m.group(1);
                     uid = m.group(2);
+                    Matcher id = SQL_ID.matcher(line);
+                    sqlId = id.find() ? id.group(1) : null;
                     text = body;
                 } else if (m.group(1).equals(cursor)) {
                     cursor = null; // 같은 번호를 다른 문장이 다시 쓴다
@@ -109,6 +116,9 @@ public final class OracleTrace {
                 if (og < 0 && v.containsKey("og")) {
                     og = v.get("og");
                 }
+                if (plh < 0 && v.containsKey("plh")) {
+                    plh = v.get("plh");
+                }
             } else if ((m = WAIT.matcher(line)).find() && m.group(1).equals(cursor)) {
                 Waits w = waits.computeIfAbsent(m.group(2), k -> new Waits());
                 long ela = Long.parseLong(m.group(3));
@@ -117,10 +127,10 @@ public final class OracleTrace {
                 w.max = Math.max(w.max, ela);
             } else if ((m = STAT.matcher(line)).find() && m.group(1).equals(cursor)) {
                 int id = Integer.parseInt(m.group(2));
-                if (id == 1) {
-                    stats.clear(); // 같은 커서의 통계가 다시 찍히면 마지막 것
+                if (id == 1 || executions.isEmpty()) {
+                    executions.add(new ArrayList<>()); // id=1부터 다시 찍히면 다음 실행의 통계
                 }
-                stats.add(new Stat(id, Long.parseLong(m.group(3)), Integer.parseInt(m.group(4)), m.group(5)));
+                executions.get(executions.size() - 1).add(new Stat(id, Long.parseLong(m.group(3)), Integer.parseInt(m.group(4)), m.group(5)));
             } else if ((m = CLOSE.matcher(line)).find() && m.group(1).equals(cursor)) {
                 cursor = null;
             }
@@ -132,6 +142,10 @@ public final class OracleTrace {
         List<String> out = new ArrayList<>();
         out.add(STARS);
         out.add("");
+        if (sqlId != null) {
+            out.add("SQL ID: " + sqlId + " Plan Hash: " + (plh < 0 ? 0 : plh));
+            out.add("");
+        }
         out.addAll(text);
         out.add("");
         out.add(callLine("call", "count", "cpu", "elapsed", "disk", "query", "current", "rows"));
@@ -159,15 +173,27 @@ public final class OracleTrace {
             out.add("Optimizer mode: " + optimizerMode(og));
         }
         out.add("Parsing user id: " + uid);
-        if (!stats.isEmpty()) {
+        if (!executions.isEmpty()) {
+            out.add("Number of plan statistics captured: " + executions.size());
             out.add("");
-            out.add("Rows     Row Source Operation");
-            out.add("-------  ---------------------------------------------------");
+            out.add("Rows (1st) Rows (avg) Rows (max)  Row Source Operation");
+            out.add("---------- ---------- ----------  ---------------------------------------------------");
             Map<Integer, Integer> depth = new HashMap<>();
-            for (Stat s : stats) {
+            for (Stat s : executions.get(0)) {
                 int d = s.pid() == 0 ? 0 : depth.getOrDefault(s.pid(), 0) + 1;
                 depth.put(s.id(), d);
-                out.add(String.format(Locale.ROOT, "%7d  %s%s", s.cnt(), " ".repeat(d), s.op()));
+                long sum = 0, max = 0, seen = 0;
+                for (List<Stat> run : executions) {
+                    for (Stat r : run) {
+                        if (r.id() == s.id()) {
+                            sum += r.cnt();
+                            max = Math.max(max, r.cnt());
+                            seen++;
+                        }
+                    }
+                }
+                long avg = seen == 0 ? 0 : Math.round((double) sum / seen);
+                out.add(String.format(Locale.ROOT, "%10d %10d %10d  %s%s", s.cnt(), avg, max, " ".repeat(d), operation(s.op())));
             }
         }
         if (!waits.isEmpty()) {
@@ -180,6 +206,21 @@ public final class OracleTrace {
         }
         out.add(STARS);
         return String.join("\n", out);
+    }
+
+    /** 최신 TKPROF처럼 트레이스의 str=N을 starts=N으로, time 뒤에 둔다(값은 그대로) */
+    private static String operation(String op) {
+        Matcher str = STARTS.matcher(op);
+        if (!str.find()) {
+            return op;
+        }
+        String starts = str.group(1);
+        String without = str.replaceFirst("");
+        Matcher time = TIME.matcher(without);
+        if (!time.find()) {
+            return op;
+        }
+        return without.substring(0, time.end()) + " starts=" + starts + without.substring(time.end());
     }
 
     private static String strip(String s) {

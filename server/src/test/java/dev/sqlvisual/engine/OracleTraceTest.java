@@ -54,6 +54,8 @@ class OracleTraceTest {
         assertThat(report).isEqualTo(String.join("\n",
                 stars,
                 "",
+                "SQL ID: abc Plan Hash: 615168685",
+                "",
                 "/* SQLP_PLAN_X1 */ SELECT e.ename, e.sal, d.loc, e.deptno",
                 "  FROM emp e, dept d",
                 " WHERE e.deptno = d.deptno",
@@ -69,12 +71,13 @@ class OracleTraceTest {
                 "Misses in library cache during parse: 1",
                 "Optimizer mode: ALL_ROWS",
                 "Parsing user id: 84",
+                "Number of plan statistics captured: 1",
                 "",
-                "Rows     Row Source Operation",
-                "-------  ---------------------------------------------------",
-                "     14  HASH JOIN  (cr=15 pr=0 pw=0 str=1 time=0 us cost=7 size=336 card=14)",
-                "      4   TABLE ACCESS FULL DEPT (cr=7 pr=0 pw=0 str=1 time=3 us cost=3 size=44 card=4)",
-                "     14   TABLE ACCESS FULL EMP (cr=8 pr=0 pw=0 str=1 time=0 us cost=3 size=182 card=14)",
+                "Rows (1st) Rows (avg) Rows (max)  Row Source Operation",
+                "---------- ---------- ----------  ---------------------------------------------------",
+                "        14         14         14  HASH JOIN  (cr=15 pr=0 pw=0 time=0 us starts=1 cost=7 size=336 card=14)",
+                "         4          4          4   TABLE ACCESS FULL DEPT (cr=7 pr=0 pw=0 time=3 us starts=1 cost=3 size=44 card=4)",
+                "        14         14         14   TABLE ACCESS FULL EMP (cr=8 pr=0 pw=0 time=0 us starts=1 cost=3 size=182 card=14)",
                 "",
                 "",
                 "Elapsed times include waiting on following events:",
@@ -100,21 +103,23 @@ class OracleTraceTest {
         assertThat(report).contains(
                 "Execute      1      0.00       0.01          2          3          9           5",
                 "Misses in library cache during parse: 1\nMisses in library cache during execute: 1\nOptimizer mode: FIRST_ROWS\nParsing user id: 101",
-                "      0  DELETE  T (cr=3 pr=2 pw=0 str=1 time=5 us)\n      5   TABLE ACCESS FULL T");
+                "         0          0          0  DELETE  T (cr=3 pr=2 pw=0 time=5 us starts=1)\n         5          5          5   TABLE ACCESS FULL T");
         // 기다림이 없으면 기다림 칸은 없다
         assertThat(report).doesNotContain("Elapsed times include waiting");
     }
 
     @Test
-    void whenStatsWerePrintedTwiceTheLastSetIsTheOneShown() {
+    void eachExecutionsStatsCountAsOnePlanStatisticWithFirstAverageAndMaxRows() {
         List<String> trace = List.of(
                 "PARSING IN CURSOR #7 len=30 dep=0 uid=1 oct=3 lid=1 tim=1 hv=1 ad='a' sqlid='d'",
-                "/* SQLP_PLAN_X1 */ SELECT 1 FROM dual",
+                "/* SQLP_PLAN_X1 */ SELECT 1 FROM t",
                 "END OF STMT",
-                "STAT #7 id=1 cnt=1 pid=0 pos=1 obj=0 op='FAST DUAL  (cr=0 pr=0 pw=0 str=1 time=1 us cost=2 size=0 card=1)'",
-                "STAT #7 id=1 cnt=1 pid=0 pos=1 obj=0 op='FAST DUAL  (cr=0 pr=0 pw=0 str=1 time=9 us cost=2 size=0 card=1)'");
+                "STAT #7 id=1 cnt=3 pid=0 pos=1 obj=0 op='TABLE ACCESS FULL T (cr=3 pr=0 pw=0 str=1 time=1 us cost=2 size=0 card=4)'",
+                "STAT #7 id=1 cnt=8 pid=0 pos=1 obj=0 op='TABLE ACCESS FULL T (cr=5 pr=0 pw=0 str=1 time=9 us cost=2 size=0 card=4)'");
         String report = OracleTrace.report(trace, TAG);
-        assertThat(report).contains("      1  FAST DUAL  (cr=0 pr=0 pw=0 str=1 time=9 us").doesNotContain("time=1 us");
+        // 1st는 첫 실행, avg는 평균, max는 가장 큰 값. 단계 글자는 TKPROF처럼 첫 실행의 것
+        assertThat(report).contains("Number of plan statistics captured: 2",
+                "         3          6          8  TABLE ACCESS FULL T (cr=3 pr=0 pw=0 time=1 us starts=1 cost=2 size=0 card=4)");
     }
 
     @Test

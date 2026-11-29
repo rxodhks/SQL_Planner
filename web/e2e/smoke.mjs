@@ -1431,10 +1431,11 @@ await check('오라클: 실제 실행 계획 — 권한이 없으면 필요한 �
   const { summary, text } = await planOf()
   expect(summary.includes('TKPROF'), summary)
   // TKPROF와 같은 칸: 호출 표, 라이브러리 캐시·옵티마이저·사용자, Row Source Operation, 기다림
+  expect(/^\*+\n\nSQL ID: \w+ Plan Hash: \d+\n/.test(text), text)
   for (const t of ['call     count       cpu    elapsed       disk      query    current        rows', 'Parse ', 'Execute ', 'Fetch ', 'total ',
-    'Misses in library cache during parse:', 'Optimizer mode: ALL_ROWS', 'Parsing user id:', 'Rows     Row Source Operation',
+    'Misses in library cache during parse:', 'Optimizer mode: ALL_ROWS', 'Parsing user id:', 'Number of plan statistics captured: 1', 'Rows (1st) Rows (avg) Rows (max)  Row Source Operation',
     'Elapsed times include waiting on following events:']) expect(text.includes(t), `${t} 없음:\n${text}`)
-  expect(/\n +\d+ +(HASH|NESTED|MERGE) JOIN|\n +\d+  [A-Z]/.test(text) && text.includes('(cr='), text)
+  expect(/\n {8,}\d+ +\d+ +\d+  [A-Z]/.test(text) && text.includes('(cr=') && text.includes(' starts='), text)
   // Fetch 줄의 행 수 = 실제 결과 행 수
   await run(sql.replace('SELECT *', 'SELECT COUNT(*) AS n')) // SELECT *를 감싸면 같은 이름 열(customer_id) 때문에 ORA-00918
   const counted = (await cellTexts(0))[1]
@@ -1445,7 +1446,7 @@ await check('오라클: 실제 실행 계획 — 권한이 없으면 필요한 �
   const before = (await cellTexts(0))[1]
   await setSql('DELETE FROM orders')
   const del = await planOf()
-  expect(del.summary.includes('실행한 뒤 되돌렸습니다') && /\n +\d+  DELETE /.test(del.text), del.summary + '\n' + del.text)
+  expect(del.summary.includes('실행한 뒤 되돌렸습니다') && /\n[ \d]+  DELETE /.test(del.text), del.summary + '\n' + del.text)
   await run('SELECT COUNT(*) AS n FROM orders')
   expect((await cellTexts(0))[1] === before, `되돌린 뒤 행 수 ${before} → ${(await cellTexts(0))[1]}`)
 })
