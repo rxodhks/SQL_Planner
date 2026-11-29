@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '../api'
 import type { DmlPreview, GroupSample, JoinSample, LimitSample, TableInfo, TableSample } from '../api'
 import ChangeCanvas from './ChangeCanvas'
+import type { RowTrace } from './useRowTrace'
 
 vi.mock('../api', async (orig) => ({ ...(await orig<typeof import('../api')>()), rehearse: vi.fn() }))
 import type { DdlShape } from './ddl'
@@ -1462,6 +1463,61 @@ describe('ChangeCanvas: 최종 결과', () => {
       />,
     )
     expect(screen.getByRole('region', { name: '왜 0행인가요?' }).textContent).toContain('ORDERS 테이블에 행이 없습니다')
+  })
+
+  describe('행 추적', () => {
+    const finalRows = ready({ columns: ['ORDER_ID'], rows: [[1], [2], [3]], total: 3 })
+    const trace = (over: Partial<RowTrace> = {}): RowTrace => ({
+      reason: null,
+      available: true,
+      selected: null,
+      select: vi.fn(),
+      row: null,
+      grouped: false,
+      load: null,
+      ...over,
+    })
+    const open = (rowTrace: RowTrace) =>
+      render(<ChangeCanvas shape={select(table(ORDERS, 'o'))} samples={{ ...none, base: ready(ordersSample), result: finalRows }} connected rowTrace={rowTrace} />)
+
+    it('추적할 수 있으면 최종 결과 행을 누르라고 안내하고, 행을 누르면 그 위치를 알린다', async () => {
+      const rowTrace = trace()
+      open(rowTrace)
+      expect(screen.getByText(/결과 행을 누르면 그 행이 어느 테이블의 어느 행에서 왔는지 보여 줍니다/)).toBeInTheDocument()
+      await userEvent.click(within(screen.getByRole('table', { name: '최종 결과' })).getAllByRole('row')[2])
+      expect(rowTrace.select).toHaveBeenCalledWith(1)
+    })
+
+    it('같은 행을 다시 누르면 놓는다', async () => {
+      const rowTrace = trace({ selected: 1, row: [2], load: { status: 'loading' } })
+      open(rowTrace)
+      const row = within(screen.getByRole('table', { name: '최종 결과' })).getAllByRole('row')[2]
+      expect(row.className).toContain('picked')
+      expect(row).toHaveAttribute('aria-selected', 'true')
+      await userEvent.click(row)
+      expect(rowTrace.select).toHaveBeenCalledWith(null)
+    })
+
+    it('눌린 행이 있으면 출처 패널을 보여 준다', () => {
+      open(
+        trace({
+          selected: 0,
+          row: [1],
+          load: { status: 'ready', data: { matches: 1, truncated: false, parts: [{ name: 'ORDERS', call: 'o', columns: ['ORDER_ID'], rows: [[1]], more: 0, padded: 0 }] } },
+        }),
+      )
+      expect(screen.getByRole('region', { name: '행 추적' }).textContent).toContain('결과 1번째 행')
+      expect(screen.getByRole('table', { name: 'ORDERS 출처 행' })).toBeInTheDocument()
+    })
+
+    it('추적할 수 없는 문장은 이유를 알리고 행을 누를 수 없다', async () => {
+      const rowTrace = trace({ available: false, reason: 'ROLLUP·CUBE·GROUPING SETS의 소계·총계 행은 행 추적을 하지 않습니다' })
+      open(rowTrace)
+      expect(screen.getByText(/행 추적: ROLLUP·CUBE/)).toBeInTheDocument()
+      await userEvent.click(within(screen.getByRole('table', { name: '최종 결과' })).getAllByRole('row')[1])
+      expect(rowTrace.select).not.toHaveBeenCalled()
+      expect(screen.queryByText(/결과 행을 누르면/)).toBeNull()
+    })
   })
 
   it('틀린 쿼리는 DB 오류 문구', () => {

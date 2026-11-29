@@ -78,6 +78,9 @@ class ApiTest {
     @MockitoBean
     ExplainService explainService;
 
+    @MockitoBean
+    TraceService traceService;
+
     SqlEngine engine = mock(SqlEngine.class);
 
     @BeforeEach

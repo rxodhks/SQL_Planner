@@ -353,6 +353,29 @@ export const explainSql = (sql: string) => call<Plan>('/api/explain', 'POST', { 
 
 export const diagnoseEmpty = (request: DiagnoseRequest) => call<Diagnosis>('/api/diagnose/empty', 'POST', request)
 
+/**
+ * 행 추적: 결과의 한 행이 어느 테이블의 어느 행에서 왔는지 DB에 묻는다.
+ * columns는 결과를 알아보는 컬럼의 식(GROUP BY면 그 기준만), order는 결과와 같은 순서로 앞쪽을 읽으려고 쓴다.
+ */
+export type TraceRequest = {
+  with?: string
+  table: string
+  subquery?: string
+  alias: string | null
+  joins: FromItem[]
+  where: string | null
+  columns: string[]
+  order: string | null
+}
+/** 한 줄 = [결과 컬럼 keys개, 첫 테이블의 컬럼들, 둘째 테이블의 컬럼들, …] */
+export type Trace = {
+  keys: number
+  parts: { name: string; call: string; columns: string[] }[]
+  rows: CellValue[][]
+  truncated: boolean
+}
+export const traceRow = (request: TraceRequest) => call<Trace>('/api/trace', 'POST', request)
+
 /** 실행하지 않고 DB가 해석만 해 본다. 거절하면 그 DB 오류로 실패한다. */
 export const parseSql = (sql: string) => call<{ ok: boolean }>('/api/preview/parse', 'POST', { sql })
 
