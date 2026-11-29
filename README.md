@@ -97,13 +97,15 @@ SQL Developer와 같은 규칙으로 문장을 나눕니다.
 
 | DB | 얻는 방법 | 보이는 것 |
 |---|---|---|
-| 오라클 | 세션에서 `STATISTICS_LEVEL = ALL`로 실제 실행 → 그 커서의 `DBMS_XPLAN.DISPLAY_CURSOR(… 'ALLSTATS LAST +COST +PREDICATE')`와 `V$SQL_PLAN_STATISTICS_ALL` | Id·Operation·Name·Starts·E-Rows·**A-Rows**·A-Time·Cost, access/filter, DBMS_XPLAN 원문 |
+| 오라클 | 이 세션만 SQL 트레이스(10046, `DBMS_SESSION.SESSION_TRACE_ENABLE(waits, plan_stat)`)를 켜고 실제 실행 → 트레이스 파일 원본을 `V$DIAG_TRACE_FILE_CONTENTS`로 읽어 TKPROF와 같은 방식으로 합침 | **TKPROF 형식**: Parse·Execute·Fetch별 count·cpu·elapsed·disk·query·current·rows, 라이브러리 캐시 미스·옵티마이저 모드·사용자, Rows·Row Source Operation(cr·pr·pw·time·cost·size·card), 기다린 이벤트 |
 | DuckDB | `EXPLAIN (ANALYZE, FORMAT json)` | 실행한 연산자 전부와 실제 행 수(operator_cardinality)·읽은 행·시간·어림 행, JSON 원문 |
 | H2 | `EXPLAIN ANALYZE` | H2가 준 원문 그대로(읽는 방법과 실제로 읽은 수 `scanCount`) |
 
 - 조회는 결과를 끝까지 가져올 때까지 실행합니다(그래야 실제 행 수가 끝까지 센 값입니다). 오라클은 120초가 지나면 멈추고 그렇다고 알립니다.
 - INSERT·UPDATE·DELETE·MERGE는 실행한 뒤 되돌립니다. H2·오라클은 되돌리기 지점(SAVEPOINT)까지만 되돌리므로 그 전의 커밋하지 않은 변경은 남습니다. DuckDB는 되돌리기 지점이 없어, 커밋하지 않은 변경이 있으면 DML의 실제 계획은 볼 수 없다고 알립니다. 시퀀스 번호(NEXTVAL)는 되돌려지지 않으니 그렇다고 알립니다.
-- 오라클은 계정이 `V$SQL`·`V$SQL_PLAN`·`V$SQL_PLAN_STATISTICS_ALL`을 읽을 수 있어야 합니다. 권한이 없으면 관리자 계정으로 `GRANT SELECT_CATALOG_ROLE TO <계정>;`을 실행한 뒤 다시 연결하라고 알려 줍니다.
+- 오라클 숫자는 트레이스에 적힌 값 그대로 더한 것이라 서버에서 같은 트레이스를 `tkprof`로 돌린 결과와 같습니다. 시간은 TKPROF처럼 마이크로초를 초 단위 소수 둘째 자리로 보입니다. 모양은 예전(10g~11.1) TKPROF와 같습니다.
+- 오라클은 12.2 이상이어야 하고(`V$DIAG_TRACE_FILE_CONTENTS`), 계정이 자기 세션의 트레이스를 켜고 V$ 뷰를 읽을 수 있어야 합니다. 권한이 없으면 관리자 계정으로 `GRANT ALTER SESSION, SELECT_CATALOG_ROLE TO <계정>;`을 실행한 뒤 다시 연결하라고 알려 줍니다.
+- 계획을 볼 때마다 DB 서버에 작은 트레이스 파일이 하나 생깁니다(이름에 `SQLP_PLAN_`). 오라클이 정한 보관 기간(ADR, 기본 30일)이 지나면 지워집니다.
 
 ### 왜 0행인가요?
 

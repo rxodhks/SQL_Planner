@@ -2,8 +2,6 @@ package dev.sqlvisual.engine;
 
 import org.junit.jupiter.api.Test;
 
-import java.util.Arrays;
-import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -31,28 +29,5 @@ class PlanParsersTest {
         assertThat(p.nodes().get(2).predicates()).containsExactly("Groups: #0", "Aggregates: count_star()");
         assertThat(p.source()).isEqualTo("EXPLAIN (ANALYZE, FORMAT json)");
         assertThat(p.text()).contains("\"operator_name\"");
-    }
-
-    @Test
-    void oracleCursorStatisticsKeepOracleNamesAndValues() {
-        // ID, PARENT_ID, DEPTH, OPERATION, OPTIONS, OBJECT_NAME, LAST_STARTS, CARDINALITY, LAST_OUTPUT_ROWS, LAST_ELAPSED_TIME, COST, ACCESS_PREDICATES, FILTER_PREDICATES
-        List<List<Object>> rows = List.of(
-                Arrays.asList(0L, null, 0L, "SELECT STATEMENT", null, null, 1L, null, 2L, 120L, 4L, null, null),
-                Arrays.asList(1L, 0L, 1L, "HASH JOIN", null, null, 1L, 3L, 2L, 110L, 4L, "\"O\".\"CID\"=\"C\".\"CID\"", null),
-                Arrays.asList(2L, 1L, 2L, "TABLE ACCESS", "FULL", "ORDERS", 1L, 3L, 3L, 40L, 2L, null, "\"O\".\"AMT\">10"));
-        Plan p = PlanParsers.oracleCursor(rows, List.of("Plan hash value: 1", "| Id | Operation |"));
-        assertThat(p.columns()).containsExactly("Starts", "E-Rows", "A-Rows", "A-Time(µs)", "Cost");
-        assertThat(p.nodes()).extracting(PlanNode::operation).containsExactly("SELECT STATEMENT", "HASH JOIN", "TABLE ACCESS FULL");
-        PlanNode full = p.nodes().get(2);
-        assertThat(full.object()).isEqualTo("ORDERS");
-        assertThat(full.parent()).isEqualTo(1);
-        assertThat(full.values()).containsEntry("Starts", 1L).containsEntry("E-Rows", 3L).containsEntry("A-Rows", 3L)
-                .containsEntry("A-Time(µs)", 40L).containsEntry("Cost", 2L);
-        assertThat(full.predicates()).containsExactly("filter(\"O\".\"AMT\">10)");
-        assertThat(p.nodes().get(1).predicates()).containsExactly("access(\"O\".\"CID\"=\"C\".\"CID\")");
-        // 비어 있는 값은 비워 둔다(만들어 넣지 않는다)
-        assertThat(p.nodes().get(0).values()).containsEntry("E-Rows", null);
-        assertThat(p.text()).isEqualTo("Plan hash value: 1\n| Id | Operation |");
-        assertThat(p.source()).isEqualTo("DBMS_XPLAN.DISPLAY_CURSOR(sql_id, child, 'ALLSTATS LAST +COST +PREDICATE')");
     }
 }
