@@ -384,7 +384,11 @@ await check('H2: 결과 행을 누르면 어느 테이블의 어느 행에서 �
   expect((await cellsOf(panel, 'R_ORDERS 출처 행')).join('|') === '1|C01', (await cellsOf(panel, 'R_ORDERS 출처 행')).join('|'))
   // 추적하지 않는 문장은 이유를 알린다
   await setSql('SELECT customer_id, COUNT(*) AS n FROM R_ORDERS GROUP BY ROLLUP(customer_id)')
-  await canvas.getByText(/행 추적: ROLLUP/).waitFor({ timeout: 15000 })
+  try {
+    await expectPoll(async () => /행 추적: ROLLUP/.test(await canvas.innerText()), 'ROLLUP 행 추적 안내')
+  } catch (e) {
+    throw new Error(`${e.message}\n변화 칸: ${(await canvas.innerText()).replace(/\s+/g, ' ').slice(0, 1000)}`)
+  }
 })
 
 await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT JOIN → 테이블 → ON → INNER)', async () => {
