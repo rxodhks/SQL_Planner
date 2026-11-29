@@ -863,7 +863,9 @@ async function pickResultRow(canvas, index) {
   await expectPoll(async () => !(await panel.innerText()).includes('찾는 중'), '행 추적 응답', 20000)
   return panel
 }
-const cellsOf = async (panel, name) => (await panel.getByRole('table', { name }).locator('tbody tr').first().locator('td').allInnerTexts()).map((t) => t.trim())
+async function cellsOf(panel, name) {
+  return (await panel.getByRole('table', { name }).locator('tbody tr').first().locator('td').allInnerTexts()).map((t) => t.trim())
+}
 
 async function expectPoll(fn, what, timeout = 15000) {
   const end = Date.now() + timeout

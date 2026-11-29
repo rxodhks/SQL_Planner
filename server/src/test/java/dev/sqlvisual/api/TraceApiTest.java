@@ -18,6 +18,7 @@ import java.nio.file.Path;
 
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -97,7 +98,7 @@ class TraceApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.rows", hasSize(4)))
                 // C3는 주문이 없어 주문 쪽이 모두 NULL: [결과 2개, 고객 2개, 주문 3개]
-                .andExpect(jsonPath("$.rows[3]", contains("C3", nullValue(), "C3", "Seoul", nullValue(), nullValue(), nullValue())));
+                .andExpect(jsonPath("$.rows[3]", contains(equalTo("C3"), nullValue(), equalTo("C3"), equalTo("Seoul"), nullValue(), nullValue(), nullValue())));
     }
 
     @Test
