@@ -360,6 +360,32 @@ await check('H2: 0행이면 어느 조건에서 빠졌는지와 비슷한 실제
   await box.waitFor({ state: 'detached', timeout: 10000 })
 })
 
+await check('H2: 결과 행을 누르면 어느 테이블의 어느 행에서 왔는지 보여 줌 (조인·그룹)', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT o.ORDER_ID, c.NAME FROM R_ORDERS o LEFT JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID ORDER BY o.ORDER_ID')
+  await canvas.getByText('결과 행을 누르면 그 행이 어느 테이블의 어느 행에서 왔는지 보여 줍니다').waitFor({ timeout: 15000 })
+  // 3번째 행: 주문 3 ↔ 고객 C03
+  let panel = await pickResultRow(canvas, 2)
+  expect((await panel.innerText()).includes('결과 3번째 행'), await panel.innerText())
+  expect((await cellsOf(panel, 'R_ORDERS 출처 행')).join('|') === '3|C03', (await cellsOf(panel, 'R_ORDERS 출처 행')).join('|'))
+  expect((await cellsOf(panel, 'R_CUSTOMERS 출처 행')).join('|') === 'C03|c', (await cellsOf(panel, 'R_CUSTOMERS 출처 행')).join('|'))
+  // 10번째 행: 고객 C99는 없다 → 짝 없이 NULL로 채워짐
+  panel = await pickResultRow(canvas, 9)
+  expect((await panel.innerText()).includes('짝이 없어 NULL로 채워진 행입니다'), await panel.innerText())
+  expect((await cellsOf(panel, 'R_ORDERS 출처 행')).join('|') === '10|C99', (await cellsOf(panel, 'R_ORDERS 출처 행')).join('|'))
+  // 같은 행을 다시 누르면 패널이 닫힌다
+  await canvas.getByRole('table', { name: '최종 결과' }).locator('tbody tr').nth(9).click()
+  await canvas.getByRole('region', { name: '행 추적' }).waitFor({ state: 'detached', timeout: 5000 })
+  // GROUP BY: 그룹 키로 줄을 모은다
+  await setSql('SELECT customer_id, COUNT(*) AS n FROM R_ORDERS GROUP BY customer_id ORDER BY customer_id')
+  panel = await pickResultRow(canvas, 0)
+  expect((await panel.innerText()).includes('이 그룹을 이룬 1줄'), await panel.innerText())
+  expect((await cellsOf(panel, 'R_ORDERS 출처 행')).join('|') === '1|C01', (await cellsOf(panel, 'R_ORDERS 출처 행')).join('|'))
+  // 추적하지 않는 문장은 이유를 알린다
+  await setSql('SELECT customer_id, COUNT(*) AS n FROM R_ORDERS GROUP BY ROLLUP(customer_id)')
+  await canvas.getByText(/행 추적: ROLLUP/).waitFor({ timeout: 15000 })
+})
+
 await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT JOIN → 테이블 → ON → INNER)', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   const typeMore = async (text) => {
@@ -826,6 +852,19 @@ async function finalResult(canvas, sql, expected) {
   expect(!/아직\s*(시각화|미리|계산|보여|확인할 수)|미완성/.test(all), all)
 }
 
+
+/** 최종 결과의 n번째(0부터) 행을 눌러 '행 추적' 패널을 연다. */
+async function pickResultRow(canvas, index) {
+  const rows = canvas.getByRole('table', { name: '최종 결과' }).locator('tbody tr')
+  await rows.nth(index).waitFor({ timeout: 15000 })
+  await rows.nth(index).click()
+  const panel = canvas.getByRole('region', { name: '행 추적' })
+  await panel.waitFor({ timeout: 15000 })
+  await expectPoll(async () => !(await panel.innerText()).includes('찾는 중'), '행 추적 응답', 20000)
+  return panel
+}
+const cellsOf = async (panel, name) => (await panel.getByRole('table', { name }).locator('tbody tr').first().locator('td').allInnerTexts()).map((t) => t.trim())
+
 async function expectPoll(fn, what, timeout = 15000) {
   const end = Date.now() + timeout
   while (Date.now() < end) {
@@ -1122,6 +1161,21 @@ await check('오라클: 0행이면 자주 나오는 실제 값을 보여 줌', a
   const text = (await box.innerText()).replace(/\s+/g, ' ')
   expect(text.includes("WHERE city = '대구' 0행"), text)
   expect(text.includes("city에 '대구'는 없습니다. 자주 나오는 값:") && text.includes("'서울' 1행") && text.includes('NULL 1행'), text)
+})
+
+await check('오라클: 결과 행을 누르면 어느 테이블의 어느 행에서 왔는지 보여 줌', async () => {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql('SELECT o.order_id, c.name FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id ORDER BY o.order_id')
+  // 1003번 주문은 고객 C09가 없다 → 짝 없이 NULL로 채워짐
+  let panel = await pickResultRow(canvas, 2)
+  expect((await cellsOf(panel, 'ORDERS 출처 행'))[0] === '1003', (await cellsOf(panel, 'ORDERS 출처 행')).join('|'))
+  expect((await panel.innerText()).includes('짝이 없어 NULL로 채워진 행입니다'), await panel.innerText())
+  // 1001번 주문 ↔ 김하늘
+  panel = await pickResultRow(canvas, 0)
+  expect((await cellsOf(panel, 'CUSTOMERS 출처 행')).join('|').includes('C01|김하늘'), (await cellsOf(panel, 'CUSTOMERS 출처 행')).join('|'))
+  await setSql('SELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id ORDER BY customer_id')
+  panel = await pickResultRow(canvas, 0)
+  expect((await panel.innerText()).includes('이 그룹을 이룬 2줄'), await panel.innerText())
 })
 
 await check('오라클: 자동완성 — 오라클 테이블의 컬럼', async () => {
