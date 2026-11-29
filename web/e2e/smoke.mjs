@@ -369,12 +369,13 @@ await check('H2: 결과 행을 누르면 어느 테이블의 어느 행에서 �
   expect((await panel.innerText()).includes('결과 3번째 행'), await panel.innerText())
   expect((await cellsOf(panel, 'R_ORDERS 출처 행')).join('|') === '3|C03', (await cellsOf(panel, 'R_ORDERS 출처 행')).join('|'))
   expect((await cellsOf(panel, 'R_CUSTOMERS 출처 행')).join('|') === 'C03|c', (await cellsOf(panel, 'R_CUSTOMERS 출처 행')).join('|'))
-  // 10번째 행: 고객 C99는 없다 → 짝 없이 NULL로 채워짐
-  panel = await pickResultRow(canvas, 9)
+  // 주문 10은 고객 C99가 없다 → 짝 없이 NULL로 채워짐 (결과 표는 앞쪽 몇 행만 보이므로 맨 위로 올린다)
+  await setSql('SELECT o.ORDER_ID, c.NAME FROM R_ORDERS o LEFT JOIN R_CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID ORDER BY o.ORDER_ID DESC')
+  panel = await pickResultRow(canvas, 0)
   expect((await panel.innerText()).includes('짝이 없어 NULL로 채워진 행입니다'), await panel.innerText())
   expect((await cellsOf(panel, 'R_ORDERS 출처 행')).join('|') === '10|C99', (await cellsOf(panel, 'R_ORDERS 출처 행')).join('|'))
   // 같은 행을 다시 누르면 패널이 닫힌다
-  await canvas.getByRole('table', { name: '최종 결과' }).locator('tbody tr').nth(9).click()
+  await canvas.getByRole('table', { name: '최종 결과' }).locator('tbody tr').nth(0).click()
   await canvas.getByRole('region', { name: '행 추적' }).waitFor({ state: 'detached', timeout: 5000 })
   // GROUP BY: 그룹 키로 줄을 모은다
   await setSql('SELECT customer_id, COUNT(*) AS n FROM R_ORDERS GROUP BY customer_id ORDER BY customer_id')
