@@ -182,7 +182,8 @@ public class OracleEngine extends JdbcEngine {
                 while (rs.next()) {
                     String payload = rs.getString(1);
                     if (payload != null) {
-                        lines.addAll(List.of(payload.split("\\R", -1)));
+                        // 기록 하나가 트레이스 파일 한 줄이고 끝에 줄바꿈이 붙어 온다: 그 줄바꿈은 줄의 끝일 뿐 빈 줄이 아니다
+                        lines.addAll(List.of(payload.replaceFirst("\\R$", "").split("\\R", -1)));
                     }
                 }
             }

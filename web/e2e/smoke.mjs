@@ -1432,7 +1432,7 @@ await check('오라클: 실제 실행 계획 — 권한이 없으면 필요한 �
   expect(summary.includes('TKPROF'), summary)
   // TKPROF와 같은 칸: 호출 표, 라이브러리 캐시·옵티마이저·사용자, Row Source Operation, 기다림
   console.log('---- 오라클 실제 실행 계획(TKPROF 형식) 원문 ----\n' + text + '\n---- 끝 ----')
-  expect(/^\*+\n\nSQL ID: \w+ Plan Hash: \d+\n/.test(text), 'SQL ID 줄 모양이 다름(원문은 로그 위쪽)')
+  expect(/^\*+\n\nSQL ID: \w+ Plan Hash: \d+\n\n\/\* SQLP_PLAN_\w+ \*\/ SELECT [^\n]+\n\ncall /.test(text), 'SQL ID 줄 모양이 다름(원문은 로그 위쪽)')
   for (const t of ['call     count       cpu    elapsed       disk      query    current        rows', 'Parse ', 'Execute ', 'Fetch ', 'total ',
     'Misses in library cache during parse:', 'Optimizer mode: ALL_ROWS', 'Parsing user id:', 'Number of plan statistics captured: 1', 'Rows (1st) Rows (avg) Rows (max)  Row Source Operation',
     'Elapsed times include waiting on following events:']) expect(text.includes(t), `${t} 없음(원문은 로그 위쪽)`)

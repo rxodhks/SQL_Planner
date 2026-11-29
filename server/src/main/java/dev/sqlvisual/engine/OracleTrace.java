@@ -22,7 +22,7 @@ public final class OracleTrace {
     private static final Pattern PARSING = Pattern.compile("^PARSING IN CURSOR #(\\d+) .*?\\buid=(\\d+)");
     private static final Pattern SQL_ID = Pattern.compile("\\bsqlid='([^']*)'");
     private static final Pattern STARTS = Pattern.compile(" str=(\\d+)");
-    private static final Pattern TIME = Pattern.compile("time=\\d+ us");
+    private static final Pattern TIME = Pattern.compile("time=\\d+(?: \\w+=\\d+)* us");
     private static final Pattern CALL = Pattern.compile("^(PARSE|EXEC|FETCH) #(\\d+):(.*)$");
     private static final Pattern WAIT = Pattern.compile("^WAIT #(\\d+): nam='(.*?)' ela= *(\\d+)");
     private static final Pattern STAT = Pattern.compile("^STAT #(\\d+) id=(\\d+) cnt=(\\d+) pid=(\\d+) .*?op='(.*)'$");
@@ -97,7 +97,7 @@ public final class OracleTrace {
                     uid = m.group(2);
                     Matcher id = SQL_ID.matcher(line);
                     sqlId = id.find() ? id.group(1) : null;
-                    text = body;
+                    text = trimBlank(body);
                 } else if (m.group(1).equals(cursor)) {
                     cursor = null; // 같은 번호를 다른 문장이 다시 쓴다
                 }
@@ -221,6 +221,18 @@ public final class OracleTrace {
             return op;
         }
         return without.substring(0, time.end()) + " starts=" + starts + without.substring(time.end());
+    }
+
+    /** SQL 글 앞뒤의 빈 줄은 뺀다(트레이스 한 줄 끝의 줄바꿈이 빈 줄로 읽힌 것) */
+    private static List<String> trimBlank(List<String> lines) {
+        int from = 0, to = lines.size();
+        while (from < to && lines.get(from).isBlank()) {
+            from++;
+        }
+        while (to > from && lines.get(to - 1).isBlank()) {
+            to--;
+        }
+        return new ArrayList<>(lines.subList(from, to));
     }
 
     private static String strip(String s) {

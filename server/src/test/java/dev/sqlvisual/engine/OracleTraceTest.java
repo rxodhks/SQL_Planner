@@ -123,6 +123,21 @@ class OracleTraceTest {
     }
 
     @Test
+    void oracle23LinesWithDiskReadWriteCountsAndBlankLinesAroundTheSqlLookLikeTkprof() {
+        // 실제 오라클 23ai(CI)에서 읽은 줄 그대로: 줄마다 끝의 줄바꿈 때문에 SQL 글 앞뒤로 빈 줄이 오고, time 뒤에 dr·dw가 있다
+        List<String> trace = List.of(
+                "PARSING IN CURSOR #9 len=60 dep=0 uid=136 oct=3 lid=136 tim=1 hv=1 ad='a' sqlid='bndrg5znk01gr'", "",
+                "/* SQLP_PLAN_X1 */ SELECT * FROM orders", "",
+                "END OF STMT", "",
+                "STAT #9 id=1 cnt=2 pid=0 pos=1 obj=0 op='NESTED LOOPS  (cr=9 pr=0 pw=0 str=1 time=64 dr=0 dw=0 us cost=4 size=206 card=2)'", "",
+                "STAT #9 id=2 cnt=1 pid=1 pos=1 obj=7 op='TABLE ACCESS BY INDEX ROWID CUSTOMERS (cr=2 pr=0 pw=0 str=1 time=16 dr=0 dw=0 us cost=1 size=61 card=1)'");
+        String report = OracleTrace.report(trace, TAG);
+        assertThat(report).contains("SQL ID: bndrg5znk01gr Plan Hash: 0\n\n/* SQLP_PLAN_X1 */ SELECT * FROM orders\n\ncall     count",
+                "         2          2          2  NESTED LOOPS  (cr=9 pr=0 pw=0 time=64 dr=0 dw=0 us starts=1 cost=4 size=206 card=2)",
+                "         1          1          1   TABLE ACCESS BY INDEX ROWID CUSTOMERS (cr=2 pr=0 pw=0 time=16 dr=0 dw=0 us starts=1 cost=1");
+    }
+
+    @Test
     void aTraceWithoutTheTaggedStatementIsAnError() {
         assertThatThrownBy(() -> OracleTrace.report(TRACE, "SQLP_PLAN_OTHER"))
                 .isInstanceOf(SqlEngineException.class)
