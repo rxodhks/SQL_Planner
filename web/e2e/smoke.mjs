@@ -383,10 +383,10 @@ await check('H2: 결과 행을 누르면 어느 테이블의 어느 행에서 �
   expect((await panel.innerText()).includes('이 그룹을 이룬 1줄'), await panel.innerText())
   expect((await cellsOf(panel, 'R_ORDERS 출처 행')).join('|') === '1|C01', (await cellsOf(panel, 'R_ORDERS 출처 행')).join('|'))
   // 추적하지 않는 문장은 이유를 알린다
-  await setSql('SELECT customer_id, COUNT(*) AS n FROM R_ORDERS GROUP BY ROLLUP(customer_id)')
+  await setSql('SELECT order_id FROM R_ORDERS WHERE order_id < 3 UNION SELECT order_id FROM R_ORDERS WHERE order_id > 8')
   await page.waitForTimeout(4000)
   const shown = await canvas.innerText()
-  expect(/행 추적: ROLLUP/.test(shown), `ROLLUP 행 추적 안내 없음 — 변화 칸: ${shown.replace(/\s+/g, ' ').slice(0, 1000)}`)
+  expect(/행 추적: UNION·MINUS/.test(shown), `집합 연산자 행 추적 안내 없음 — 변화 칸: ${shown.replace(/\s+/g, ' ').slice(0, 1000)}`)
 })
 
 await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT JOIN → 테이블 → ON → INNER)', async () => {
