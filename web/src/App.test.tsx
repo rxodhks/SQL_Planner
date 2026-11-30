@@ -16,6 +16,7 @@ beforeEach(() => {
   // 0행 진단은 이 파일의 관심사가 아니다: 답하지 않은 채로 둔다
   vi.mocked(api.diagnoseEmpty).mockReturnValue(new Promise(() => {}))
   vi.mocked(api.traceRow).mockReturnValue(new Promise(() => {}))
+  vi.mocked(api.profileTable).mockReturnValue(new Promise(() => {}))
   vi.mocked(api.sampleJoin).mockResolvedValue({
     left: { table: '', columns: [] },
     right: { table: '', columns: [] },
@@ -334,6 +335,31 @@ describe('App tables and import', () => {
     expect(api.listTables).toHaveBeenCalledTimes(1)
     await userEvent.click(screen.getByRole('button', { name: '실행' }))
     await vi.waitFor(() => expect(api.listTables).toHaveBeenCalledTimes(2))
+  })
+
+  it('테이블 프로필을 변화 창의 탭으로 열고 닫는다', async () => {
+    vi.mocked(api.getSession).mockResolvedValue(H2)
+    vi.mocked(api.listTables).mockResolvedValue([{ name: 'ORDERS', columns: [{ name: 'ORDER_ID', type: 'NUMBER' }] }])
+    vi.mocked(api.profileTable).mockResolvedValue({
+      table: 'ORDERS',
+      rows: 3,
+      elapsedMs: 2,
+      committedOnly: false,
+      columns: [{ name: 'ORDER_ID', type: 'NUMBER', nulls: 0, distinct: 3, min: 1, max: 3, avg: 2, key: true, error: null }],
+    })
+    render(<App />)
+    const list = screen.getByRole('region', { name: '테이블' })
+    await userEvent.click(await within(list).findByRole('button', { name: /ORDERS/ }))
+    await userEvent.click(within(list).getByRole('button', { name: '프로필 보기' }))
+    const canvas = screen.getByRole('region', { name: '변화' })
+    expect(within(canvas).getByRole('tab', { name: '프로필 · ORDERS' })).toHaveAttribute('aria-selected', 'true')
+    expect(await within(canvas).findByText('키 후보: ORDER_ID')).toBeInTheDocument()
+    await userEvent.click(within(canvas).getByRole('tab', { name: '변화' }))
+    expect(within(canvas).queryByRole('region', { name: 'ORDERS 프로필' })).toBeNull()
+    await userEvent.click(within(canvas).getByRole('tab', { name: '프로필 · ORDERS' }))
+    expect(within(canvas).getByRole('region', { name: 'ORDERS 프로필' })).toBeInTheDocument()
+    await userEvent.click(within(canvas).getByRole('button', { name: '프로필 닫기' }))
+    expect(within(canvas).queryByRole('tab', { name: '프로필 · ORDERS' })).toBeNull()
   })
 
   it('opens the import preview when a CSV is dropped', async () => {

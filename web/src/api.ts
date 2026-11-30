@@ -529,3 +529,30 @@ export type WindowRow = { values: CellValue[]; partition: CellValue[] }
 export type WindowSample = { total: number; partitions: number; rows: WindowRow[] }
 export const sampleWindow = (req: WindowSampleRequest, chunk?: number | null) =>
   call<WindowSample>(chunked('/api/sample/window', chunk), 'POST', req)
+
+/** 테이블 프로필의 컬럼 한 줄. nulls·distinct가 null이면 DB가 그 집계를 거절한 것(error에 이유). 소수는 자릿수를 잃지 않게 글자로 올 수 있다. */
+export type ProfileColumn = {
+  name: string
+  type: string
+  nulls: number | null
+  distinct: number | null
+  min: CellValue
+  max: CellValue
+  avg: CellValue
+  key: boolean
+  error: string | null
+}
+/** DB가 전체 데이터로 정확히 센 테이블 프로필. committedOnly: 커밋하지 않은 변경은 빼고 셌다(DuckDB) */
+export type TableProfile = { table: string; rows: number; columns: ProfileColumn[]; elapsedMs: number; committedOnly: boolean }
+/** 자주 나오는 값(많은 순, 같으면 값 순, NULL은 맨 뒤). groups: 서로 다른 값(NULL 포함) 수 */
+export type ProfileValues = {
+  column: string
+  values: { value: CellValue; count: number }[]
+  groups: number
+  rows: number
+  /** 가변 길이 글자 컬럼만: 앞뒤 공백이 있는 행 수, 대소문자만 다른 값 묶음 수와 첫 묶음의 예(가장 작은 값·가장 큰 값) */
+  text: { padded: number; caseGroups: number; caseExample: CellValue[] | null } | null
+  elapsedMs: number
+}
+export const profileTable = (table: string) => call<TableProfile>('/api/profile', 'POST', { table })
+export const profileValues = (table: string, column: string) => call<ProfileValues>('/api/profile/values', 'POST', { table, column })

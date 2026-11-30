@@ -32,6 +32,7 @@ import { readShape } from './live/queryShape'
 import { derivedColumns, subqueriesToRun, useSamples, useSubqueries } from './live/useSamples'
 import { useEmptyDiagnosis } from './live/useDiagnosis'
 import { useRowTrace } from './live/useRowTrace'
+import TableProfileView from './components/TableProfile'
 
 export default function App() {
   const [session, setSessionState] = useState<SessionState>({ connected: false })
@@ -63,6 +64,8 @@ export default function App() {
   const [selectedTable, setSelectedTable] = useState<string | null>(null)
   // 캔버스 대표 행의 기준. 테이블 목록을 새로 받을 때(실행·가져오기·연결·롤백 후) 올려 다시 묻게 한다.
   const [dataVersion, setDataVersion] = useState(0)
+  /** 변화 창에 연 테이블 프로필과, 지금 프로필 탭을 보고 있는지 */
+  const [profile, setProfile] = useState<{ table: string; shown: boolean } | null>(null)
 
   const refreshRelations = useCallback(async () => {
     setRelationsLoading(true)
@@ -144,6 +147,7 @@ export default function App() {
       setTablesError(null)
       setRelations([])
       setSelectedTable(null)
+      setProfile(null)
     }
   }, [session, refreshTables])
 
@@ -340,6 +344,7 @@ export default function App() {
                 error={session.connected ? tablesError : null}
                 onFile={startImport}
                 onSelect={setSelectedTable}
+                onProfile={(table) => setProfile({ table, shown: true })}
               />
             </section>
           </Panel>
@@ -439,10 +444,29 @@ export default function App() {
                 <Panel id="canvas" minSize={120}>
                 <section className="canvas-panel win" aria-label="변화" aria-busy={canvasBusy}>
                   <div className="win-head">
-                    <h2 className="panel-title">변화</h2>
+                    {profile ? (
+                      <div className="panel-tabs canvas-tabs" role="tablist" aria-label="변화 창">
+                        <button role="tab" className={profile.shown ? 'tab' : 'tab active'} aria-selected={!profile.shown} onClick={() => setProfile({ ...profile, shown: false })}>
+                          변화
+                        </button>
+                        <button role="tab" className={profile.shown ? 'tab active' : 'tab'} aria-selected={profile.shown} onClick={() => setProfile({ ...profile, shown: true })}>
+                          프로필 · {profile.table}
+                        </button>
+                        <button className="tab-close" aria-label="프로필 닫기" onClick={() => setProfile(null)}>
+                          ×
+                        </button>
+                      </div>
+                    ) : (
+                      <h2 className="panel-title">변화</h2>
+                    )}
                   </div>
-                  {/* 머리글은 고정하고 캔버스만 스크롤한다 */}
-                  <div className="canvas-scroll">
+                  {profile?.shown && session.connected && (
+                    <div className="canvas-scroll">
+                      <TableProfileView table={profile.table} version={dataVersion} engine={session.engine} />
+                    </div>
+                  )}
+                  {/* 머리글은 고정하고 캔버스만 스크롤한다. 프로필을 보는 동안에도 계산은 이어 가도록 숨기기만 한다 */}
+                  <div className="canvas-scroll" hidden={!!profile?.shown && session.connected}>
                     <ChangeCanvas
                       shape={shape}
                       samples={samples}

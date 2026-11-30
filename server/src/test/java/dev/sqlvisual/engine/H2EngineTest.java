@@ -70,4 +70,13 @@ class H2EngineTest {
         engine.connect(null);
         assertThat(count()).isEqualTo(0);
     }
+
+    @Test
+    void binaryValuesAreHexAndJsonIsItsText() {
+        engine.execute("CREATE TABLE b(v VARBINARY(4), r RAW(4), l BLOB, j JSON)", 10);
+        engine.execute("INSERT INTO b VALUES (X'0A1B', HEXTORAW('FF00'), X'0102', JSON '{\"k\":1}')", 10);
+        // 자바 객체 주소([B@…)가 아니라 오라클이 RAW를 보여 주는 것처럼 16진수로, JSON은 그 글 그대로
+        assertThat(engine.execute("SELECT v, r, l, j FROM b", 1).rows().get(0)).containsExactly("0A1B", "FF00", "0102", "{\"k\":1}");
+        assertThat(engine.execute("SELECT MIN(j), MAX(v) FROM b", 1).rows().get(0)).containsExactly("{\"k\":1}", "0A1B");
+    }
 }

@@ -12,12 +12,14 @@ import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.Map;
+import java.sql.Blob;
 import java.sql.Clob;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
@@ -25,6 +27,7 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 
@@ -993,6 +996,9 @@ public abstract class JdbcEngine implements SqlEngine {
         return new QueryResult(columns, rows, truncated, null, elapsedMs(started));
     }
 
+    /** BLOB은 앞쪽 이만큼만 16진수로 보여 주고 전체 바이트 수를 덧붙인다 */
+    private static final int BLOB_SHOWN_BYTES = 2000;
+
     private static Object readValue(ResultSet rs, int i, int type) throws SQLException {
         switch (type) {
             case Types.DATE -> {
@@ -1021,8 +1027,31 @@ public abstract class JdbcEngine implements SqlEngine {
                 Clob clob = rs.getClob(i);
                 return clob == null ? null : clob.getSubString(1, (int) clob.length());
             }
+            case Types.BINARY, Types.VARBINARY, Types.LONGVARBINARY -> {
+                // 오라클이 RAW를 보여 주는 것처럼 16진수(대문자)로
+                byte[] b = rs.getBytes(i);
+                return b == null ? null : HexFormat.of().withUpperCase().formatHex(b);
+            }
+            case Types.BLOB -> {
+                Blob blob;
+                try {
+                    blob = rs.getBlob(i);
+                } catch (SQLFeatureNotSupportedException e) {
+                    byte[] b = rs.getBytes(i);
+                    return b == null ? null : HexFormat.of().withUpperCase().formatHex(b);
+                }
+                if (blob == null) {
+                    return null;
+                }
+                long length = blob.length();
+                byte[] head = blob.getBytes(1, (int) Math.min(length, BLOB_SHOWN_BYTES));
+                String hex = HexFormat.of().withUpperCase().formatHex(head);
+                return length > BLOB_SHOWN_BYTES ? hex + "…(" + length + "바이트)" : hex;
+            }
             default -> {
-                return toJsonValue(rs.getObject(i));
+                Object v = rs.getObject(i);
+                // H2의 JSON처럼 글을 바이트로 돌려주는 타입은 DB가 내준 글로
+                return v instanceof byte[] ? rs.getString(i) : toJsonValue(v);
             }
         }
     }
