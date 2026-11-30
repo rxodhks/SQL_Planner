@@ -389,6 +389,24 @@ await check('H2: 결과 행을 누르면 어느 테이블의 어느 행에서 �
   expect(/행 추적: GROUP BY와 DISTINCT/.test(shown), `GROUP BY+DISTINCT 행 추적 안내 없음 — 변화 칸: ${shown.replace(/\s+/g, ' ').slice(0, 1000)}`)
 })
 
+await check('H2: 테이블 프로필 — 전체 데이터로 센 NULL·서로 다른 값·최솟값·최댓값·평균과 자주 나오는 값', async () => {
+  await run('CREATE TABLE PF(ID NUMBER, CITY VARCHAR2(10), AMOUNT NUMBER)')
+  await run("INSERT INTO PF VALUES (1,'Seoul',100),(2,'Busan',200),(3,'Seoul',NULL),(4,NULL,300)")
+  await tools.getByRole('button', { name: '커밋' }).click()
+  const region = await openProfile('PF')
+  const text = (await region.innerText()).replace(/\s+/g, ' ')
+  expect(text.includes('4행 · 컬럼 3개') && text.includes('키 후보: ID'), text)
+  const id = await profileCells(region, 'ID')
+  expect(id[1] === '0 (0%)' && id[2] === '4' && id[3] === '1' && id[4] === '4' && id[5] === '2.5', id.join('|'))
+  const city = await profileCells(region, 'CITY')
+  expect(city[1] === '1 (25%)' && city[2] === '2' && city[3] === 'Busan' && city[4] === 'Seoul' && city[5] === '', city.join('|'))
+  const amount = await profileCells(region, 'AMOUNT')
+  expect(amount[1] === '1 (25%)' && amount[2] === '3' && amount[5] === '200', amount.join('|'))
+  const lines = await profileValueLines(region, 'CITY')
+  expect(lines.join(' | ') === 'Seoul 2행 (50%) | Busan 1행 (25%) | NULL 1행 (25%)', lines.join(' | '))
+  await closeProfile()
+})
+
 await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT JOIN → 테이블 → ON → INNER)', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   const typeMore = async (text) => {
@@ -870,6 +888,34 @@ async function cellsOf(panel, name) {
   return (await panel.getByRole('table', { name }).locator('tbody tr').first().locator('td').allInnerTexts()).map((t) => t.trim())
 }
 
+
+/** 테이블 목록에서 테이블을 펼쳐 '프로필 보기'를 누르고, DB가 다 센 프로필 영역을 돌려준다. */
+async function openProfile(table) {
+  const list = page.getByRole('region', { name: '테이블' })
+  const button = list.getByRole('button', { name: new RegExp(`^${table}$`, 'i') })
+  await button.waitFor({ timeout: 15000 })
+  if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click()
+  // 다른 테이블이 펼쳐져 있어도 이 테이블의 것을 누른다
+  await button.locator('xpath=..').getByRole('button', { name: '프로필 보기' }).click()
+  const region = page.getByRole('region', { name: new RegExp(`^${table} 프로필$`, 'i') })
+  await region.getByText(/DB가 전체 데이터로 정확히 셌습니다/).waitFor({ timeout: 60000 })
+  return region
+}
+/** 프로필 표에서 그 컬럼 줄의 칸 글자: [이름·타입, NULL, 서로 다른 값, 최솟값, 최댓값, 평균] */
+async function profileCells(region, column) {
+  return (await region.getByRole('row', { name: column, exact: true }).locator('td').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim())
+}
+/** 컬럼을 펼쳐 자주 나오는 값 목록의 줄 글자 */
+async function profileValueLines(region, column) {
+  await region.getByRole('button', { name: column, exact: true }).click()
+  const list = region.getByRole('list', { name: `${column} 자주 나오는 값` })
+  await list.waitFor({ timeout: 30000 })
+  return (await list.getByRole('listitem').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim())
+}
+async function closeProfile() {
+  await page.getByRole('region', { name: '변화' }).getByRole('button', { name: '프로필 닫기' }).click()
+}
+
 async function expectPoll(fn, what, timeout = 15000) {
   const end = Date.now() + timeout
   while (Date.now() < end) {
@@ -1115,6 +1161,22 @@ await check('틀린 비밀번호 → ORA-01017, 창 유지, 이전 엔진 유지
   expect(await header.getByText('내장 DuckDB · 분석용').isVisible(), 'DuckDB 연결이 유지되지 않음')
 })
 
+await check('DuckDB: 테이블 프로필 — DuckDB가 전체 데이터로 센 값', async () => {
+  await run('CREATE OR REPLACE TABLE pf AS SELECT i AS id, CASE WHEN i % 4 = 0 THEN NULL ELSE i % 3 END AS grp FROM range(1, 100001) t(i)')
+  await tools.getByRole('button', { name: '커밋' }).click()
+  const region = await openProfile('pf')
+  const text = (await region.innerText()).replace(/\s+/g, ' ')
+  expect(text.includes('100,000행 · 컬럼 2개') && text.includes('키 후보: id'), text)
+  const id = await profileCells(region, 'id')
+  expect(id[1] === '0 (0%)' && id[2] === '100,000' && id[3] === '1' && id[4] === '100000' && id[5] === '50000.5', id.join('|'))
+  // 4의 배수 25,000행이 NULL, 나머지 75,000행은 0·1·2
+  const grp = await profileCells(region, 'grp')
+  expect(grp[1] === '25,000 (25%)' && grp[2] === '3' && grp[3] === '0' && grp[4] === '2', grp.join('|'))
+  const lines = await profileValueLines(region, 'grp')
+  expect(lines.length === 4 && lines[3] === 'NULL 25,000행 (25%)', lines.join(' | '))
+  await closeProfile()
+})
+
 await check('올바른 계정으로 오라클 연결', async () => {
   await switchEngine(/^오라클/, async (d) => {
     await d.getByLabel('서비스 이름').fill(SERVICE)
@@ -1181,6 +1243,29 @@ await check('오라클: 결과 행을 누르면 어느 테이블의 어느 행�
   await setSql('SELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id ORDER BY customer_id')
   panel = await pickResultRow(canvas, 0)
   expect((await panel.innerText()).includes('이 그룹을 이룬 2줄'), await panel.innerText())
+})
+
+await check('오라클: 테이블 프로필 — 빈 문자열은 NULL, CLOB의 거절 이유는 DB 오류 그대로', async () => {
+  await run('CREATE TABLE pf (id NUMBER PRIMARY KEY, city VARCHAR2(10), memo CLOB)')
+  await run(`INSERT ALL
+  INTO pf VALUES (1, '서울', 'a')
+  INTO pf VALUES (2, '부산', NULL)
+  INTO pf VALUES (3, '서울', 'b')
+  INTO pf VALUES (4, '', 'c')
+SELECT * FROM dual`)
+  await tools.getByRole('button', { name: '커밋' }).click()
+  const region = await openProfile('PF')
+  const text = (await region.innerText()).replace(/\s+/g, ' ')
+  expect(text.includes('4행 · 컬럼 3개') && text.includes('키 후보: ID') && text.includes("오라클은 빈 문자열('')을 NULL로 셉니다"), text)
+  const city = await profileCells(region, 'CITY')
+  expect(city[1] === '1 (25%)' && city[2] === '2' && city[3] === '부산' && city[4] === '서울', city.join('|'))
+  const memo = await profileCells(region, 'MEMO')
+  expect(memo[1] === '1 (25%)' && memo[2] === '', memo.join('|'))
+  expect(/MEMO: ORA-\d{5}/.test(text), text)
+  const lines = await profileValueLines(region, 'CITY')
+  expect(lines.join(' | ') === '서울 2행 (50%) | 부산 1행 (25%) | NULL 1행 (25%)', lines.join(' | '))
+  await closeProfile()
+  await run('DROP TABLE pf PURGE')
 })
 
 await check('오라클: 자동완성 — 오라클 테이블의 컬럼', async () => {
