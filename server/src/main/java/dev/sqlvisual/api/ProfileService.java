@@ -107,10 +107,10 @@ public class ProfileService {
                     throw t;
                 } catch (SqlEngineException ce) {
                     errors.set(i, ce.getMessage());
-                    // NULL 수는 거의 모든 타입에서 셀 수 있다
+                    // NULL 수는 IS NULL로 센다. 오라클 23ai는 CLOB에 COUNT(컬럼)도 거절하지만(ORA-22849) IS NULL은 모든 타입에 된다
                     Object nonNull = null;
                     try {
-                        nonNull = one(engine, "SELECT COUNT(" + JdbcEngine.quote(c.name()) + ") FROM " + from).get(0);
+                        nonNull = one(engine, "SELECT COUNT(CASE WHEN " + JdbcEngine.quote(c.name()) + " IS NOT NULL THEN 1 END) FROM " + from).get(0);
                     } catch (SqlTimeoutException t) {
                         throw t;
                     } catch (SqlEngineException ignored) {

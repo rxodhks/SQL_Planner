@@ -36,12 +36,12 @@ class ProfileServiceTest {
         h2.disconnect();
     }
 
-    /** body 컬럼의 DISTINCT·MIN·MAX를 거절하는 DB */
+    /** body 컬럼의 COUNT·DISTINCT·MIN·MAX를 모두 거절하는 DB(오라클 23ai가 CLOB에 그렇다: ORA-22849) */
     private SqlEngine refusingBody() {
         return (SqlEngine) Proxy.newProxyInstance(SqlEngine.class.getClassLoader(), new Class<?>[]{SqlEngine.class}, (proxy, m, args) -> {
             if (m.getName().equals("execute") && args[0] instanceof String sql
-                    && (sql.contains("DISTINCT \"BODY\"") || sql.contains("MIN(\"BODY\")"))) {
-                throw new SqlEngineException("ORA-22849: type CLOB is not supported for this function");
+                    && (sql.contains("DISTINCT \"BODY\"") || sql.contains("MIN(\"BODY\")") || sql.contains("COUNT(\"BODY\")"))) {
+                throw new SqlEngineException("ORA-22849: Type CLOB is not supported for this function or operator");
             }
             try {
                 return m.invoke(h2, args);
@@ -64,7 +64,7 @@ class ProfileServiceTest {
         assertThat(body.distinct()).isNull();
         assertThat(body.min()).isNull();
         assertThat(body.key()).isFalse();
-        assertThat(body.error()).isEqualTo("ORA-22849: type CLOB is not supported for this function");
+        assertThat(body.error()).isEqualTo("ORA-22849: Type CLOB is not supported for this function or operator");
     }
 
     @Test

@@ -45,6 +45,8 @@ page.on('pageerror', (e) => consoleErrors.push(String(e)))
 const header = page.getByRole('banner')
 // 실행·커밋·롤백은 쿼리 입력창 왼쪽 위 툴바에 있다.
 const tools = page.getByRole('toolbar', { name: '쿼리 실행' })
+/** 프로필 공백·대소문자 검사 E2E가 세 DB에서 똑같이 기대하는 줄 */
+const TEXT_CHECKS = "앞뒤에 공백이 있는 값: 2행 | 대소문자만 다른 값: 1묶음 (예: 'SEOUL' · 'Seoul')"
 const resultPanel = page.getByRole('region', { name: '결과' })
 const editor = page.locator('.cm-content')
 const shot = (name) => page.screenshot({ path: `${SHOT_DIR}/${name}.png` })
@@ -932,7 +934,6 @@ async function profileTextChecks(table, column) {
   await closeProfile()
   return lines.join(' | ')
 }
-const TEXT_CHECKS = "앞뒤에 공백이 있는 값: 2행 | 대소문자만 다른 값: 1묶음 (예: 'SEOUL' · 'Seoul')"
 
 async function closeProfile() {
   const close = page.getByRole('region', { name: '변화' }).getByRole('button', { name: '프로필 닫기' })
