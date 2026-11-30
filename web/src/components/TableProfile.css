@@ -1,0 +1,147 @@
+.table-profile {
+  padding: 10px 14px 16px;
+  font-size: 13px;
+}
+.profile-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+.profile-summary strong {
+  font-size: 15px;
+}
+.profile-keys {
+  margin: 0 0 10px;
+  color: var(--accent-soft);
+}
+.profile-note,
+.profile-more {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+}
+.profile-wait {
+  color: var(--text-muted);
+}
+.profile-error {
+  color: var(--danger, #e5484d);
+}
+.profile-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.profile-table th {
+  text-align: left;
+  font-family: var(--font-ui);
+  font-weight: 500;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--line);
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+.profile-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 5px 8px;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.profile-table td.num {
+  text-align: right;
+}
+.profile-table tr.open > td {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.profile-col {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+.profile-col[aria-expanded='true'] {
+  color: var(--accent-soft);
+  font-weight: 600;
+}
+.profile-key {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  font-family: var(--font-ui);
+  font-size: 11px;
+  color: var(--accent-soft);
+  border: 1px solid var(--accent);
+}
+.profile-bar {
+  display: inline-block;
+  width: 48px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 3px;
+  background: var(--line);
+  vertical-align: middle;
+  overflow: hidden;
+}
+.profile-bar > span {
+  display: block;
+  height: 100%;
+  min-width: 0;
+  background: var(--accent);
+}
+.null-bar > span {
+  background: var(--null);
+}
+.profile-detail td {
+  white-space: normal;
+  max-width: none;
+  padding: 8px 8px 10px 22px;
+}
+.profile-values {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(80px, max-content) 160px max-content;
+  gap: 4px 12px;
+  align-items: center;
+}
+.profile-values li {
+  display: contents;
+}
+.profile-values li > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
+.profile-values .profile-bar {
+  width: 160px;
+}
+.profile-values .null {
+  color: var(--null);
+}
+
+.profile-scroll {
+  overflow-x: auto;
+}
+/* 긴 값(소수 자릿수가 많은 평균 등)은 줄여 보이고, 마우스를 올리면 전체 값 */
+.profile-cell {
+  display: inline-block;
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+.profile-type {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+}

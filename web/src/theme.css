@@ -442,3 +442,37 @@ button:disabled {
   margin: 0;
   font-size: 13px;
 }
+
+/* 변화 창 머리글의 탭(변화 | 프로필 · 테이블). 프로필을 보는 동안 변화 캔버스는 숨기기만 한다 */
+.canvas-scroll[hidden] {
+  display: none;
+}
+.canvas-tabs {
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 0;
+}
+.canvas-tabs .tab {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  padding: 4px 10px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.canvas-tabs .tab.active {
+  border-bottom-color: var(--accent);
+}
+.tab-close {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 15px;
+  line-height: 1;
+}
+.tab-close:hover {
+  background: var(--surface-raised);
+}

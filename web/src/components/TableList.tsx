@@ -11,9 +11,11 @@ type Props = {
   error?: string | null
   onFile: (file: File) => void
   onSelect?: (table: string) => void
+  /** 펼친 테이블의 '프로필 보기' */
+  onProfile?: (table: string) => void
 }
 
-export default function TableList({ tables, groups, selected = null, error, onFile, onSelect }: Props) {
+export default function TableList({ tables, groups, selected = null, error, onFile, onSelect, onProfile }: Props) {
   const [open, setOpen] = useState<Set<string>>(new Set())
   const fileInput = useRef<HTMLInputElement>(null)
 
@@ -70,6 +72,13 @@ export default function TableList({ tables, groups, selected = null, error, onFi
                 <span className="muted">{c.type}</span>
               </li>
             ))}
+            {onProfile && (
+              <li>
+                <button className="profile-open" onClick={() => onProfile(name)}>
+                  프로필 보기
+                </button>
+              </li>
+            )}
           </ul>
         )}
       </li>

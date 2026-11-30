@@ -22,6 +22,15 @@ describe('TableList', () => {
     expect(screen.getByText('VARCHAR2(10)')).toBeInTheDocument()
   })
 
+  it('펼친 테이블에서 프로필을 열 수 있다', async () => {
+    const onProfile = vi.fn()
+    render(<TableList tables={tables} onFile={() => {}} onProfile={onProfile} />)
+    expect(screen.queryByRole('button', { name: '프로필 보기' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: /ORDERS/ }))
+    await userEvent.click(screen.getByRole('button', { name: '프로필 보기' }))
+    expect(onProfile).toHaveBeenCalledWith('ORDERS')
+  })
+
   it('explains how to add tables when empty', () => {
     render(<TableList tables={[]} onFile={() => {}} />)
     expect(screen.getByText('테이블이 없습니다. CSV를 끌어다 놓거나 CREATE TABLE로 만드세요')).toBeInTheDocument()

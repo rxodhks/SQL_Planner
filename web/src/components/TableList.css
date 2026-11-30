@@ -115,3 +115,16 @@
   color: var(--accent-soft);
   font-weight: 600;
 }
+
+.profile-open {
+  align-self: flex-start;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  padding: 3px 10px;
+  font-size: 12px;
+  color: var(--accent-soft);
+}
+.profile-open:hover {
+  background: var(--surface-raised);
+}
