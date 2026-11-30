@@ -33,6 +33,10 @@ public class ProfileService {
                     // 뒤에 올 수 있는 것은 자릿수·PRECISION뿐(INTEGER ARRAY 같은 것은 숫자가 아니다)
                     + "(\\s*\\([^)]*\\)|\\s+PRECISION)?$");
 
+    private static final Pattern TEXT = Pattern.compile(
+            "^(VARCHAR2|NVARCHAR2|VARCHAR|NVARCHAR|CHARACTER VARYING|NATIONAL CHARACTER VARYING|VARCHAR_IGNORECASE|TEXT|STRING)"
+                    + "(\\s*\\([^)]*\\))?$");
+
     public record Request(String table) {
     }
 
@@ -53,8 +57,15 @@ public class ProfileService {
     public record Value(Object value, long count) {
     }
 
-    /** groups: 서로 다른 값(NULL 포함)의 개수, rows: 전체 행 수 */
-    public record Values(String column, List<Value> values, long groups, long rows, long elapsedMs) {
+    /**
+     * 글자 컬럼 검사. padded: 앞이나 뒤에 공백이 있는 행 수(공백만 있는 값 포함).
+     * caseGroups: 대소문자만 다른 값이 둘 이상 있는 묶음 수, caseExample: 그런 첫 묶음의 가장 작은 값과 가장 큰 값(없으면 null).
+     */
+    public record TextChecks(long padded, long caseGroups, List<Object> caseExample) {
+    }
+
+    /** groups: 서로 다른 값(NULL 포함)의 개수, rows: 전체 행 수. text: 가변 길이 글자 컬럼일 때만(아니면 null) */
+    public record Values(String column, List<Value> values, long groups, long rows, TextChecks text, long elapsedMs) {
     }
 
     private final EngineManager manager;
@@ -135,7 +146,10 @@ public class ProfileService {
     }
 
     public Values values(ValuesRequest req) {
-        SqlEngine engine = manager.current();
+        return values(manager.current(), req);
+    }
+
+    Values values(SqlEngine engine, ValuesRequest req) {
         TableInfo table = SampleService.findTable(engine.listTables(), req == null ? null : req.table());
         String column = JdbcEngine.quote(SampleService.findColumn(table, req.column()));
         String from = JdbcEngine.quote(table.name());
@@ -144,7 +158,6 @@ public class ProfileService {
                 + from + " GROUP BY " + column + ") s ORDER BY n DESC, v ASC NULLS LAST FETCH FIRST " + TOP + " ROWS ONLY";
         long started = System.nanoTime();
         QueryResult r = engine.execute(sql, TOP, TIMEOUT_SECONDS);
-        long elapsed = (System.nanoTime() - started) / 1_000_000;
         List<Value> values = new ArrayList<>();
         long groups = 0;
         long rows = 0;
@@ -153,7 +166,31 @@ public class ProfileService {
             groups = number(row.get(2));
             rows = number(row.get(3));
         }
-        return new Values(SampleService.findColumn(table, req.column()), values, groups, rows, elapsed);
+        String name = SampleService.findColumn(table, req.column());
+        String type = table.columns().stream().filter(c -> c.name().equals(name)).findFirst().map(TableInfo.Column::type).orElse(null);
+        TextChecks text = text(type) ? textChecks(engine, from, column) : null;
+        long elapsed = (System.nanoTime() - started) / 1_000_000;
+        return new Values(name, values, groups, rows, text, elapsed);
+    }
+
+    /** 공백·대소문자 검사. 둘 다 DB가 전체 데이터로 센다 */
+    private static TextChecks textChecks(SqlEngine engine, String from, String c) {
+        // 공백만 있는 값은 TRIM하면 빈 글자(오라클·H2 오라클 모드는 NULL)가 되므로 그 경우도 센다
+        long padded = number(one(engine, "SELECT COUNT(*) FROM " + from + " WHERE " + c + " IS NOT NULL AND (TRIM(" + c + ") IS NULL OR "
+                + c + " <> TRIM(" + c + "))").get(0));
+        String sql = "SELECT lo, hi, COUNT(*) OVER () AS g FROM (SELECT UPPER(" + c + ") AS u, MIN(" + c + ") AS lo, MAX(" + c + ") AS hi FROM "
+                + from + " WHERE " + c + " IS NOT NULL GROUP BY UPPER(" + c + ") HAVING COUNT(DISTINCT " + c + ") > 1) s ORDER BY u FETCH FIRST 1 ROWS ONLY";
+        QueryResult r = engine.execute(sql, 1, TIMEOUT_SECONDS);
+        if (r.rows().isEmpty()) {
+            return new TextChecks(padded, 0, null);
+        }
+        List<Object> row = r.rows().get(0);
+        return new TextChecks(padded, number(row.get(2)), List.of(row.get(0), row.get(1)));
+    }
+
+    /** 공백·대소문자를 검사할 가변 길이 글자 컬럼. 고정 길이 CHAR는 원래 뒤를 공백으로 채우고, LOB은 비교할 수 없는 DB가 있다 */
+    static boolean text(String type) {
+        return type != null && TEXT.matcher(type.trim().toUpperCase(Locale.ROOT)).matches();
     }
 
     /** 이 컬럼의 집계: NULL 아닌 수, 서로 다른 값 수, 최솟값, 최댓값, 숫자면 평균 */

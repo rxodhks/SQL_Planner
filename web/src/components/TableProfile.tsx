@@ -6,6 +6,9 @@ type Load<T> = { status: 'loading' } | { status: 'ready'; data: T } | { status: 
 
 const count = (n: number) => n.toLocaleString('ko-KR')
 const show = (v: CellValue) => (v === null ? '' : String(v))
+/** 앞뒤 공백이 있으면 보이도록 따옴표로 감싼다 */
+const padded = (v: string) => (v !== v.trim() ? `'${v}'` : v)
+const quoted = (v: CellValue) => (v === null ? 'NULL' : `'${String(v)}'`)
 
 /** 비율. 0이 아닌데 아주 작으면 0%로 보이지 않게, 전체가 아닌데 100%로 보이지 않게 */
 function percent(part: number, total: number): string {
@@ -43,7 +46,7 @@ function TopValues({ table, column, version }: { table: string; column: string; 
   const load = useLoad<ProfileValues>(`${version}␟${table}␟${column}`, () => profileValues(table, column))
   if (!load || load.status === 'loading') return <p className="profile-wait">자주 나오는 값을 세는 중…</p>
   if (load.status === 'error') return <p className="profile-error">자주 나오는 값을 세지 못했습니다: {load.error}</p>
-  const { values, groups, rows } = load.data
+  const { values, groups, rows, text } = load.data
   const shown = values.reduce((s, v) => s + v.count, 0)
   return (
     <>
@@ -51,7 +54,7 @@ function TopValues({ table, column, version }: { table: string; column: string; 
         {values.map((v, i) => (
           <li key={i}>
             <span className={v.value === null ? 'null' : undefined} title={v.value === null ? 'NULL' : String(v.value)}>
-              {v.value === null ? 'NULL' : String(v.value)}
+              {v.value === null ? 'NULL' : typeof v.value === 'string' ? padded(v.value) : String(v.value)}
             </span>
             <span className="profile-bar" aria-hidden="true">
               <span style={{ width: `${rows ? (v.count / rows) * 100 : 0}%` }} />
@@ -66,6 +69,17 @@ function TopValues({ table, column, version }: { table: string; column: string; 
         <p className="profile-more">
           그 밖의 값 {count(groups - values.length)}가지 · {count(rows - shown)}행
         </p>
+      )}
+      {text && (
+        <ul className="profile-checks" aria-label={`${column} 값 검사`}>
+          <li className={text.padded > 0 ? 'warn' : undefined}>앞뒤에 공백이 있는 값: {text.padded > 0 ? `${count(text.padded)}행` : '없음'}</li>
+          <li className={text.caseGroups > 0 ? 'warn' : undefined}>
+            대소문자만 다른 값:{' '}
+            {text.caseGroups > 0
+              ? `${count(text.caseGroups)}묶음${text.caseExample ? ` (예: ${text.caseExample.map(quoted).join(' · ')})` : ''}`
+              : '없음'}
+          </li>
+        </ul>
       )}
     </>
   )

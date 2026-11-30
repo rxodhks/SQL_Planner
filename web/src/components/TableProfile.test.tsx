@@ -22,6 +22,7 @@ const values: api.ProfileValues = {
   rows: 1234567,
   groups: 4,
   elapsedMs: 21,
+  text: null,
   values: [
     { value: '서울', count: 800000 },
     { value: '부산', count: 300000 },
@@ -116,5 +117,37 @@ describe('TableProfile', () => {
     vi.mocked(api.profileTable).mockResolvedValue({ ...profile, committedOnly: true })
     render(<TableProfileView table="ORDERS" version={0} engine="DUCKDB" />)
     await within(region()).findByText(/커밋하지 않은 변경은 빼고 셌습니다/)
+  })
+
+  it('글자 컬럼은 앞뒤 공백 행 수와 대소문자만 다른 값 묶음을 알리고, 공백이 있는 값은 따옴표로 보여 준다', async () => {
+    vi.mocked(api.profileValues).mockResolvedValue({
+      ...values,
+      values: [{ value: 'Seoul', count: 2 }, { value: ' Busan', count: 1 }],
+      groups: 2,
+      text: { padded: 1, caseGroups: 3, caseExample: ['SEOUL', 'Seoul'] },
+    })
+    render(<TableProfileView table="ORDERS" version={0} engine="H2" />)
+    await within(region()).findByText(/1,234,567행/)
+    await userEvent.click(within(row('CITY')).getByRole('button', { name: 'CITY' }))
+    const list = await within(region()).findByRole('list', { name: 'CITY 자주 나오는 값' })
+    expect(within(list).getAllByRole('listitem')[1].textContent).toContain("' Busan'")
+    const checks = within(region()).getByRole('list', { name: 'CITY 값 검사' })
+    expect(within(checks).getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      '앞뒤에 공백이 있는 값: 1행',
+      "대소문자만 다른 값: 3묶음 (예: 'SEOUL' · 'Seoul')",
+    ])
+  })
+
+  it('문제가 없으면 없다고, 글자 컬럼이 아니면 검사 줄을 보이지 않는다', async () => {
+    vi.mocked(api.profileValues).mockResolvedValueOnce({ ...values, text: { padded: 0, caseGroups: 0, caseExample: null } })
+    render(<TableProfileView table="ORDERS" version={0} engine="H2" />)
+    await within(region()).findByText(/1,234,567행/)
+    await userEvent.click(within(row('CITY')).getByRole('button', { name: 'CITY' }))
+    const checks = await within(region()).findByRole('list', { name: 'CITY 값 검사' })
+    expect(checks.textContent).toContain('앞뒤에 공백이 있는 값: 없음')
+    expect(checks.textContent).toContain('대소문자만 다른 값: 없음')
+    await userEvent.click(within(row('ORDER_ID')).getByRole('button', { name: 'ORDER_ID' }))
+    await within(region()).findByRole('list', { name: 'ORDER_ID 자주 나오는 값' })
+    expect(within(region()).queryByRole('list', { name: 'ORDER_ID 값 검사' })).toBeNull()
   })
 })

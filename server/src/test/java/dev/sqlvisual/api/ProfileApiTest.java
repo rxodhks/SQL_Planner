@@ -151,4 +151,23 @@ class ProfileApiTest {
                 .andExpect(jsonPath("$.columns[0].key").value(false));
         sql("DROP TABLE \"Mixed\"");
     }
+
+    @Test
+    void textColumnsCountPaddedValuesAndCaseOnlyDifferences() throws Exception {
+        sql("CREATE TABLE P_TEXT(NAME VARCHAR2(10), CODE CHAR(5), N NUMBER)");
+        sql("INSERT INTO P_TEXT VALUES ('Seoul','A',1),('SEOUL','A',2),(' Busan','A',3),('Busan ','A',4),('busan','A',5),('Daegu','A',6),(NULL,'A',7)");
+        // 공백: ' Busan', 'Busan ' 두 행. 대소문자만 다른 묶음: SEOUL(Seoul·SEOUL), BUSAN(busan·Busan은 공백 때문에 다른 값이므로 busan 하나)
+        post("/api/profile/values", "{\"table\":\"P_TEXT\",\"column\":\"NAME\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.text.padded").value(2))
+                .andExpect(jsonPath("$.text.caseGroups").value(1))
+                .andExpect(jsonPath("$.text.caseExample", contains("SEOUL", "Seoul")));
+        // 고정 길이 CHAR는 원래 뒤를 공백으로 채우므로, 숫자는 글자가 아니므로 검사하지 않는다
+        post("/api/profile/values", "{\"table\":\"P_TEXT\",\"column\":\"CODE\"}")
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.text").value(nullValue()));
+        post("/api/profile/values", "{\"table\":\"P_TEXT\",\"column\":\"N\"}")
+                .andExpect(jsonPath("$.text").value(nullValue()));
+        sql("DROP TABLE P_TEXT");
+    }
 }

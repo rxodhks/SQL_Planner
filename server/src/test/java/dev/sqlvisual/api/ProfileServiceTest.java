@@ -76,4 +76,36 @@ class ProfileServiceTest {
             assertThat(ProfileService.numeric(t)).as(t).isFalse();
         }
     }
+
+    @Test
+    void onlyVariableLengthTextGetsTheSpaceAndCaseChecks() {
+        for (String t : new String[]{"VARCHAR2(10)", "NVARCHAR2(5)", "CHARACTER VARYING(10)", "VARCHAR", "TEXT", "VARCHAR_IGNORECASE(3)"}) {
+            assertThat(ProfileService.text(t)).as(t).isTrue();
+        }
+        for (String t : new String[]{"CHAR(5)", "CHARACTER(5)", "NCHAR(2)", "CLOB", "CHARACTER LARGE OBJECT(100)", "NUMBER", "DATE", "VARCHAR ARRAY"}) {
+            assertThat(ProfileService.text(t)).as(t).isFalse();
+        }
+    }
+
+    @Test
+    void textChecksAreExactCountsFromTheDb() {
+        h2.execute("CREATE TABLE t(name VARCHAR2(10), code CHAR(5))", 10);
+        h2.execute("INSERT INTO t VALUES ('Seoul','A'),('SEOUL','A'),(' Busan','A'),('Busan ','A'),('busan','A'),('   ','A'),(NULL,'A')", 10);
+        ProfileService svc = new ProfileService(null);
+        ProfileService.TextChecks text = svc.values(h2, new ProfileService.ValuesRequest("T", "NAME")).text();
+        // 공백만 있는 값('   ')도 앞뒤 공백이 있는 값이다
+        assertThat(text.padded()).isEqualTo(3);
+        assertThat(text.caseGroups()).isEqualTo(1);
+        assertThat(text.caseExample()).containsExactly("SEOUL", "Seoul");
+        assertThat(svc.values(h2, new ProfileService.ValuesRequest("T", "CODE")).text()).isNull();
+        assertThat(svc.values(h2, new ProfileService.ValuesRequest("P", "BODY")).text()).isNotNull();
+    }
+
+    @Test
+    void noCaseOnlyDifferencesMeansNoExample() {
+        ProfileService.TextChecks text = new ProfileService(null).values(h2, new ProfileService.ValuesRequest("P", "BODY")).text();
+        assertThat(text.padded()).isEqualTo(0);
+        assertThat(text.caseGroups()).isEqualTo(0);
+        assertThat(text.caseExample()).isNull();
+    }
 }
