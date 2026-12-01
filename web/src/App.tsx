@@ -33,6 +33,7 @@ import { derivedColumns, subqueriesToRun, useSamples, useSubqueries } from './li
 import { useEmptyDiagnosis } from './live/useDiagnosis'
 import { useRowTrace } from './live/useRowTrace'
 import TableProfileView from './components/TableProfile'
+import { formatSql } from './editor/format'
 
 export default function App() {
   const [session, setSessionState] = useState<SessionState>({ connected: false })
@@ -176,6 +177,20 @@ export default function App() {
       return
     }
     void startImport(file)
+  }
+
+  /** 정렬: 고른 부분이 있으면 그 부분만, 없으면 글 전체. 뜻이 바뀔 수 있으면 하지 않고 이유를 알린다 */
+  function formatEditor(from: number, to: number) {
+    const [start, end] = from === to ? [0, sqlText.length] : [Math.min(from, to), Math.max(from, to)]
+    const part = sqlText.slice(start, end)
+    if (!part.trim()) return
+    const r = formatSql(part, session.connected ? session.engine : undefined)
+    if ('error' in r) {
+      setStatus(r.error)
+      return
+    }
+    if (r.text !== part) editorRef.current?.replaceRange(start, end, r.text)
+    setStatus(null)
   }
 
   /** 실행 계획: 커서가 있는 문장(또는 고른 한 문장)을 실제로 실행해 DB가 쓴 계획을 받는다(데이터를 바꾸는 문장은 서버가 되돌린다). */
@@ -395,6 +410,18 @@ export default function App() {
                         </svg>
                         스크립트
                       </button>
+                      <button
+                        className="tool"
+                        title="정렬 (Shift+Alt+F): 고른 부분, 없으면 전체를 절마다 나눠 들여 씁니다"
+                        aria-label="정렬"
+                        aria-keyshortcuts="Shift+Alt+F"
+                        onClick={() => formatEditor(selection.from, selection.to)}
+                      >
+                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                          <path d="M1.5 2.5h9M3.5 5h7M3.5 7.5h7M1.5 10h9" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                        </svg>
+                        정렬
+                      </button>
                       <span className="tool-sep" aria-hidden="true" />
                       <button className="tool" title="커밋" disabled={!session.connected} onClick={() =>
                         act(async () => {
@@ -435,6 +462,7 @@ export default function App() {
                     value={sqlText}
                     onChange={setSqlText}
                     onRun={run}
+                    onFormat={formatEditor}
                     onSelectionChange={(from, to) => setSelection({ from, to })}
                     completion={() => (session.connected && tables ? { tables, relations, engine: session.engine } : null)}
                   />

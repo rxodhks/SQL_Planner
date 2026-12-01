@@ -30,6 +30,8 @@ export function runTarget(doc: string, from: number, to: number, script = false)
 export type SqlEditorHandle = {
   /** 내용을 한 번의 편집으로 바꾼다. onChange가 바로 불리고 Ctrl+Z로 되돌릴 수 있다. */
   replaceAll: (text: string) => void
+  /** from~to를 text로 한 번에 바꾸고 바꾼 부분을 고른다(Ctrl+Z로 되돌릴 수 있다). */
+  replaceRange: (from: number, to: number, text: string) => void
   /** line줄 column칸으로 커서를 옮긴다(둘 다 1부터). */
   goTo: (line: number, column: number) => void
 }
@@ -40,6 +42,8 @@ type Props = {
   onChange: (value: string) => void
   onRun: (target: RunTarget) => void
   onSelectionChange?: (from: number, to: number) => void
+  /** 정렬(Shift+Alt+F). 고른 부분이 있으면 from~to, 없으면 from === to */
+  onFormat?: (from: number, to: number) => void
   /** 자동완성에 쓸 지금 DB의 테이블·컬럼·관계. 부를 때마다 최신 값을 돌려준다. */
   completion?: () => CompletionData
 }
@@ -77,7 +81,7 @@ const highlight = HighlightStyle.define([
   { tag: t.operator, color: 'var(--text-soft)' },
 ])
 
-export default function SqlEditor({ ref, value, onChange, onRun, onSelectionChange, completion }: Props) {
+export default function SqlEditor({ ref, value, onChange, onRun, onSelectionChange, onFormat, completion }: Props) {
   const cmRef = useRef<ReactCodeMirrorRef>(null)
   useImperativeHandle(
     ref,
@@ -96,6 +100,17 @@ export default function SqlEditor({ ref, value, onChange, onRun, onSelectionChan
         })
         view.focus()
       },
+      replaceRange(from, to, text) {
+        const view = cmRef.current?.view
+        if (!view) return
+        view.dispatch({
+          changes: { from, to, insert: text },
+          selection: { anchor: from, head: from + text.length },
+          userEvent: 'input.format',
+          scrollIntoView: true,
+        })
+        view.focus()
+      },
       goTo(line, column) {
         const view = cmRef.current?.view
         if (!view) return
@@ -109,6 +124,8 @@ export default function SqlEditor({ ref, value, onChange, onRun, onSelectionChan
   )
   const onRunRef = useRef(onRun)
   onRunRef.current = onRun
+  const onFormatRef = useRef(onFormat)
+  onFormatRef.current = onFormat
   const onSelectionRef = useRef(onSelectionChange)
   onSelectionRef.current = onSelectionChange
   const completionRef = useRef(completion)
@@ -133,6 +150,16 @@ export default function SqlEditor({ ref, value, onChange, onRun, onSelectionChan
               const { from, to } = view.state.selection.main
               const target = runTarget(view.state.doc.toString(), from, to)
               if (target) onRunRef.current(target)
+              return true
+            },
+          },
+          {
+            // VS Code처럼 Shift+Alt+F는 정렬
+            key: 'Shift-Alt-f',
+            preventDefault: true,
+            run: (view) => {
+              const { from, to } = view.state.selection.main
+              onFormatRef.current?.(from, to)
               return true
             },
           },

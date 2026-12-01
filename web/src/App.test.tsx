@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from './api'
 import { EditorView } from '@codemirror/view'
+import { undo } from '@codemirror/commands'
 import App from './App'
 
 vi.mock('./api')
@@ -197,6 +198,35 @@ describe('App statements and scripts', () => {
   }
   const tools = () => within(screen.getByRole('toolbar', { name: '쿼리 실행' }))
   const ok = { columns: [], rows: [], truncated: false, updateCount: 0, elapsedMs: 1 }
+
+  const doc = () => EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!.state.doc.toString()
+
+  it('정렬: 글 전체를 절마다 나눠 들여 쓰고, Ctrl+Z로 되돌린다', async () => {
+    await connectedWith('select a, b from t where x=1')
+    await userEvent.click(tools().getByRole('button', { name: '정렬' }))
+    expect(doc()).toBe('select\n  a,\n  b\nfrom\n  t\nwhere\n  x = 1')
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    act(() => {
+      undo(view)
+    })
+    expect(doc()).toBe('select a, b from t where x=1')
+  })
+
+  it('정렬: 고른 부분만', async () => {
+    await connectedWith('select 1 from dual;\nselect a,b from t;')
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    act(() => view.dispatch({ selection: { anchor: 20, head: 37 } }))
+    await userEvent.click(tools().getByRole('button', { name: '정렬' }))
+    expect(doc()).toBe('select 1 from dual;\nselect\n  a,\n  b\nfrom\n  t;')
+  })
+
+  it('정렬: Shift+Alt+F, 읽지 못하는 글은 그대로 두고 이유를 알린다', async () => {
+    await connectedWith("select 'oops from dual")
+    act(() => screen.getByRole('textbox', { name: 'SQL 입력창' }).focus())
+    await userEvent.keyboard('{Shift>}{Alt>}f{/Alt}{/Shift}')
+    expect(doc()).toBe("select 'oops from dual")
+    expect(screen.getByRole('status').textContent).toMatch(/^정렬하지 않았습니다: /)
+  })
 
   it('runs only the statement at the cursor', async () => {
     vi.mocked(api.runQuery).mockResolvedValue(ok)
