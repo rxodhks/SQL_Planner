@@ -476,3 +476,72 @@ button:disabled {
 .tab-close:hover {
   background: var(--surface-raised);
 }
+
+/* 쿼리 탭: 탭마다 SQL과 결과를 따로 갖는다 */
+.query-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.query-tab {
+  display: inline-flex;
+  align-items: center;
+  border-bottom: 2px solid transparent;
+  flex: none;
+}
+.query-tab.active {
+  border-bottom-color: var(--accent);
+}
+.query-tab .tab {
+  border: 0;
+  background: transparent;
+  padding: 4px 8px;
+  font-size: 14px;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.query-tab.active .tab {
+  color: var(--text);
+}
+.query-tab .tab-close {
+  width: 18px;
+  height: 18px;
+  font-size: 13px;
+  opacity: 0.6;
+}
+.query-tab:hover .tab-close,
+.query-tab.active .tab-close {
+  opacity: 1;
+}
+.tab-add,
+.tab-reopen {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.tab-add:hover,
+.tab-reopen:hover {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+.tab-rename {
+  width: 120px;
+  font: inherit;
+  font-size: 14px;
+  padding: 2px 6px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--surface-editor);
+  color: var(--text);
+}

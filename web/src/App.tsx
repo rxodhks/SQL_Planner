@@ -34,6 +34,7 @@ import { useEmptyDiagnosis } from './live/useDiagnosis'
 import { useRowTrace } from './live/useRowTrace'
 import TableProfileView from './components/TableProfile'
 import { formatSql } from './editor/format'
+import { useQueryTabs } from './editor/useQueryTabs'
 
 export default function App() {
   const [session, setSessionState] = useState<SessionState>({ connected: false })
@@ -45,16 +46,22 @@ export default function App() {
   }, [])
   const [dialogOpen, setDialogOpen] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
-  const [sqlText, setSqlText] = useState('SELECT * FROM dual')
+  // 쿼리 탭: 탭마다 SQL과 결과를 따로 갖는다
+  const queryTabs = useQueryTabs('SELECT * FROM dual')
+  const { sql: sqlText, setSql: setSqlText, result, setResultIn } = queryTabs
+  /** 이름을 바꾸는 중인 탭 */
+  const [renaming, setRenaming] = useState<number | null>(null)
   const editorRef = useRef<SqlEditorHandle>(null)
   // 각 영역 크기: 경계선을 끌어 바꾸고, 더블클릭하면 기본 크기. 바꾼 크기는 다음에도 기억한다.
   const mainLayout = useSavedLayout('sqlp-main')
   const centerLayout = useSavedLayout('sqlp-center')
-  const [selection, setSelection] = useState({ from: 0, to: 0 })
-  const [result, setResult] = useState<ResultState>({ kind: 'idle' })
+  // 커서·고른 범위는 그 탭의 것만 쓴다(탭을 옮기면 입력창이 새로 열려 커서가 맨 앞)
+  const [picked, setPicked] = useState({ tab: queryTabs.activeId, from: 0, to: 0 })
+  const selection = picked.tab === queryTabs.activeId ? picked : { from: 0, to: 0 }
+  const setSelection = useCallback((r: { from: number; to: number }) => setPicked({ tab: queryTabs.activeId, ...r }), [queryTabs.activeId])
   /** 실행 전 확인 창. resolve(true)면 실행한다. */
   const [confirm, setConfirm] = useState<{ items: Risk[]; resolve: (run: boolean) => void } | null>(null)
-  const running = result.kind === 'running' || (result.kind === 'script' && result.running) || confirm !== null
+  const running = queryTabs.running || confirm !== null
   const [tables, setTables] = useState<TableInfo[] | null>(null)
   const [tablesError, setTablesError] = useState<string | null>(null)
   const [importState, setImportState] = useState<ImportState | null>(null)
@@ -196,6 +203,9 @@ export default function App() {
   /** 실행 계획: 커서가 있는 문장(또는 고른 한 문장)을 실제로 실행해 DB가 쓴 계획을 받는다(데이터를 바꾸는 문장은 서버가 되돌린다). */
   async function explain(target: RunTarget | null) {
     if (running || !target) return
+    // 결과는 실행을 시작한 탭에 넣는다(그사이 다른 탭으로 옮겨도)
+    const tabId = queryTabs.activeId
+    const setResult = (r: ResultState) => setResultIn(tabId, r)
     if (!session.connected) {
       setResult({ kind: 'error', message: '먼저 데이터베이스에 연결하세요' })
       return
@@ -225,6 +235,8 @@ export default function App() {
    */
   async function run(target: RunTarget | null) {
     if (running || !target) return
+    const tabId = queryTabs.activeId
+    const setResult = (r: ResultState) => setResultIn(tabId, r)
     if (!session.connected) {
       setResult({ kind: 'error', message: '먼저 데이터베이스에 연결하세요' })
       return
@@ -370,7 +382,61 @@ export default function App() {
                 <Panel id="editor" defaultSize={190} minSize={110} groupResizeBehavior="preserve-pixel-size">
                 <section className="editor-panel win" aria-label="SQL 입력">
                   <div className="editor-toolbar win-head">
-                    <span className="tab active">쿼리 1</span>
+                    <div className="query-tabs" role="tablist" aria-label="쿼리 탭">
+                      {queryTabs.tabs.map((t) =>
+                        renaming === t.id ? (
+                          <input
+                            key={t.id}
+                            className="tab-rename"
+                            aria-label="탭 이름"
+                            defaultValue={t.title}
+                            autoFocus
+                            onFocus={(e) => e.currentTarget.select()}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                queryTabs.rename(t.id, e.currentTarget.value)
+                                setRenaming(null)
+                              } else if (e.key === 'Escape') setRenaming(null)
+                            }}
+                            onBlur={(e) => {
+                              queryTabs.rename(t.id, e.currentTarget.value)
+                              setRenaming(null)
+                            }}
+                          />
+                        ) : (
+                          <span key={t.id} className={t.id === queryTabs.activeId ? 'query-tab active' : 'query-tab'}>
+                            <button
+                              role="tab"
+                              className="tab"
+                              aria-selected={t.id === queryTabs.activeId}
+                              title="두 번 누르면 이름을 바꿉니다"
+                              onClick={() => queryTabs.select(t.id)}
+                              onDoubleClick={() => setRenaming(t.id)}
+                            >
+                              {t.title}
+                            </button>
+                            {queryTabs.tabs.length > 1 && (
+                              <button
+                                className="tab-close"
+                                aria-label={`${t.title} 탭 닫기`}
+                                disabled={t.result.kind === 'running' || (t.result.kind === 'script' && t.result.running)}
+                                onClick={() => queryTabs.close(t.id)}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </span>
+                        ),
+                      )}
+                      <button className="tab-add" aria-label="새 쿼리 탭" title="새 쿼리 탭" onClick={queryTabs.add}>
+                        +
+                      </button>
+                      {queryTabs.closed && (
+                        <button className="tab-reopen" aria-label="닫은 탭 다시 열기" title={`닫은 탭 다시 열기: ${queryTabs.closed.title}`} onClick={queryTabs.reopen}>
+                          ↺
+                        </button>
+                      )}
+                    </div>
                     <div className="run-tools" role="toolbar" aria-label="쿼리 실행">
                       <button
                         className="tool tool-run"
@@ -458,6 +524,7 @@ export default function App() {
                     </span>
                   </div>
                   <SqlEditor
+                    key={queryTabs.activeId}
                     ref={editorRef}
                     value={sqlText}
                     onChange={setSqlText}

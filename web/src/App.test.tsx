@@ -228,6 +228,42 @@ describe('App statements and scripts', () => {
     expect(screen.getByRole('status').textContent).toMatch(/^정렬하지 않았습니다: /)
   })
 
+  const tabs = () => within(screen.getByRole('tablist', { name: '쿼리 탭' }))
+
+  it('탭: 새 탭은 빈 입력창, 탭을 오가면 각자의 SQL과 결과가 돌아온다', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue({ columns: ['N'], rows: [[1]], truncated: false, updateCount: -1, elapsedMs: 1 })
+    await connectedWith('SELECT 1 AS n FROM dual')
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    expect(await screen.findByRole('columnheader', { name: 'N' })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '새 쿼리 탭' }))
+    expect(tabs().getByRole('tab', { name: '쿼리 2' })).toHaveAttribute('aria-selected', 'true')
+    expect(doc()).toBe('')
+    expect(screen.getByText('쿼리를 실행하면 결과가 여기에 표시됩니다')).toBeInTheDocument()
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    act(() => view.dispatch({ changes: { from: 0, insert: 'SELECT 2 FROM dual' }, userEvent: 'input.type' }))
+    await userEvent.click(tabs().getByRole('tab', { name: '쿼리 1' }))
+    expect(doc()).toBe('SELECT 1 AS n FROM dual')
+    expect(screen.getByRole('columnheader', { name: 'N' })).toBeInTheDocument()
+    await userEvent.click(tabs().getByRole('tab', { name: '쿼리 2' }))
+    expect(doc()).toBe('SELECT 2 FROM dual')
+  })
+
+  it('탭: 닫고 다시 열기, 두 번 눌러 이름 바꾸기', async () => {
+    await connectedWith('SELECT 1 FROM dual')
+    expect(tabs().queryByRole('button', { name: '쿼리 1 탭 닫기' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '새 쿼리 탭' }))
+    await userEvent.click(tabs().getByRole('button', { name: '쿼리 2 탭 닫기' }))
+    expect(tabs().queryByRole('tab', { name: '쿼리 2' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '닫은 탭 다시 열기' }))
+    expect(tabs().getByRole('tab', { name: '쿼리 2' })).toHaveAttribute('aria-selected', 'true')
+    await userEvent.dblClick(tabs().getByRole('tab', { name: '쿼리 2' }))
+    // 이름 칸이 열리면 글이 모두 골라져 있어 바로 입력하면 바뀐다
+    // (userEvent.type은 먼저 누르는데, jsdom은 모든 요소 크기가 0이라 크기 조절 손잡이가 눌린 것으로 잡혀 초점을 가져간다)
+    expect(screen.getByRole('textbox', { name: '탭 이름' })).toHaveFocus()
+    await userEvent.keyboard('매출 집계{Enter}')
+    expect(tabs().getByRole('tab', { name: '매출 집계' })).toBeInTheDocument()
+  })
+
   it('runs only the statement at the cursor', async () => {
     vi.mocked(api.runQuery).mockResolvedValue(ok)
     await connectedWith('SELECT 1 FROM dual;\nSELECT 2 FROM dual;')
