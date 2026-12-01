@@ -556,3 +556,19 @@ export type ProfileValues = {
 }
 export const profileTable = (table: string) => call<TableProfile>('/api/profile', 'POST', { table })
 export const profileValues = (table: string, column: string) => call<ProfileValues>('/api/profile/values', 'POST', { table, column })
+
+/** 결과 비교의 다른 행: 그 행이 기준·비교 결과에 몇 번 있는지 */
+export type CompareDiff = { values: CellValue[]; base: number; other: number }
+/** DB가 전체 행으로 센 두 결과의 비교. 행 순서는 보지 않고 같은 행이 몇 번 있는지까지 센다. 컬럼은 순서로 맞춘다 */
+export type Comparison = {
+  columns: string[]
+  otherColumns: string[]
+  baseRows: number
+  otherRows: number
+  same: number
+  differentGroups: number
+  rows: CompareDiff[]
+  truncated: boolean
+  elapsedMs: number
+}
+export const compareResults = (base: string, other: string) => call<Comparison>('/api/compare', 'POST', { base, other })

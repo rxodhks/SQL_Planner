@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { queryCount, queryPage } from '../api'
-import type { CellValue, CompileError, Plan, QueryResult } from '../api'
+import type { CellValue, Comparison, CompileError, Plan, QueryResult } from '../api'
 import { failedToCompile } from '../script'
+import CompareView from './CompareView'
 import PlanView from './PlanView'
 import './ResultGrid.css'
 
 /** 문장 하나를 실행한 결과. sourceLine은 컴파일 오류 1번 줄이 입력창의 몇 번째 줄인지. */
 export type StepOutcome =
-  | { kind: 'done'; result: QueryResult; sourceLine?: number | null }
+  | { kind: 'done'; result: QueryResult; sourceLine?: number | null; sql?: string }
   | { kind: 'error'; message: string; output?: string[] | null }
   | { kind: 'note'; note: string }
 
@@ -17,10 +18,13 @@ export type ResultState =
   | { kind: 'idle' }
   | { kind: 'running' }
   | { kind: 'error'; message: string; output?: string[] | null }
-  | { kind: 'done'; result: QueryResult; sourceLine?: number | null }
+  /** sql: 이 결과를 낸 문장. 결과 비교에 쓴다 */
+  | { kind: 'done'; result: QueryResult; sourceLine?: number | null; sql?: string }
   | { kind: 'note'; note: string }
   /** 여러 문장을 차례로 실행한 기록. total은 실행하려던 문장 수. */
   | { kind: 'script'; steps: Step[]; running: boolean; total: number }
+  /** 두 조회 결과의 비교(DB가 전체 행으로) */
+  | { kind: 'compare'; comparison: Comparison; baseTitle: string; otherTitle: string }
   /** 실행 계획(실행하지 않았다) */
   | { kind: 'plan'; plan: Plan; sql: string }
 
@@ -362,6 +366,9 @@ export default function ResultGrid({ state, onJump }: { state: ResultState; onJu
   }
   if (state.kind === 'plan') {
     return <PlanView plan={state.plan} sql={state.sql} />
+  }
+  if (state.kind === 'compare') {
+    return <CompareView comparison={state.comparison} baseTitle={state.baseTitle} otherTitle={state.otherTitle} />
   }
   if (state.kind === 'error') {
     return (

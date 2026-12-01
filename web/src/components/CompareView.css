@@ -1,0 +1,69 @@
+.compare-view {
+  padding: 8px 12px 12px;
+  font-size: 13px;
+  overflow: auto;
+}
+.compare-verdict {
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+.compare-verdict.same {
+  color: var(--accent-soft);
+}
+.compare-verdict.differ {
+  color: var(--warn, #f5a524);
+}
+.compare-counts {
+  margin: 0;
+}
+.compare-note {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+}
+.only-base-text {
+  color: #f28b82;
+}
+.only-other-text {
+  color: #81c995;
+}
+.compare-scroll {
+  margin-top: 8px;
+  overflow-x: auto;
+}
+.compare-table {
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.compare-table th {
+  text-align: left;
+  font-family: var(--font-ui);
+  font-weight: 500;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--line);
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+.compare-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 4px 10px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.compare-table .num {
+  text-align: right;
+}
+.compare-table td.null {
+  color: var(--null);
+}
+.compare-table tr.only-base td {
+  background: rgb(242 139 130 / 0.1);
+}
+.compare-table tr.only-other td {
+  background: rgb(129 201 149 / 0.1);
+}
+.compare-table tr.count-differs td {
+  background: rgb(245 165 36 / 0.1);
+}

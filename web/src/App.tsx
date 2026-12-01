@@ -9,6 +9,7 @@ import {
   rollback,
   runQuery,
   explainSql,
+  compareResults,
   type Relation,
   type SessionState,
   type TableInfo,
@@ -49,6 +50,8 @@ export default function App() {
   // 쿼리 탭: 탭마다 SQL과 결과를 따로 갖는다
   const queryTabs = useQueryTabs('SELECT * FROM dual')
   const { sql: sqlText, setSql: setSqlText, result, setResultIn } = queryTabs
+  /** 결과 비교의 기준: 그 결과를 낸 문장과 탭 이름 */
+  const [baseline, setBaseline] = useState<{ sql: string; title: string } | null>(null)
   /** 이름을 바꾸는 중인 탭 */
   const [renaming, setRenaming] = useState<number | null>(null)
   const editorRef = useRef<SqlEditorHandle>(null)
@@ -186,6 +189,24 @@ export default function App() {
     void startImport(file)
   }
 
+  /** 지금 탭의 결과가 조회 결과면 그 문장(비교 기준으로 두거나 기준과 비교할 수 있다) */
+  const comparable = result.kind === 'done' && result.result.columns.length > 0 && result.sql ? result.sql : null
+  const activeTitle = queryTabs.tabs.find((t) => t.id === queryTabs.activeId)?.title ?? ''
+
+  /** 기준 결과와 지금 탭의 결과를 DB가 전체 행으로 비교한다. 비교 결과는 지금 탭에 보인다 */
+  async function compareWithBaseline() {
+    if (!baseline || !comparable || running) return
+    const tabId = queryTabs.activeId
+    const otherTitle = activeTitle
+    setResultIn(tabId, { kind: 'running' })
+    try {
+      const comparison = await compareResults(baseline.sql, comparable)
+      setResultIn(tabId, { kind: 'compare', comparison, baseTitle: baseline.title, otherTitle })
+    } catch (e) {
+      setResultIn(tabId, { kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
   /** 정렬: 고른 부분이 있으면 그 부분만, 없으면 글 전체. 뜻이 바뀔 수 있으면 하지 않고 이유를 알린다 */
   function formatEditor(from: number, to: number) {
     const [start, end] = from === to ? [0, sqlText.length] : [Math.min(from, to), Math.max(from, to)]
@@ -265,7 +286,7 @@ export default function App() {
       try {
         const result = await runQuery(job.sql)
         setCommittedOnly(!!result.canvasCommittedOnly)
-        return { kind: 'done', result, sourceLine: sourceLine(p) }
+        return { kind: 'done', result, sourceLine: sourceLine(p), sql: job.sql }
       } catch (e) {
         // DuckDB는 오류로 트랜잭션이 취소될 수 있다: 변화 칸이 어떤 데이터를 보는지 세션에 다시 묻는다
         getSession()
@@ -277,7 +298,7 @@ export default function App() {
     if (pieces.length === 1) {
       setResult({ kind: 'running' })
       const o = await once(pieces[0])
-      setResult(o.kind === 'done' ? { kind: 'done', result: o.result, sourceLine: o.sourceLine } : o)
+      setResult(o.kind === 'done' ? { kind: 'done', result: o.result, sourceLine: o.sourceLine, sql: o.sql } : o)
       if (o.kind === 'done' && o.result.columns.length === 0) void refreshTables()
       return
     }
@@ -584,8 +605,28 @@ export default function App() {
                 <Separator className="resize-handle" aria-label="결과 높이 조절" />
                 <Panel id="result" defaultSize={196} minSize={90} groupResizeBehavior="preserve-pixel-size">
                 <section className="result-panel win" aria-label="결과">
-                  <div className="panel-tabs win-head">
+                  <div className="panel-tabs win-head result-head">
                     <span className="tab active">결과</span>
+                    <div className="compare-tools" role="toolbar" aria-label="결과 비교">
+                      {baseline && (
+                        <span className="baseline" title={baseline.sql}>
+                          기준: {baseline.title}
+                          <button className="tab-close" aria-label="비교 기준 지우기" onClick={() => setBaseline(null)}>
+                            ×
+                          </button>
+                        </span>
+                      )}
+                      {comparable && (!baseline || baseline.sql !== comparable) && (
+                        <button className="tool" title="이 결과를 비교 기준으로 둡니다. 다른 결과를 낸 뒤 '기준과 비교'를 누르세요" onClick={() => setBaseline({ sql: comparable, title: activeTitle })}>
+                          비교 기준으로
+                        </button>
+                      )}
+                      {comparable && baseline && baseline.sql !== comparable && (
+                        <button className="tool" title="DB가 두 결과를 전체 행으로 비교합니다(행 순서는 보지 않음)" disabled={running} onClick={compareWithBaseline}>
+                          기준과 비교
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <ResultGrid state={result} onJump={(line, col) => editorRef.current?.goTo(line, col)} />
                 </section>

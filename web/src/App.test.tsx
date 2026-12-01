@@ -264,6 +264,50 @@ describe('App statements and scripts', () => {
     expect(tabs().getByRole('tab', { name: '매출 집계' })).toBeInTheDocument()
   })
 
+  it('결과 비교: 한 결과를 기준으로 두고, 다른 탭의 결과를 DB로 비교한다', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue({ columns: ['ID'], rows: [[1]], truncated: false, updateCount: -1, elapsedMs: 1 })
+    vi.mocked(api.compareResults).mockResolvedValue({
+      columns: ['ID'],
+      otherColumns: ['ID'],
+      baseRows: 3,
+      otherRows: 3,
+      same: 3,
+      differentGroups: 0,
+      rows: [],
+      truncated: false,
+      elapsedMs: 4,
+    })
+    await connectedWith('SELECT id FROM t')
+    const panel = () => within(screen.getByRole('region', { name: '결과' }))
+    expect(panel().queryByRole('button', { name: '비교 기준으로' })).toBeNull()
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    await panel().findByRole('columnheader', { name: 'ID' })
+    await userEvent.click(panel().getByRole('button', { name: '비교 기준으로' }))
+    expect(panel().getByText('기준: 쿼리 1')).toBeInTheDocument()
+    // 기준 결과 자체와는 비교하지 않는다
+    expect(panel().queryByRole('button', { name: '기준과 비교' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '새 쿼리 탭' }))
+    const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
+    act(() => view.dispatch({ changes: { from: 0, insert: 'SELECT id FROM t ORDER BY id DESC' }, userEvent: 'input.type' }))
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    await panel().findByRole('columnheader', { name: 'ID' })
+    await userEvent.click(panel().getByRole('button', { name: '기준과 비교' }))
+    expect(api.compareResults).toHaveBeenCalledWith('SELECT id FROM t', 'SELECT id FROM t ORDER BY id DESC')
+    expect(await panel().findByText('두 결과가 같습니다')).toBeInTheDocument()
+    expect(panel().getByText(/기준\(쿼리 1\) 3행 · 비교\(쿼리 2\) 3행/)).toBeInTheDocument()
+    await userEvent.click(panel().getByRole('button', { name: '비교 기준 지우기' }))
+    expect(panel().queryByText('기준: 쿼리 1')).toBeNull()
+  })
+
+  it('결과 비교: 데이터를 바꾼 결과(행이 없는 결과)는 기준으로 둘 수 없다', async () => {
+    vi.mocked(api.runQuery).mockResolvedValueOnce(ok)
+    await connectedWith('DELETE FROM t WHERE 1 = 0')
+    const panel = () => within(screen.getByRole('region', { name: '결과' }))
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    await panel().findByText('실행되었습니다')
+    expect(panel().queryByRole('button', { name: '비교 기준으로' })).toBeNull()
+  })
+
   it('runs only the statement at the cursor', async () => {
     vi.mocked(api.runQuery).mockResolvedValue(ok)
     await connectedWith('SELECT 1 FROM dual;\nSELECT 2 FROM dual;')
@@ -609,14 +653,19 @@ describe('App: 큰 테이블을 나눠 계산하기', () => {
     vi.mocked(api.listTables).mockResolvedValue([{ name: 'T', columns: [{ name: 'A', type: 'NUMBER' }] }])
     vi.mocked(api.listRelations).mockResolvedValue([])
     vi.mocked(api.sampleTable).mockResolvedValue({ table: 'T', columns: ['A'], rows: [[1]] })
-    let answer!: () => void
+    // 묻는 대로 쌓아 두고, 테스트가 정한 때에 모두 답한다(언제 묻는지는 화면이 정한다)
+    const waiting: (() => void)[] = []
     vi.mocked(api.sampleSubquery).mockImplementation(
-      (sql) => new Promise((r) => (answer = () => r({ columns: ['A'], rows: [[1]], total: sql.includes('2') ? 2 : 1 }))),
+      (sql) => new Promise((r) => waiting.push(() => r({ columns: ['A'], rows: [[1]], total: sql.includes('2') ? 2 : 1 }))),
     )
+    const answerAll = () => act(async () => waiting.splice(0).forEach((answer) => answer()))
     render(<App />)
-    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
     const region = screen.getByRole('region', { name: '변화' })
+    // 연결 전에는 받을 것이 없다
     expect(region).toHaveAttribute('aria-busy', 'false')
+    await within(screen.getByRole('banner')).findByText('내장 H2 · 오라클식')
+    // 테이블 목록이 와야 변화 칸이 T를 알아보고 값을 묻는다(늦게 오면 묻지 않아 busy가 되지 않는다)
+    await within(screen.getByRole('region', { name: '테이블' })).findByRole('button', { name: /^T$/ })
     const view = EditorView.findFromDOM(screen.getByLabelText('SQL 입력창'))!
     const type = (sql: string) =>
       act(() => {
@@ -624,9 +673,9 @@ describe('App: 큰 테이블을 나눠 계산하기', () => {
       })
     type('SELECT a FROM t')
     expect(region).toHaveAttribute('aria-busy', 'true')
-    await waitFor(() => expect(api.sampleSubquery).toHaveBeenCalled(), { timeout: 3000 })
+    await waitFor(() => expect(waiting.length).toBeGreaterThan(0), { timeout: 3000 })
     expect(region).toHaveAttribute('aria-busy', 'true')
-    await act(async () => answer())
+    await answerAll()
     await waitFor(() => expect(region).toHaveAttribute('aria-busy', 'false'))
     // 인라인 뷰처럼 먼저 따로 실행하는 서브쿼리를 기다리는 동안에도 true
     type('SELECT * FROM (SELECT a FROM t WHERE a < 2) v')

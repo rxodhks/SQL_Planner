@@ -419,6 +419,24 @@ await check('H2: 테이블 프로필 — 전체 데이터로 센 NULL·서로 �
   })
 })
 
+await check('H2: SQL 정렬 — 절마다 줄을 나눠 들여 쓰고, 문자열은 그대로', async () => {
+  await setSql("select id, city from pf where city = 'a  b' and id=1")
+  await tools.getByRole('button', { name: '정렬' }).click()
+  const text = await editor.innerText()
+  expect(text === "select\n  id,\n  city\nfrom\n  pf\nwhere\n  city = 'a  b'\n  and id = 1", JSON.stringify(text))
+})
+
+await check('H2: 쿼리 탭 — 탭마다 SQL을 따로, 결과 비교는 DB가 전체 행을 순서와 상관없이', async () => {
+  const text = await compareQueries('SELECT city FROM pf ORDER BY id', 'SELECT city FROM pf WHERE id <> 1 ORDER BY id DESC')
+  expect(text.includes('두 결과가 다릅니다') && text.includes('기준(쿼리 1) 4행 · 비교(쿼리 2) 3행 · 같은 행 3행') && text.includes('기준에만 1행') && text.includes('비교에만 0행'), text)
+  // Seoul은 기준에 2번, 비교에 1번
+  expect(/Seoul 2 1/.test(text), text)
+  // 새 탭을 닫으면 처음 탭의 SQL이 그대로 돌아온다
+  expect((await editor.innerText()) === 'SELECT city FROM pf ORDER BY id', await editor.innerText())
+  const same = await compareQueries('SELECT id, city FROM pf', 'SELECT id, city FROM pf ORDER BY city DESC')
+  expect(same.includes('두 결과가 같습니다') && same.includes('같은 행 4행'), same)
+})
+
 await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT JOIN → 테이블 → ON → INNER)', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   const typeMore = async (text) => {
@@ -935,6 +953,28 @@ async function profileTextChecks(table, column) {
   return lines.join(' | ')
 }
 
+/** 결과 비교: base를 실행해 기준으로 두고, 새 탭에서 other를 실행해 DB로 비교한 글을 돌려준다. 끝나면 기준을 지우고 새 탭을 닫는다 */
+async function compareQueries(base, other) {
+  const panel = page.getByRole('region', { name: '결과' })
+  await run(base)
+  await panel.getByRole('button', { name: '비교 기준으로' }).click()
+  await page.getByRole('button', { name: '새 쿼리 탭' }).click()
+  try {
+    await run(other)
+    await panel.getByRole('button', { name: '기준과 비교' }).click()
+    const view = panel.getByRole('region', { name: '결과 비교' })
+    const error = panel.locator('.result-error')
+    await Promise.race([view.waitFor({ timeout: 60000 }), error.waitFor({ timeout: 60000 })])
+    if (await error.count()) return `오류: ${await error.innerText()}`
+    return (await view.innerText()).replace(/\s+/g, ' ')
+  } finally {
+    const clear = panel.getByRole('button', { name: '비교 기준 지우기' })
+    if (await clear.count()) await clear.click()
+    const close = page.getByRole('tablist', { name: '쿼리 탭' }).getByRole('button', { name: /쿼리 \d+ 탭 닫기/ }).last()
+    if ((await page.getByRole('tablist', { name: '쿼리 탭' }).getByRole('tab').count()) > 1) await close.click()
+  }
+}
+
 async function closeProfile() {
   const close = page.getByRole('region', { name: '변화' }).getByRole('button', { name: '프로필 닫기' })
   if (await close.count()) await close.click()
@@ -1215,6 +1255,11 @@ await check('DuckDB: 테이블 프로필 — DuckDB가 전체 데이터로 센 �
   })
 })
 
+await check('DuckDB: 결과 비교 — 화면에 보이는 1,000행이 아니라 10만 행 전체를 DuckDB가 비교', async () => {
+  const text = await compareQueries('SELECT grp FROM pf', 'SELECT grp FROM pf WHERE id > 10')
+  expect(text.includes('기준(쿼리 1) 100,000행 · 비교(쿼리 2) 99,990행 · 같은 행 99,990행') && text.includes('기준에만 10행'), text)
+})
+
 await check('올바른 계정으로 오라클 연결', async () => {
   await switchEngine(/^오라클/, async (d) => {
     await d.getByLabel('서비스 이름').fill(SERVICE)
@@ -1318,6 +1363,18 @@ await check('오라클: 테이블 프로필 — 빈 문자열은 NULL, CLOB의 �
     expect(found === TEXT_CHECKS, found)
     await run('DROP TABLE pt PURGE')
   })
+})
+
+await check('오라클: 결과 비교 — WITH·같은 이름 두 컬럼도, 컬럼은 순서로 맞추고 이름이 다르면 알림', async () => {
+  const text = await compareQueries(
+    'WITH o AS (SELECT customer_id FROM orders) SELECT customer_id, customer_id FROM o ORDER BY 1',
+    'SELECT customer_id, customer_id AS c2 FROM orders WHERE order_id <> 1001',
+  )
+  expect(text.includes('두 결과가 다릅니다') && text.includes('기준에만 1행') && text.includes('비교에만 0행'), text)
+  expect(text.includes('C01 C01 2 1'), text)
+  expect(text.includes('컬럼 이름이 다릅니다(CUSTOMER_ID → C2)'), text)
+  const refused = await compareQueries('SELECT customer_id FROM orders', 'SELECT customer_id, name FROM customers')
+  expect(refused.includes('열 개수가 다릅니다(기준 1개, 비교 2개)'), refused)
 })
 
 await check('오라클: 자동완성 — 오라클 테이블의 컬럼', async () => {
