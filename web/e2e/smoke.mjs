@@ -47,7 +47,7 @@ const header = page.getByRole('banner')
 const tools = page.getByRole('toolbar', { name: '쿼리 실행' })
 /** 프로필 공백·대소문자 검사 E2E가 세 DB에서 똑같이 기대하는 줄 */
 const TEXT_CHECKS = "앞뒤에 공백이 있는 값: 2행 | 대소문자만 다른 값: 1묶음 (예: 'SEOUL' · 'Seoul')"
-const resultPanel = page.getByRole('region', { name: '결과' })
+const resultPanel = page.getByRole('region', { name: '결과', exact: true })
 const editor = page.locator('.cm-content')
 const shot = (name) => page.screenshot({ path: `${SHOT_DIR}/${name}.png` })
 
@@ -75,7 +75,7 @@ async function completionLabels() {
 /** 실행 계획 버튼을 누르고 결과 칸의 실제 실행 계획(요약, 표의 줄들, 원문)을 돌려준다 */
 async function planOf() {
   await tools.getByRole('button', { name: '실행 계획' }).click()
-  const view = page.getByRole('region', { name: '결과' }).getByRole('region', { name: '실행 계획' })
+  const view = page.getByRole('region', { name: '결과', exact: true }).getByRole('region', { name: '실행 계획' })
   await view.getByRole('status').waitFor({ timeout: 60000 })
   return {
     view,
@@ -955,7 +955,7 @@ async function profileTextChecks(table, column) {
 
 /** 결과 비교: base를 실행해 기준으로 두고, 새 탭에서 other를 실행해 DB로 비교한 글을 돌려준다. 끝나면 기준을 지우고 새 탭을 닫는다 */
 async function compareQueries(base, other) {
-  const panel = page.getByRole('region', { name: '결과' })
+  const panel = page.getByRole('region', { name: '결과', exact: true })
   await run(base)
   await panel.getByRole('button', { name: '비교 기준으로' }).click()
   await page.getByRole('button', { name: '새 쿼리 탭' }).click()
@@ -1663,7 +1663,7 @@ await check('오라클: 실제 실행 계획 — 권한이 없으면 필요한 �
   const sql = "SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id WHERE c.customer_id = 'C01'"
   await setSql(sql)
   await tools.getByRole('button', { name: '실행 계획' }).click()
-  const panel = page.getByRole('region', { name: '결과' })
+  const panel = page.getByRole('region', { name: '결과', exact: true })
   await panel.getByText(/GRANT ALTER SESSION, SELECT_CATALOG_ROLE TO PLANNER/i).waitFor({ timeout: 30000 })
   // 관리자 계정으로 권한을 주고, 다시 앱 계정으로 연결한다
   await switchEngine(/^오라클/, async (d) => {
