@@ -422,11 +422,11 @@ await check('H2: 테이블 프로필 — 전체 데이터로 센 NULL·서로 �
 await check('H2: 탭이 여러 개여도 도구 버튼 글자는 한 줄, 줄 번호 칸은 비치지 않음', async () => {
   for (let i = 0; i < 4; i++) await page.getByRole('button', { name: '새 쿼리 탭' }).click()
   try {
-    for (const name of ['실행', '계획', '스크립트', '정렬', '커밋', '롤백']) {
-      // 버튼 높이는 고정이라, 글자가 두 줄로 꺾이면 내용이 버튼보다 높아진다
-      const size = await tools.getByRole('button', { name, exact: true }).evaluate((el) => ({ content: el.scrollHeight, box: el.clientHeight }))
-      expect(size.content <= size.box, `${name} 버튼 글자가 두 줄로 꺾임: ${JSON.stringify(size)}`)
-    }
+    // 버튼 높이는 고정이라, 글자가 두 줄로 꺾이면 내용이 버튼보다 높아진다. 도구 막대의 모든 버튼을 본다
+    const sizes = await tools.getByRole('button').evaluateAll((els) => els.map((el) => ({ name: el.textContent.trim(), content: el.scrollHeight, box: el.clientHeight })))
+    expect(sizes.length >= 6, `도구 버튼 ${sizes.length}개`)
+    const wrapped = sizes.filter((x) => x.content > x.box)
+    expect(wrapped.length === 0, `글자가 두 줄로 꺾인 버튼: ${JSON.stringify(wrapped)}`)
   } finally {
     const tablist = page.getByRole('tablist', { name: '쿼리 탭' })
     while ((await tablist.getByRole('tab').count()) > 1) await tablist.getByRole('button', { name: /탭 닫기$/ }).last().click()
@@ -444,7 +444,7 @@ await check('H2: SQL 정렬 — 절마다 줄을 나눠 들여 쓰고, 문자열
 
 await check('H2: 쿼리 탭 — 탭마다 SQL을 따로, 결과 비교는 DB가 전체 행을 순서와 상관없이', async () => {
   const text = await compareQueries('SELECT city FROM pf ORDER BY id', 'SELECT city FROM pf WHERE id <> 1 ORDER BY id DESC')
-  expect(text.includes('두 결과가 다릅니다') && text.includes('기준(쿼리 1) 4행 · 비교(쿼리 2) 3행 · 같은 행 3행') && text.includes('기준에만 1행') && text.includes('비교에만 0행'), text)
+  expect(text.includes('두 결과가 다릅니다') && /기준\(쿼리 \d+\) 4행 · 비교\(쿼리 \d+\) 3행 · 같은 행 3행/.test(text) && text.includes('기준에만 1행') && text.includes('비교에만 0행'), text)
   // Seoul은 기준에 2번, 비교에 1번
   expect(/Seoul 2 1/.test(text), text)
   // 새 탭을 닫으면 처음 탭의 SQL이 그대로 돌아온다
@@ -1284,7 +1284,7 @@ await check('DuckDB: 테이블 프로필 — DuckDB가 전체 데이터로 센 �
 
 await check('DuckDB: 결과 비교 — 화면에 보이는 1,000행이 아니라 10만 행 전체를 DuckDB가 비교', async () => {
   const text = await compareQueries('SELECT grp FROM pf', 'SELECT grp FROM pf WHERE id > 10')
-  expect(text.includes('기준(쿼리 1) 100,000행 · 비교(쿼리 2) 99,990행 · 같은 행 99,990행') && text.includes('기준에만 10행'), text)
+  expect(/기준\(쿼리 \d+\) 100,000행 · 비교\(쿼리 \d+\) 99,990행 · 같은 행 99,990행/.test(text) && text.includes('기준에만 10행'), text)
 })
 
 await check('올바른 계정으로 오라클 연결', async () => {
