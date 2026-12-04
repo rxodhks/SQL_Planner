@@ -67,3 +67,18 @@
 .compare-table tr.count-differs td {
   background: rgb(245 165 36 / 0.1);
 }
+/* 결과 창(넘치면 감춤) 안에서 비교 내용만 스크롤 */
+.compare-view {
+  flex: 1;
+  min-height: 0;
+}
+/* 아래로 스크롤해도 컬럼 이름은 위에 붙어 있게(가로 스크롤은 비교 내용 전체가 한다) */
+.compare-scroll {
+  overflow-x: visible;
+}
+.compare-table th {
+  position: sticky;
+  top: -8px;
+  background: var(--surface);
+  z-index: 1;
+}

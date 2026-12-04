@@ -568,3 +568,22 @@ button:disabled {
   border-radius: 10px;
   color: var(--text-soft);
 }
+
+/* 탭이 늘어도 도구 버튼 글자는 한 줄: 탭 줄이 줄어들어 가로로 스크롤되고, 안내 글은 말줄임 */
+.run-tools {
+  flex: none;
+}
+.run-tools .tool {
+  flex: none;
+  white-space: nowrap;
+}
+.editor-toolbar .query-tabs {
+  flex: 0 1 auto;
+}
+.editor-hint {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

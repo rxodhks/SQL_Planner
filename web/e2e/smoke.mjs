@@ -419,6 +419,22 @@ await check('H2: 테이블 프로필 — 전체 데이터로 센 NULL·서로 �
   })
 })
 
+await check('H2: 탭이 여러 개여도 도구 버튼 글자는 한 줄, 줄 번호 칸은 비치지 않음', async () => {
+  for (let i = 0; i < 4; i++) await page.getByRole('button', { name: '새 쿼리 탭' }).click()
+  try {
+    for (const name of ['실행', '계획', '스크립트', '정렬', '커밋', '롤백']) {
+      // 버튼 높이는 고정이라, 글자가 두 줄로 꺾이면 내용이 버튼보다 높아진다
+      const size = await tools.getByRole('button', { name, exact: true }).evaluate((el) => ({ content: el.scrollHeight, box: el.clientHeight }))
+      expect(size.content <= size.box, `${name} 버튼 글자가 두 줄로 꺾임: ${JSON.stringify(size)}`)
+    }
+  } finally {
+    const tablist = page.getByRole('tablist', { name: '쿼리 탭' })
+    while ((await tablist.getByRole('tab').count()) > 1) await tablist.getByRole('button', { name: /탭 닫기$/ }).last().click()
+  }
+  const gutter = await page.locator('.cm-gutters').evaluate((el) => getComputedStyle(el).backgroundColor)
+  expect(!/rgba\(0, 0, 0, 0\)|transparent/.test(gutter), `줄 번호 칸 바탕이 투명: ${gutter}`)
+})
+
 await check('H2: SQL 정렬 — 절마다 줄을 나눠 들여 쓰고, 문자열은 그대로', async () => {
   await setSql("select id, city from pf where city = 'a  b' and id=1")
   await tools.getByRole('button', { name: '정렬' }).click()
@@ -966,7 +982,18 @@ async function compareQueries(base, other) {
     const error = panel.locator('.result-error')
     await Promise.race([view.waitFor({ timeout: 60000 }), error.waitFor({ timeout: 60000 })])
     if (await error.count()) return `오류: ${await error.innerText()}`
-    return (await view.innerText()).replace(/\s+/g, ' ')
+    const text = (await view.innerText()).replace(/\s+/g, ' ')
+    // 결과 창은 넘치면 감추므로, 다른 행 표의 맨 아래 행까지 스크롤해 볼 수 있어야 하고 컬럼 이름은 위에 붙어 있어야 한다
+    const table = view.getByRole('table', { name: '다른 행' })
+    if (await table.count()) {
+      const last = table.locator('tbody tr').last()
+      await last.scrollIntoViewIfNeeded()
+      const box = await last.boundingBox()
+      const area = await page.getByRole('region', { name: '결과', exact: true }).boundingBox()
+      expect(box && area && box.y >= area.y && box.y + box.height <= area.y + area.height + 1, `다른 행 표의 마지막 행이 결과 창 밖: ${JSON.stringify({ box, area })}`)
+      expect(await table.locator('th').first().isVisible(), '스크롤한 뒤 컬럼 이름이 보이지 않음')
+    }
+    return text
   } finally {
     const clear = panel.getByRole('button', { name: '비교 기준 지우기' })
     if (await clear.count()) await clear.click()

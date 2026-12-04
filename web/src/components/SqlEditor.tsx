@@ -53,7 +53,8 @@ const editorTheme = EditorView.theme(
     '&': { height: '100%', backgroundColor: 'transparent', color: 'var(--text)', fontSize: '13px' },
     '.cm-scroller': { fontFamily: 'var(--font-mono)', lineHeight: '24px' },
     '.cm-content': { caretColor: 'var(--text)' },
-    '.cm-gutters': { backgroundColor: 'transparent', color: 'var(--text-muted)', border: 'none' },
+    // 가로로 스크롤한 글이 줄 번호 밑으로 비쳐 보이지 않게, 입력창과 같은 바탕을 깐다
+    '.cm-gutters': { backgroundColor: 'var(--surface-editor)', color: 'var(--text-muted)', border: 'none' },
     '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'rgb(255 255 255 / 0.03)' },
     '&.cm-focused': { outline: 'none' },
     '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': {
