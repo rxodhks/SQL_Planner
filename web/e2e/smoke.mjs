@@ -1598,7 +1598,8 @@ async function rehearseText(sql) {
 }
 async function scalar(sql) {
   await run(sql)
-  return (await resultPanel.locator('tbody tr').first().locator('td').first().innerText()).trim()
+  // 첫 칸은 행 번호이므로 값 칸을 읽는다
+  return (await resultPanel.locator('tbody tr').first().locator('td:not(.rownum)').first().innerText()).trim()
 }
 
 await check('오라클: 되돌리며 미리보기 — 부르는 프로시저 안의 COMMIT·자율 트랜잭션·DDL도 남기지 않음, 실제 실행은 그대로', async () => {
