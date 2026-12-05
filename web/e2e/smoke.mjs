@@ -1583,6 +1583,32 @@ await check('오라클: CONNECT BY·(+) 조인·PERCENT도 최종 결과 표로,
   await sqlError(canvas, 'SELECT nope_column FROM orders', /ORA-00904/)
 })
 
+await check('PL/SQL: 치환 변수(&이름) — 실행할 때 값을 묻고 바꿔 오라클에 보냄(같은 이름 두 번이면 두 번)', async () => {
+  // 사용자가 보낸 블록 그대로: 전에는 & 그대로 보내 PLS-00103
+  await setSql('DECLARE\n  v_num1 NUMBER := &숫자입력;\n  v_num2 NUMBER := &숫자입력;\n  v_sum NUMBER;\nBEGIN\n  v_sum := v_num1 + v_num2;\n  DBMS_OUTPUT.PUT_LINE(v_sum);\nEND;')
+  const canvas = page.getByRole('region', { name: '변화' })
+  await canvas.getByText(/치환 변수\(&숫자입력\)는 실행할 때 값을 묻습니다/).waitFor({ timeout: 15000 })
+  const response = waitQuery()
+  await tools.getByRole('button', { name: '실행', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '치환 변수 입력' })
+  await dialog.waitFor({ timeout: 10000 })
+  await dialog.getByRole('textbox', { name: '숫자입력 (1번째)' }).fill('3')
+  await dialog.getByRole('textbox', { name: '숫자입력 (2번째)' }).fill('5')
+  await dialog.getByRole('button', { name: '실행' }).click()
+  await response
+  const out = await resultPanel.getByRole('region', { name: 'DBMS_OUTPUT 출력' }).locator('pre').innerText()
+  expect(out === '8', JSON.stringify(out))
+  // DEFINE 값은 묻지 않고, SET DEFINE OFF 뒤의 &는 글자 그대로
+  const script = waitQuery()
+  await setSql("DEFINE 이름 = '오라클'\nSELECT '&이름' AS v FROM dual;\nSET DEFINE OFF\nSELECT 'A&B' AS w FROM dual;\nSET DEFINE ON")
+  await tools.getByRole('button', { name: '스크립트 실행' }).click()
+  await script
+  await page.waitForTimeout(1500)
+  expect(!(await dialog.isVisible()), '정의된 값인데 값을 물음')
+  const text = (await resultPanel.innerText()).replace(/\s+/g, ' ')
+  expect(text.includes('오라클') && text.includes('A&B'), text)
+})
+
 await check('PL/SQL: 익명 블록의 DBMS_OUTPUT 출력이 결과 아래에 보임', async () => {
   const text = await run("BEGIN\n  FOR i IN 1..3 LOOP\n    DBMS_OUTPUT.PUT_LINE('줄 ' || i);\n  END LOOP;\nEND;")
   const out = await resultPanel.getByRole('region', { name: 'DBMS_OUTPUT 출력' }).locator('pre').innerText()
