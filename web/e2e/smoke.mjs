@@ -419,16 +419,29 @@ await check('H2: 테이블 프로필 — 전체 데이터로 센 NULL·서로 �
   })
 })
 
-await check('H2: 탭이 여러 개여도 도구 버튼 글자는 한 줄, 줄 번호 칸은 비치지 않음', async () => {
-  for (let i = 0; i < 4; i++) await page.getByRole('button', { name: '새 쿼리 탭' }).click()
+await check('H2: 탭은 탭 줄에만, 기능 버튼은 그 아래 같은 자리 — 탭이 많아도 밀리지 않고 글자도 한 줄', async () => {
+  const tablist = page.getByRole('tablist', { name: '쿼리 탭' })
+  const runButton = tools.getByRole('button', { name: '실행', exact: true })
+  const before = await runButton.boundingBox()
+  for (let i = 0; i < 12; i++) await page.getByRole('button', { name: '새 쿼리 탭' }).click()
   try {
+    const after = await runButton.boundingBox()
+    expect(before && after && before.x === after.x && before.y === after.y, `탭을 늘리자 실행 버튼이 움직임: ${JSON.stringify({ before, after })}`)
+    const tabsBox = await tablist.boundingBox()
+    const toolsBox = await tools.boundingBox()
+    expect(tabsBox && toolsBox && toolsBox.y >= tabsBox.y + tabsBox.height, `기능 버튼 줄이 탭 줄 아래가 아님: ${JSON.stringify({ tabsBox, toolsBox })}`)
+    // 탭이 많아도 +와 방금 연 탭은 보인다(탭만 가로로 스크롤)
+    const panel = await page.getByRole('region', { name: 'SQL 입력' }).boundingBox()
+    const plus = await page.getByRole('button', { name: '새 쿼리 탭' }).boundingBox()
+    expect(plus && panel && plus.x + plus.width <= panel.x + panel.width, `+ 버튼이 입력창 밖으로 밀림: ${JSON.stringify({ plus, panel })}`)
+    const active = await tablist.getByRole('tab', { selected: true }).boundingBox()
+    expect(active && tabsBox && active.x >= tabsBox.x - 1 && active.x + active.width <= tabsBox.x + tabsBox.width + 1, `방금 연 탭이 보이지 않음: ${JSON.stringify({ active, tabsBox })}`)
     // 버튼 높이는 고정이라, 글자가 두 줄로 꺾이면 내용이 버튼보다 높아진다. 도구 막대의 모든 버튼을 본다
     const sizes = await tools.getByRole('button').evaluateAll((els) => els.map((el) => ({ name: el.textContent.trim(), content: el.scrollHeight, box: el.clientHeight })))
     expect(sizes.length >= 6, `도구 버튼 ${sizes.length}개`)
     const wrapped = sizes.filter((x) => x.content > x.box)
     expect(wrapped.length === 0, `글자가 두 줄로 꺾인 버튼: ${JSON.stringify(wrapped)}`)
   } finally {
-    const tablist = page.getByRole('tablist', { name: '쿼리 탭' })
     while ((await tablist.getByRole('tab').count()) > 1) await tablist.getByRole('button', { name: /탭 닫기$/ }).last().click()
   }
   const gutter = await page.locator('.cm-gutters').evaluate((el) => getComputedStyle(el).backgroundColor)

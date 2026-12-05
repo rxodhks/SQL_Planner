@@ -290,7 +290,20 @@ button:disabled {
   display: flex;
   align-items: center;
   gap: 16px;
-  margin: -4px 0 8px;
+  margin: 6px 0 8px;
+}
+
+/* 탭 줄: 탭은 탭끼리. 많으면 탭만 가로로 스크롤되고, +·↺는 오른쪽 끝에 그대로 */
+.editor-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  margin: -4px 0 0;
+  border-bottom: 1px solid var(--line);
+}
+.editor-tabs .query-tabs {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .run-tools {
@@ -576,9 +589,6 @@ button:disabled {
 .run-tools .tool {
   flex: none;
   white-space: nowrap;
-}
-.editor-toolbar .query-tabs {
-  flex: 0 1 auto;
 }
 .editor-hint {
   flex: 0 1 auto;

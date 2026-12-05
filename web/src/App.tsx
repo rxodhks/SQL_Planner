@@ -50,6 +50,10 @@ export default function App() {
   // 쿼리 탭: 탭마다 SQL과 결과를 따로 갖는다
   const queryTabs = useQueryTabs('SELECT * FROM dual')
   const { sql: sqlText, setSql: setSqlText, result, setResultIn } = queryTabs
+  // 탭이 많아 가로로 스크롤될 때, 새로 열거나 고른 탭이 보이게 한다
+  useEffect(() => {
+    document.querySelector('.query-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [queryTabs.activeId])
   /** 결과 비교의 기준: 그 결과를 낸 문장과 탭 이름 */
   const [baseline, setBaseline] = useState<{ sql: string; title: string } | null>(null)
   /** 이름을 바꾸는 중인 탭 */
@@ -400,10 +404,19 @@ export default function App() {
           <Panel id="center" minSize={420}>
             <main className="center">
               <Group id="sqlp-center" orientation="vertical" {...centerLayout}>
-                <Panel id="editor" defaultSize={190} minSize={110} groupResizeBehavior="preserve-pixel-size">
+                <Panel id="editor" defaultSize={220} minSize={140} groupResizeBehavior="preserve-pixel-size">
                 <section className="editor-panel win" aria-label="SQL 입력">
-                  <div className="editor-toolbar win-head">
-                    <div className="query-tabs" role="tablist" aria-label="쿼리 탭">
+                  {/* 1줄: 탭만(많으면 가로로 스크롤). 2줄: 기능 버튼(탭을 바꿔도 같은 자리) */}
+                  <div className="editor-tabs win-head">
+                    <div
+                      className="query-tabs"
+                      role="tablist"
+                      aria-label="쿼리 탭"
+                      onWheel={(e) => {
+                        // 일반 마우스 휠(세로)로도 넘친 탭을 옆으로 넘긴다. 가로 휠(트랙패드)은 브라우저에 맡긴다
+                        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY
+                      }}
+                    >
                       {queryTabs.tabs.map((t) =>
                         renaming === t.id ? (
                           <input
@@ -449,15 +462,17 @@ export default function App() {
                           </span>
                         ),
                       )}
-                      <button className="tab-add" aria-label="새 쿼리 탭" title="새 쿼리 탭" onClick={queryTabs.add}>
-                        +
-                      </button>
-                      {queryTabs.closed && (
-                        <button className="tab-reopen" aria-label="닫은 탭 다시 열기" title={`닫은 탭 다시 열기: ${queryTabs.closed.title}`} onClick={queryTabs.reopen}>
-                          ↺
-                        </button>
-                      )}
                     </div>
+                    <button className="tab-add" aria-label="새 쿼리 탭" title="새 쿼리 탭" onClick={queryTabs.add}>
+                      +
+                    </button>
+                    {queryTabs.closed && (
+                      <button className="tab-reopen" aria-label="닫은 탭 다시 열기" title={`닫은 탭 다시 열기: ${queryTabs.closed.title}`} onClick={queryTabs.reopen}>
+                        ↺
+                      </button>
+                    )}
+                  </div>
+                  <div className="editor-toolbar">
                     <div className="run-tools" role="toolbar" aria-label="쿼리 실행">
                       <button
                         className="tool tool-run"

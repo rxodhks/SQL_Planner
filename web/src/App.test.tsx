@@ -248,6 +248,31 @@ describe('App statements and scripts', () => {
     expect(doc()).toBe('SELECT 2 FROM dual')
   })
 
+  it('탭: 탭 줄과 기능 버튼 줄은 따로(탭이 늘어도 버튼이 밀리지 않게)', async () => {
+    await connectedWith('SELECT 1 FROM dual')
+    const tablist = screen.getByRole('tablist', { name: '쿼리 탭' })
+    const toolbar = screen.getByRole('toolbar', { name: '쿼리 실행' })
+    const tabRow = tablist.parentElement!
+    expect(tabRow.contains(toolbar)).toBe(false)
+    // +와 다시 열기는 탭과 함께 스크롤되지 않게 탭 목록 밖(탭 줄 오른쪽 끝)에 있다
+    expect(tablist.contains(screen.getByRole('button', { name: '새 쿼리 탭' }))).toBe(false)
+    expect(tabRow.contains(screen.getByRole('button', { name: '새 쿼리 탭' }))).toBe(true)
+    // 탭 줄이 기능 버튼 줄보다 먼저 온다
+    expect(tabRow.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('탭: 탭이 넘치면 마우스 휠(세로)로도 탭 줄을 옆으로 넘긴다', async () => {
+    await connectedWith('SELECT 1 FROM dual')
+    const tablist = screen.getByRole('tablist', { name: '쿼리 탭' })
+    fireEvent.wheel(tablist, { deltaY: 120 })
+    expect(tablist.scrollLeft).toBe(120)
+    fireEvent.wheel(tablist, { deltaY: -50 })
+    expect(tablist.scrollLeft).toBe(70)
+    // 가로 휠(트랙패드)은 브라우저에 맡긴다
+    fireEvent.wheel(tablist, { deltaX: 30, deltaY: 0 })
+    expect(tablist.scrollLeft).toBe(70)
+  })
+
   it('탭: 닫고 다시 열기, 두 번 눌러 이름 바꾸기', async () => {
     await connectedWith('SELECT 1 FROM dual')
     expect(tabs().queryByRole('button', { name: '쿼리 1 탭 닫기' })).toBeNull()
