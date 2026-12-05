@@ -1588,6 +1588,10 @@ async function rehearseText(sql) {
   const canvas = page.getByRole('region', { name: '변화' })
   await setSql(sql)
   await canvas.getByRole('button', { name: '되돌리며 미리보기' }).click()
+  // PL/SQL 블록은 실제로 실행한다는 확인을 한 번 거친다
+  const confirm = canvas.getByRole('group', { name: '되돌리며 미리보기 확인' })
+  await confirm.waitFor({ timeout: 5000 }).catch(() => {})
+  if (await confirm.isVisible()) await confirm.getByRole('button', { name: '실행하고 되돌리기' }).click()
   const done = canvas.getByText(/실제로 실행해 본 결과\(모두 되돌렸습니다\)|되돌리며 미리보기 오류/)
   await done.first().waitFor({ timeout: 30000 })
   return (await canvas.innerText()).replace(/\s+/g, ' ')

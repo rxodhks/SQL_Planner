@@ -672,7 +672,7 @@ function Rehearse({ shape, statement, plsql, tables }: { shape: QueryShape; stat
       </div>
       {state.kind === 'confirm' && (
         <div className="rehearse-confirm" role="group" aria-label="되돌리며 미리보기 확인">
-          <p className="live-error">PL/SQL 블록·프로시저를 실제로 실행합니다. 부른 프로시저 안에서 COMMIT하거나 시퀀스 값(NEXTVAL)을 쓰면 그 부분은 되돌려지지 않습니다</p>
+          <p className="live-error">PL/SQL 블록·프로시저를 실제로 실행한 뒤 되돌립니다. 부른 프로그램이 COMMIT·ROLLBACK을 하려 하면 오라클이 막고 미리보기를 멈춥니다(남는 것 없음). 시퀀스 값(NEXTVAL)은 되돌려지지 않습니다</p>
           <button type="button" onClick={run}>
             실행하고 되돌리기
           </button>
