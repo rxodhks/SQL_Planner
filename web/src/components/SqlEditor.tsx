@@ -1,3 +1,4 @@
+import { acceptCompletion } from '@codemirror/autocomplete'
 import { PLSQL, sql } from '@codemirror/lang-sql'
 import { type CompletionData, sqlCompletions } from '../completion'
 import { pieceAt } from '../script'
@@ -145,6 +146,11 @@ export default function SqlEditor({ ref, value, onChange, onRun, onSelectionChan
       EditorView.contentAttributes.of({ 'aria-label': 'SQL 입력창' }),
       Prec.highest(
         keymap.of([
+          {
+            // 자동완성 목록이 떠 있으면 Tab은 고른 항목을 넣는다. 목록이 없으면 false를 돌려 원래대로 들여쓴다
+            key: 'Tab',
+            run: acceptCompletion,
+          },
           {
             key: 'Mod-Enter',
             run: (view) => {
