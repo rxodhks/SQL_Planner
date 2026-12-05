@@ -1713,7 +1713,7 @@ describe('ChangeCanvas: 되돌리며 미리보기 (나)', () => {
     draw({ state: 'other', keyword: 'BEGIN' }, 'BEGIN UPDATE customers SET name = 1; proc_x; END;')
     await userEvent.click(screen.getByRole('button', { name: '되돌리며 미리보기' }))
     expect(api.rehearse).not.toHaveBeenCalled()
-    expect(screen.getByText(/부른 프로시저 안에서 COMMIT하거나 시퀀스 값\(NEXTVAL\)을 쓰면 그 부분은 되돌려지지 않습니다/)).toBeInTheDocument()
+    expect(screen.getByText(/부른 프로그램이 COMMIT·ROLLBACK을 하려 하면 오라클이 막고 미리보기를 멈춥니다\(남는 것 없음\)\. 시퀀스 값\(NEXTVAL\)은 되돌려지지 않습니다/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '실행하고 되돌리기' }))
     expect(api.rehearse).toHaveBeenCalledWith('BEGIN UPDATE customers SET name = 1; proc_x; END;', ['CUSTOMERS'])
   })

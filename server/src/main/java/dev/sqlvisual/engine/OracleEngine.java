@@ -225,4 +225,127 @@ public class OracleEngine extends JdbcEngine {
                 + "V$DIAG_INFO·V$DIAG_TRACE_FILE_CONTENTS를 읽을 수 있어야 합니다. 관리자 계정(SYSTEM 등)으로 "
                 + "GRANT ALTER SESSION, SELECT_CATALOG_ROLE TO " + user + "; 를 실행한 뒤 다시 연결하세요";
     }
+
+    // ── 되돌리며 미리보기: 부르는 프로그램의 커밋을 오라클이 막게 하고, 그 프로그램·트리거가 바꿀 수 있는 테이블도 지켜본다 ──
+
+    @Override
+    protected void guardCommits(Connection c, boolean on) throws SQLException {
+        try (Statement st = c.createStatement()) {
+            st.execute(on ? "ALTER SESSION DISABLE COMMIT IN PROCEDURE" : "ALTER SESSION ENABLE COMMIT IN PROCEDURE");
+        }
+    }
+
+    @Override
+    protected String commitBlocked(String message) {
+        if (message == null || !message.contains("ORA-00034")) {
+            return null;
+        }
+        return "미리보기를 멈췄습니다: 이 블록이 부르는 프로그램 안에서 COMMIT 또는 ROLLBACK을 하려 해서 오라클이 막았습니다(ORA-00034). "
+                + "커밋되면 되돌릴 수 없기 때문이며, 바뀐 것은 모두 되돌렸습니다. 실행 버튼으로 실제로 실행하면 그 프로그램이 커밋합니다";
+    }
+
+    /** 글에서 이름처럼 보이는 낱말(문자열·따옴표 이름·주석은 빼고, 대문자로). PKG.PROC면 PKG와 PROC 둘 다 */
+    static java.util.Set<String> words(String sql) {
+        String code = sql.replaceAll("'(?:[^']|'')*'", " ")
+                .replaceAll("\"[^\"]*\"", " ")
+                .replaceAll("--[^\\n]*", " ")
+                .replaceAll("/\\*[\\s\\S]*?\\*/", " ");
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("[\\p{L}_][\\p{L}\\p{N}_$#]*").matcher(code);
+        while (m.find()) {
+            out.add(m.group().toUpperCase(java.util.Locale.ROOT));
+        }
+        return out;
+    }
+
+    @Override
+    protected java.util.Set<String> watchAlso(Connection c, String sql, List<String> named) throws SQLException {
+        String schema;
+        try (Statement st = c.createStatement(); java.sql.ResultSet rs = st.executeQuery("SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual")) {
+            rs.next();
+            schema = rs.getString(1);
+        }
+        // 글에 나온 이름 가운데 이 스키마의 프로그램(프로시저·함수·패키지·타입)
+        java.util.Deque<String[]> todo = new java.util.ArrayDeque<>();
+        java.util.Set<String> seenPrograms = new java.util.HashSet<>();
+        List<String> names = new ArrayList<>(words(sql));
+        for (int from = 0; from < names.size(); from += 500) {
+            List<String> part = names.subList(from, Math.min(names.size(), from + 500));
+            String marks = String.join(",", java.util.Collections.nCopies(part.size(), "?"));
+            try (java.sql.PreparedStatement ps = c.prepareStatement("SELECT object_type, object_name FROM all_objects WHERE owner = ? "
+                    + "AND object_type IN ('PROCEDURE','FUNCTION','PACKAGE','PACKAGE BODY','TYPE','TYPE BODY') AND object_name IN (" + marks + ")")) {
+                ps.setString(1, schema);
+                for (int i = 0; i < part.size(); i++) {
+                    ps.setString(i + 2, part.get(i));
+                }
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String[] p = {rs.getString(1), rs.getString(2)};
+                        if (seenPrograms.add(p[0] + " " + p[1])) {
+                            todo.add(p);
+                        }
+                    }
+                }
+            }
+        }
+        java.util.Set<String> tables = new java.util.LinkedHashSet<>();
+        java.util.Deque<String> tableTodo = new java.util.ArrayDeque<>();
+        for (String n : named) {
+            tables.add(n);
+            tableTodo.add(n);
+        }
+        // 프로그램 → 그것이 쓰는 테이블·다른 프로그램, 테이블 → 그 위의 트리거. 새로 나오는 것이 없을 때까지(많아도 500개까지)
+        int budget = 500;
+        while ((!todo.isEmpty() || !tableTodo.isEmpty()) && budget-- > 0) {
+            if (!tableTodo.isEmpty()) {
+                String table = tableTodo.poll();
+                try (java.sql.PreparedStatement ps = c.prepareStatement(
+                        "SELECT trigger_name FROM all_triggers WHERE table_owner = ? AND table_name = ? AND status = 'ENABLED'")) {
+                    ps.setString(1, schema);
+                    ps.setString(2, table);
+                    try (java.sql.ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            String[] p = {"TRIGGER", rs.getString(1)};
+                            if (seenPrograms.add(p[0] + " " + p[1])) {
+                                todo.add(p);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            String[] program = todo.poll();
+            try (java.sql.PreparedStatement ps = c.prepareStatement("SELECT referenced_type, referenced_name FROM all_dependencies "
+                    + "WHERE owner = ? AND type = ? AND name = ? AND referenced_owner = ?")) {
+                ps.setString(1, schema);
+                ps.setString(2, program[0]);
+                ps.setString(3, program[1]);
+                ps.setString(4, schema);
+                try (java.sql.ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        String type = rs.getString(1);
+                        String name = rs.getString(2);
+                        if ("TABLE".equals(type)) {
+                            if (tables.add(name)) {
+                                tableTodo.add(name);
+                            }
+                        } else if (List.of("PROCEDURE", "FUNCTION", "TRIGGER", "TYPE", "TYPE BODY", "VIEW").contains(type)) {
+                            if (seenPrograms.add(type + " " + name)) {
+                                todo.add(new String[]{type, name});
+                            }
+                        } else if ("PACKAGE".equals(type)) {
+                            // 패키지 명세에 기대면 몸체도 본다(실제로 일하는 곳)
+                            for (String t : List.of("PACKAGE", "PACKAGE BODY")) {
+                                if (seenPrograms.add(t + " " + name)) {
+                                    todo.add(new String[]{t, name});
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        tables.removeAll(named);
+        return tables;
+    }
 }

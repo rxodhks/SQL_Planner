@@ -718,6 +718,21 @@ public abstract class JdbcEngine implements SqlEngine {
                 }
             });
         }
+        // 글에 이름이 없어도 부르는 프로그램·트리거가 바꿀 수 있는 테이블(DB가 아는 의존 관계로). 바뀐 것만 보여 준다
+        List<String> also = new ArrayList<>();
+        try {
+            for (String t : watchAlso(c, sql, names)) {
+                known.stream().filter(k -> k.name().equals(t)).findFirst().ifPresent(k -> {
+                    if (!names.contains(k.name()) && !also.contains(k.name())) {
+                        also.add(k.name());
+                    }
+                });
+            }
+        } catch (SQLException e) {
+            // 의존 관계를 못 읽으면(권한 등) 글에 있는 테이블만 지켜본다
+        }
+        List<String> watched = new ArrayList<>(names);
+        watched.addAll(also);
         closePaged();
         boolean wasUncommitted = uncommitted;
         // 세이브포인트가 없으면(DuckDB) 트랜잭션 전체를 되돌린다. 그때는 커밋하지 않은 변경이 없어야 한다.
@@ -734,11 +749,17 @@ public abstract class JdbcEngine implements SqlEngine {
         QueryResult r;
         Map<String, Snapshot> after = new java.util.LinkedHashMap<>();
         try {
-            for (String n : names) {
+            for (String n : watched) {
                 before.put(n, snapshot(c, n, cap));
             }
-            r = execute(stripTrailingSemicolon(sql), 0, 0);
-            for (String n : names) {
+            // 부르는 프로그램이 몰래 커밋하지 못하게 DB 스스로 막는다(오라클). 미리보기 동안만, 끝나면 반드시 되돌린다
+            guardCommits(c, true);
+            try {
+                r = execute(stripTrailingSemicolon(sql), 0, 0);
+            } finally {
+                guardCommits(c, false);
+            }
+            for (String n : watched) {
                 after.put(n, snapshot(c, n, cap));
             }
         } catch (SQLException e) {
@@ -748,7 +769,8 @@ public abstract class JdbcEngine implements SqlEngine {
         } catch (RuntimeException e) {
             undo(c, sp);
             uncommitted = wasUncommitted;
-            throw e;
+            String blocked = commitBlocked(e.getMessage());
+            throw blocked == null ? e : new SqlEngineException(blocked, e);
         }
         List<String> output = quietOutput(c);
         undo(c, sp);
@@ -757,7 +779,29 @@ public abstract class JdbcEngine implements SqlEngine {
         for (String n : names) {
             changes.add(diff(n, before.get(n), after.get(n)));
         }
+        for (String n : also) {
+            Rehearsal.TableChange ch = diff(n, before.get(n), after.get(n));
+            if (ch.addedCount() > 0 || ch.removedCount() > 0 || ch.beforeTotal() != ch.afterTotal()) {
+                changes.add(ch);
+            }
+        }
         return new Rehearsal(r.updateCount(), output, changes);
+    }
+
+    /**
+     * 되돌리며 미리보기에서 글에 이름이 없어도 함께 지켜볼 테이블(부르는 프로그램·트리거가 바꿀 수 있는 것). 기본은 없음.
+     */
+    protected java.util.Set<String> watchAlso(Connection c, String sql, List<String> named) throws SQLException {
+        return java.util.Set.of();
+    }
+
+    /** 되돌리며 미리보기 동안 부르는 프로그램의 커밋을 DB가 막게 한다(on), 원래대로(off). 기본은 아무것도 하지 않음. */
+    protected void guardCommits(Connection c, boolean on) throws SQLException {
+    }
+
+    /** guardCommits가 막아 난 오류면 사용자에게 보여 줄 안내, 아니면 null. */
+    protected String commitBlocked(String message) {
+        return null;
     }
 
     /**

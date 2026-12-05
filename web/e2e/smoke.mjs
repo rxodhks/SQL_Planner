@@ -1583,6 +1583,63 @@ await check('오라클: CONNECT BY·(+) 조인·PERCENT도 최종 결과 표로,
   await sqlError(canvas, 'SELECT nope_column FROM orders', /ORA-00904/)
 })
 
+/** 되돌리며 미리보기를 누르고, 결과나 오류 글을 돌려준다 */
+async function rehearseText(sql) {
+  const canvas = page.getByRole('region', { name: '변화' })
+  await setSql(sql)
+  await canvas.getByRole('button', { name: '되돌리며 미리보기' }).click()
+  // PL/SQL 블록은 실제로 실행한다는 확인을 한 번 거친다
+  const confirm = canvas.getByRole('group', { name: '되돌리며 미리보기 확인' })
+  await confirm.waitFor({ timeout: 5000 }).catch(() => {})
+  if (await confirm.isVisible()) await confirm.getByRole('button', { name: '실행하고 되돌리기' }).click()
+  const done = canvas.getByText(/실제로 실행해 본 결과\(모두 되돌렸습니다\)|되돌리며 미리보기 오류/)
+  await done.first().waitFor({ timeout: 30000 })
+  return (await canvas.innerText()).replace(/\s+/g, ' ')
+}
+async function scalar(sql) {
+  await run(sql)
+  // 첫 칸은 행 번호이므로 값 칸을 읽는다
+  return (await resultPanel.locator('tbody tr').first().locator('td:not(.rownum)').first().innerText()).trim()
+}
+
+await check('오라클: 되돌리며 미리보기 — 부르는 프로시저 안의 COMMIT·자율 트랜잭션·DDL도 남기지 않음, 실제 실행은 그대로', async () => {
+  await run('CREATE TABLE sf_t (n NUMBER)')
+  await run('CREATE TABLE sf_log (msg VARCHAR2(20))')
+  await run('CREATE OR REPLACE PROCEDURE sf_commit AS\nBEGIN\n  INSERT INTO sf_t VALUES (1);\n  COMMIT;\nEND;')
+  await run("CREATE OR REPLACE PROCEDURE sf_auto AS\n  PRAGMA AUTONOMOUS_TRANSACTION;\nBEGIN\n  INSERT INTO sf_log VALUES ('기록');\n  COMMIT;\nEND;")
+  await run("CREATE OR REPLACE PROCEDURE sf_ddl AS\nBEGIN\n  EXECUTE IMMEDIATE 'CREATE TABLE sf_new (x NUMBER)';\nEND;")
+  try {
+    const a = await rehearseText('BEGIN sf_commit; END;')
+    expect((await scalar('SELECT COUNT(*) AS n FROM sf_t')) === '0', `COMMIT하는 프로시저를 미리보기한 뒤 sf_t에 행이 남음 — ${a}`)
+    expect(a.includes('COMMIT'), `COMMIT 때문에 멈췄다는 안내가 없음 — ${a}`)
+    const b = await rehearseText('BEGIN sf_auto; END;')
+    expect((await scalar('SELECT COUNT(*) AS n FROM sf_log')) === '0', `자율 트랜잭션 프로시저를 미리보기한 뒤 sf_log에 행이 남음 — ${b}`)
+    const c = await rehearseText('BEGIN sf_ddl; END;')
+    expect((await scalar("SELECT COUNT(*) AS n FROM user_tables WHERE table_name = 'SF_NEW'")) === '0', `DDL 프로시저를 미리보기한 뒤 SF_NEW가 생김 — ${c}`)
+    // 실제 실행은 막지 않는다
+    await run('BEGIN sf_commit; END;')
+    expect((await scalar('SELECT COUNT(*) AS n FROM sf_t')) === '1', '실제 실행이 되지 않음')
+  } finally {
+    for (const s of ['DROP PROCEDURE sf_commit', 'DROP PROCEDURE sf_auto', 'DROP PROCEDURE sf_ddl', 'DROP TABLE sf_t PURGE', 'DROP TABLE sf_log PURGE']) await run(s).catch(() => {})
+    if ((await scalar("SELECT COUNT(*) AS n FROM user_tables WHERE table_name = 'SF_NEW'")) !== '0') await run('DROP TABLE sf_new PURGE')
+  }
+})
+
+await check('오라클: 되돌리며 미리보기 — 글에 없는 테이블도, 부르는 프로시저와 트리거가 바꾸면 보여 줌', async () => {
+  await run('CREATE TABLE sw_t (n NUMBER)')
+  await run('CREATE TABLE sw_audit (n NUMBER)')
+  await run('CREATE OR REPLACE TRIGGER sw_trg AFTER INSERT ON sw_t FOR EACH ROW\nBEGIN\n  INSERT INTO sw_audit VALUES (:NEW.n);\nEND;')
+  await run('CREATE OR REPLACE PACKAGE sw_pkg AS\n  PROCEDURE add_one;\nEND;')
+  await run('CREATE OR REPLACE PACKAGE BODY sw_pkg AS\n  PROCEDURE add_one IS\n  BEGIN\n    INSERT INTO sw_t VALUES (7);\n  END;\nEND;')
+  try {
+    const text = await rehearseText('BEGIN sw_pkg.add_one; END;')
+    expect(/SW_T 0행 → 1행/.test(text) && /SW_AUDIT 0행 → 1행/.test(text), text)
+    expect((await scalar('SELECT COUNT(*) AS n FROM sw_t')) === '0', '미리보기 뒤 sw_t에 행이 남음')
+  } finally {
+    for (const s of ['DROP PACKAGE sw_pkg', 'DROP TABLE sw_t PURGE', 'DROP TABLE sw_audit PURGE']) await run(s).catch(() => {})
+  }
+})
+
 await check('PL/SQL: 익명 블록의 DBMS_OUTPUT 출력이 결과 아래에 보임', async () => {
   const text = await run("BEGIN\n  FOR i IN 1..3 LOOP\n    DBMS_OUTPUT.PUT_LINE('줄 ' || i);\n  END LOOP;\nEND;")
   const out = await resultPanel.getByRole('region', { name: 'DBMS_OUTPUT 출력' }).locator('pre').innerText()
