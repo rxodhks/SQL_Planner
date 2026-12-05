@@ -330,6 +330,25 @@ await check('H2: 자동완성 — 관계로 찾은 ON 조건, 별칭 뒤 컬럼'
   await page.keyboard.press('Escape')
 })
 
+await check('H2: 자동완성 목록이 떠 있으면 Tab은 고른 항목을 넣고, 목록이 없으면 들여쓴다', async () => {
+  await setSql('SELECT * FROM R_ORDERS o WHERE o.CUSTOMER_')
+  await page.keyboard.press('Control+Space')
+  const labels = await completionLabels()
+  expect(labels[0] === 'CUSTOMER_ID', `첫 제안: ${labels.slice(0, 3).join(' / ')}`)
+  await page.waitForTimeout(150)
+  await page.keyboard.press('Tab')
+  const after = await editor.innerText()
+  expect(after === 'SELECT * FROM R_ORDERS o WHERE o.CUSTOMER_ID', JSON.stringify(after))
+  // 목록이 없을 때 Tab은 들여쓰기 그대로
+  await setSql('SELECT 1\nFROM dual')
+  await page.waitForTimeout(200)
+  if (await page.locator('.cm-tooltip-autocomplete').count()) await page.keyboard.press('Escape')
+  await page.keyboard.press('Home')
+  await page.keyboard.press('Tab')
+  const indented = await editor.innerText()
+  expect(indented === 'SELECT 1\n  FROM dual', JSON.stringify(indented))
+})
+
 await check('H2: 실제 실행 계획 — EXPLAIN ANALYZE 원문 그대로, DML은 실행 후 되돌림', async () => {
   await setSql('SELECT * FROM h2_orders o JOIN h2_customers c ON o.customer_id = c.customer_id')
   const { summary, text } = await planOf()
