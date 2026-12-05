@@ -25,17 +25,18 @@ public class QueryController {
     static final int COUNT_TIMEOUT_SECONDS = 60;
     static final String STALE = "결과가 바뀌었습니다. 쿼리를 다시 실행하세요";
 
-    public record QueryRequest(String sql) {
+    /** params: ?자리에 순서대로 넘길 바인드 값(없으면 글 그대로 실행) */
+    public record QueryRequest(String sql, List<dev.sqlvisual.engine.BindParam> params) {
     }
 
     /** QueryResult에 pageId(페이지를 나눠 읽을 수 있으면)를 더한 응답 */
     public record QueryResponse(List<String> columns, List<List<Object>> rows, boolean truncated, Integer updateCount,
                                 long elapsedMs, List<String> output, List<CompileError> compileErrors, String pageId,
-                                boolean canvasCommittedOnly) {
+                                boolean canvasCommittedOnly, List<Object> binds) {
         /** canvasCommittedOnly: 이 문장을 실행한 뒤 변화 칸이 커밋된 데이터만 보는지(DuckDB에서 커밋하지 않은 변경이 있을 때) */
         static QueryResponse of(QueryResult r, String pageId, boolean canvasCommittedOnly) {
             return new QueryResponse(r.columns(), r.rows(), r.truncated(), r.updateCount(), r.elapsedMs(), r.output(),
-                    r.compileErrors(), pageId, canvasCommittedOnly);
+                    r.compileErrors(), pageId, canvasCommittedOnly, r.binds());
         }
     }
 
@@ -65,7 +66,7 @@ public class QueryController {
     }
 
     /** 마지막으로 페이지를 나눈 결과. 새 결과가 생기면 바뀐다. */
-    private record Paged(String id, SqlEngine engine, String sql) {
+    private record Paged(String id, SqlEngine engine, String sql, List<dev.sqlvisual.engine.BindParam> params) {
     }
 
     private final EngineManager manager;
@@ -81,10 +82,12 @@ public class QueryController {
             throw new SqlEngineException("실행할 SQL이 없습니다");
         }
         SqlEngine engine = manager.current();
-        QueryResult r = engine.execute(request.sql(), MAX_ROWS);
-        String sql = readOnlyQuery(request.sql());
+        List<dev.sqlvisual.engine.BindParam> params = request.params() == null ? List.of() : request.params();
+        QueryResult r = params.isEmpty() ? engine.execute(request.sql(), MAX_ROWS) : engine.execute(request.sql(), MAX_ROWS, params);
+        // out으로 값을 돌려받는 PL/SQL은 다시 읽을 결과가 아니다
+        String sql = params.stream().anyMatch(dev.sqlvisual.engine.BindParam::out) ? null : readOnlyQuery(request.sql());
         if (r.truncated() && sql != null) {
-            Paged p = new Paged(UUID.randomUUID().toString(), engine, sql);
+            Paged p = new Paged(UUID.randomUUID().toString(), engine, sql, params);
             paged = p;
             return QueryResponse.of(r, p.id(), engine.samplesSeeCommittedOnly());
         }
@@ -98,14 +101,17 @@ public class QueryController {
         if (page < 0) {
             throw new SqlEngineException("페이지 번호가 올바르지 않습니다");
         }
-        PageRead read = p.engine().readPage(p.sql(), page, MAX_ROWS);
+        PageRead read = p.params().isEmpty() ? p.engine().readPage(p.sql(), page, MAX_ROWS) : p.engine().readPage(p.sql(), page, MAX_ROWS, p.params());
         return new PageResponse(read.columns(), read.rows(), page, read.hasMore());
     }
 
     @PostMapping("/api/query/count")
     public CountResponse count(@RequestBody CountRequest request) {
         Paged p = current(request == null ? null : request.id());
-        QueryResult r = p.engine().executeOwn("SELECT COUNT(*) FROM (\n" + p.sql() + "\n) \"SQLP_COUNT\"", 1, COUNT_TIMEOUT_SECONDS);
+        // 바깥을 감싸도 ?자리의 순서는 그대로다
+        String count = "SELECT COUNT(*) FROM (\n" + p.sql() + "\n) \"SQLP_COUNT\"";
+        QueryResult r = p.params().isEmpty() ? p.engine().executeOwn(count, 1, COUNT_TIMEOUT_SECONDS)
+                : p.engine().executeOwn(count, 1, COUNT_TIMEOUT_SECONDS, p.params());
         return new CountResponse(((Number) r.rows().get(0).get(0)).longValue());
     }
 

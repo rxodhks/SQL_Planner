@@ -466,6 +466,15 @@ await check('H2: 쿼리 탭 — 탭마다 SQL을 따로, 결과 비교는 DB가 
   expect(same.includes('두 결과가 같습니다') && same.includes('같은 행 4행'), same)
 })
 
+await check('H2: 바인드 변수 — 실행할 때 값을 묻고 ?로 넘김, 1,000행 넘는 결과의 다음 페이지·전체 행 수도 같은 값으로', async () => {
+  const text = await runAsking('SELECT X AS n FROM SYSTEM_RANGE(1, 2500) WHERE X > :min ORDER BY X', '바인드 변수 입력', ['100'])
+  await resultPanel.getByText('전체 2,400행').waitFor({ timeout: 15000 })
+  const first = (await resultPanel.locator('tbody tr').first().locator('td:not(.rownum)').first().innerText()).trim()
+  expect(first === '101', `첫 행 ${first} — ${text.slice(0, 300)}`)
+  await resultPanel.getByRole('button', { name: '다음 페이지' }).click()
+  await expectPoll(async () => (await resultPanel.locator('tbody tr').first().locator('td:not(.rownum)').first().innerText()).trim() === '1101', '다음 페이지 첫 행 1101')
+})
+
 await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT JOIN → 테이블 → ON → INNER)', async () => {
   const canvas = page.getByRole('region', { name: '변화' })
   const typeMore = async (text) => {
@@ -1013,6 +1022,21 @@ async function compareQueries(base, other) {
     const close = page.getByRole('tablist', { name: '쿼리 탭' }).getByRole('button', { name: /쿼리 \d+ 탭 닫기/ }).last()
     if ((await page.getByRole('tablist', { name: '쿼리 탭' }).getByRole('tab').count()) > 1) await close.click()
   }
+}
+
+/** 실행을 눌러, 뜨는 값 입력 창(바인드·치환·ACCEPT)에 값을 차례로 넣고 실행한다 */
+async function runAsking(sql, title, values, how = '실행') {
+  await setSql(sql)
+  const response = waitQuery()
+  await tools.getByRole('button', { name: how, exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: title })
+  await dialog.waitFor({ timeout: 10000 })
+  const boxes = dialog.locator('input')
+  for (let i = 0; i < values.length; i++) await boxes.nth(i).fill(values[i])
+  await dialog.getByRole('button', { name: '실행' }).click()
+  await response
+  await page.waitForTimeout(500)
+  return (await resultPanel.innerText()).replace(/\s+/g, ' ')
 }
 
 async function closeProfile() {
@@ -1607,6 +1631,46 @@ await check('PL/SQL: 치환 변수(&이름) — 실행할 때 값을 묻고 바�
   expect(!(await dialog.isVisible()), '정의된 값인데 값을 물음')
   const text = (await resultPanel.innerText()).replace(/\s+/g, ' ')
   expect(text.includes('오라클') && text.includes('A&B'), text)
+})
+
+await check('PL/SQL: VARIABLE·바인드 변수 — 블록이 넣은 값을 PRINT, REFCURSOR는 표로, 선언하지 않은 :이름은 묻기', async () => {
+  const response = waitQuery()
+  await setSql('VARIABLE total NUMBER\nBEGIN\n  :total := 3 + 5;\nEND;\n/\nPRINT total')
+  await tools.getByRole('button', { name: '스크립트 실행' }).click()
+  await response
+  await resultPanel.getByRole('columnheader', { name: 'TOTAL' }).waitFor({ timeout: 15000 })
+  let text = (await resultPanel.innerText()).replace(/\s+/g, ' ')
+  expect(/TOTAL 1 8/.test(text), text)
+  const cursor = waitQuery()
+  await setSql('VARIABLE c REFCURSOR\nBEGIN\n  OPEN :c FOR SELECT level AS n FROM dual CONNECT BY level <= 3;\nEND;\n/\nPRINT c')
+  await tools.getByRole('button', { name: '스크립트 실행' }).click()
+  await cursor
+  await resultPanel.getByRole('columnheader', { name: 'N' }).waitFor({ timeout: 15000 })
+  const cells = await resultPanel.locator('tbody td:not(.rownum)').allInnerTexts()
+  expect(cells.map((c) => c.trim()).join(',') === '1,2,3', cells.join(','))
+  text = await runAsking('SELECT order_id FROM orders WHERE customer_id = :cid ORDER BY order_id', '바인드 변수 입력', ['C01'])
+  expect(/2행/.test(text), text)
+  // 바인드가 있는 블록의 컴파일 오류도 입력창 줄 번호 그대로
+  text = await run('BEGIN\n  :total := 1;\n  no_such_thing;\nEND;')
+  expect(/(line|줄) 3/.test(text), text)
+})
+
+await check('PL/SQL: ACCEPT — 안내 글로 값을 묻고(NUMBER는 숫자만) 치환 변수로 씀', async () => {
+  await setSql("ACCEPT n NUMBER PROMPT '숫자를 입력하세요: '\nSELECT &n * 2 AS v FROM dual;")
+  const response = waitQuery()
+  await tools.getByRole('button', { name: '스크립트 실행' }).click()
+  const dialog = page.getByRole('dialog', { name: 'ACCEPT 입력' })
+  await dialog.waitFor({ timeout: 10000 })
+  expect((await dialog.innerText()).includes('숫자를 입력하세요: '), await dialog.innerText())
+  await dialog.locator('input').fill('abc')
+  await dialog.getByRole('button', { name: '실행' }).click()
+  await dialog.getByRole('alert').waitFor({ timeout: 5000 })
+  await dialog.locator('input').fill('21')
+  await dialog.getByRole('button', { name: '실행' }).click()
+  await response
+  await resultPanel.getByRole('columnheader', { name: 'V' }).waitFor({ timeout: 15000 })
+  const v = (await resultPanel.locator('tbody td:not(.rownum)').first().innerText()).trim()
+  expect(v === '42', v)
 })
 
 await check('PL/SQL: 익명 블록의 DBMS_OUTPUT 출력이 결과 아래에 보임', async () => {

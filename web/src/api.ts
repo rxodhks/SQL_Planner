@@ -30,6 +30,8 @@ export type QueryResult = {
   compileErrors?: CompileError[] | null
   /** 1,000행이 넘는 읽기 전용 조회면 다음 페이지·전체 행 수를 물을 때 쓰는 번호 */
   pageId?: string | null
+  /** out으로 넘긴 바인드 자리의 값(넘긴 순서대로). REFCURSOR는 {columns, rows, truncated} */
+  binds?: unknown[] | null
   /** 이 문장을 실행한 뒤 변화 칸이 커밋된 데이터만 보는지(DuckDB에서 커밋하지 않은 변경이 있을 때) */
   canvasCommittedOnly?: boolean
 }
@@ -94,7 +96,9 @@ export const commit = async (): Promise<void> => {
 export const rollback = async (): Promise<void> => {
   await call('/api/session/rollback', 'POST')
 }
-export const runQuery = (sql: string) => call<QueryResult>('/api/query', 'POST', { sql })
+/** 바인드 값(?자리에 순서대로). out이면 실행한 뒤 값을 돌려받는다(PL/SQL) */
+export type BindParam = { type: string; value: unknown; out: boolean }
+export const runQuery = (sql: string, params?: BindParam[]) => call<QueryResult>('/api/query', 'POST', params ? { sql, params } : { sql })
 export const queryPage = (id: string, page: number) => call<QueryPage>('/api/query/page', 'POST', { id, page })
 export const queryCount = (id: string) => call<{ total: number }>('/api/query/count', 'POST', { id })
 

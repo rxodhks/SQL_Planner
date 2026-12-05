@@ -392,6 +392,58 @@ END;`)
     expect(api.sampleSubquery).not.toHaveBeenCalled()
   })
 
+  it('바인드 변수: VARIABLE로 선언하고 블록이 넣은 값을 돌려받아 PRINT로 보여 준다(값은 ?로 넘긴다)', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue({ ...ok, binds: [8] })
+    await connectedWith('VARIABLE total NUMBER\nBEGIN\n  :total := 3 + 5;\nEND;\n/\nPRINT total')
+    await userEvent.click(tools().getByRole('button', { name: '스크립트 실행' }))
+    await waitFor(() => expect(api.runQuery).toHaveBeenCalledTimes(1))
+    expect(api.runQuery).toHaveBeenCalledWith('DECLARE sqlp_b1 NUMBER := ?; BEGIN BEGIN\n  sqlp_b1 := 3 + 5;\nEND; ? := sqlp_b1; END;', [
+      { type: 'NUMBER', value: null, out: false },
+      { type: 'NUMBER', value: null, out: true },
+    ])
+    const panel = within(screen.getByRole('region', { name: '결과' }))
+    expect(await panel.findByRole('columnheader', { name: 'TOTAL' })).toBeInTheDocument()
+    expect(panel.getByRole('cell', { name: '8' })).toBeInTheDocument()
+  })
+
+  it('바인드 변수: 선언하지 않은 :이름은 실행할 때 값을 묻는다(SQL Developer처럼), 빈 칸은 NULL', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue(ok)
+    await connectedWith('SELECT * FROM emp WHERE deptno = :dept AND job = :job')
+    await userEvent.click(tools().getByRole('button', { name: '실행' }))
+    const dialog = await screen.findByRole('dialog', { name: '바인드 변수 입력' })
+    await userEvent.type(within(dialog).getByLabelText('dept'), '10{Enter}')
+    await userEvent.click(within(dialog).getByRole('button', { name: '실행' }))
+    await waitFor(() =>
+      expect(api.runQuery).toHaveBeenCalledWith('SELECT * FROM emp WHERE deptno = ? AND job = ?', [
+        { type: 'VARCHAR2', value: '10', out: false },
+        { type: 'VARCHAR2', value: null, out: false },
+      ]),
+    )
+  })
+
+  it('ACCEPT: 안내 글로 값을 묻고(NUMBER는 숫자만), 받은 값은 치환 변수로 쓴다', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue(ok)
+    await connectedWith("ACCEPT dept NUMBER PROMPT '부서 번호: '\nSELECT * FROM emp WHERE deptno = &dept;")
+    await userEvent.click(tools().getByRole('button', { name: '스크립트 실행' }))
+    const dialog = await screen.findByRole('dialog', { name: 'ACCEPT 입력' })
+    expect(dialog.textContent).toContain('부서 번호: ')
+    await userEvent.keyboard('abc{Enter}')
+    expect(within(dialog).getByRole('alert').textContent).toBe('"abc"은(는) 올바른 숫자가 아닙니다')
+    await userEvent.clear(within(dialog).getByLabelText('dept'))
+    await userEvent.keyboard('20{Enter}')
+    await waitFor(() => expect(api.runQuery).toHaveBeenCalledWith('SELECT * FROM emp WHERE deptno = 20'))
+    expect(screen.queryByRole('dialog', { name: '치환 변수 입력' })).toBeNull()
+  })
+
+  it('바인드 변수: REFCURSOR를 PRINT하면 커서의 행을 표로', async () => {
+    vi.mocked(api.runQuery).mockResolvedValue({ ...ok, binds: [{ columns: ['N'], rows: [[1], [2]], truncated: false }] })
+    await connectedWith('VARIABLE c REFCURSOR\nBEGIN\n  OPEN :c FOR SELECT level AS n FROM dual CONNECT BY level <= 2;\nEND;\n/\nPRINT c')
+    await userEvent.click(tools().getByRole('button', { name: '스크립트 실행' }))
+    const panel = within(screen.getByRole('region', { name: '결과' }))
+    expect(await panel.findByRole('columnheader', { name: 'N' })).toBeInTheDocument()
+    expect(panel.getAllByRole('cell').filter((c) => !c.classList.contains('rownum')).map((c) => c.textContent)).toEqual(['1', '2'])
+  })
+
   it('runs only the statement at the cursor', async () => {
     vi.mocked(api.runQuery).mockResolvedValue(ok)
     await connectedWith('SELECT 1 FROM dual;\nSELECT 2 FROM dual;')

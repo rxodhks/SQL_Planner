@@ -179,6 +179,20 @@ class ApiTest {
     }
 
     @Test
+    void bindValuesArePassedToTheEngineAndOutValuesComeBack() throws Exception {
+        java.util.List<dev.sqlvisual.engine.BindParam> params = java.util.List.of(
+                new dev.sqlvisual.engine.BindParam("NUMBER", 3, false), new dev.sqlvisual.engine.BindParam("NUMBER", null, true));
+        when(engine.execute(eq("DECLARE sqlp_b1 NUMBER := ?; BEGIN sqlp_b1 := sqlp_b1 + 1; ? := sqlp_b1; END;"), eq(1000), eq(params)))
+                .thenReturn(new QueryResult(List.of(), List.of(), false, 0, 1, List.of(), null, java.util.Arrays.asList((Object) 4)));
+        mvc.perform(post("/api/query").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sql\":\"DECLARE sqlp_b1 NUMBER := ?; BEGIN sqlp_b1 := sqlp_b1 + 1; ? := sqlp_b1; END;\","
+                                + "\"params\":[{\"type\":\"NUMBER\",\"value\":3,\"out\":false},{\"type\":\"NUMBER\",\"value\":null,\"out\":true}]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.binds[0]").value(4))
+                .andExpect(jsonPath("$.pageId").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @Test
     void queryReturnsResultWithMax1000Rows() throws Exception {
         when(engine.execute(eq("SELECT 1 FROM dual"), eq(1000)))
                 .thenReturn(new QueryResult(List.of("1"), List.of(List.of(1L)), false, null, 4));

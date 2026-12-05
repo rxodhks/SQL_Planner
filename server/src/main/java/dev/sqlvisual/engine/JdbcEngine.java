@@ -13,6 +13,7 @@ import java.util.Comparator;
 import java.util.Iterator;
 import java.util.Map;
 import java.sql.Blob;
+import java.sql.CallableStatement;
 import java.sql.Clob;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -188,9 +189,14 @@ public abstract class JdbcEngine implements SqlEngine {
      */
     @Override
     public synchronized QueryResult execute(String sql, int maxRows) {
+        return execute(sql, maxRows, List.<BindParam>of());
+    }
+
+    @Override
+    public synchronized QueryResult execute(String sql, int maxRows, List<BindParam> params) {
         QueryResult r;
         try {
-            r = execute(sql, maxRows, 0);
+            r = params == null || params.isEmpty() ? execute(sql, maxRows, 0) : run(sql, maxRows, 0, false, params);
         } catch (SqlEngineException e) {
             List<String> out = connection == null ? null : quietOutput(connection);
             throw new SqlEngineException(e.getMessage(), e.getCause(), out);
@@ -274,6 +280,109 @@ public abstract class JdbcEngine implements SqlEngine {
         return run(sql, maxRows, timeoutSeconds, false);
     }
 
+    @Override
+    public synchronized QueryResult executeOwn(String sql, int maxRows, int timeoutSeconds, List<BindParam> params) {
+        return run(sql, maxRows, timeoutSeconds, false, params);
+    }
+
+    /** REFCURSOR를 out으로 받을 때의 JDBC 타입(oracle.jdbc.OracleTypes.CURSOR) */
+    private static final int CURSOR = -10;
+
+    /** ?자리에 바인드 값을 순서대로 넣고, out인 자리는 받을 타입을 알린다 */
+    private static void bindParams(PreparedStatement ps, List<BindParam> params) throws SQLException {
+        for (int i = 0; i < params.size(); i++) {
+            BindParam p = params.get(i);
+            int at = i + 1;
+            String type = p.type() == null ? "VARCHAR2" : p.type().toUpperCase(Locale.ROOT);
+            if (p.out()) {
+                ((CallableStatement) ps).registerOutParameter(at, outType(type));
+                continue;
+            }
+            Object v = p.value();
+            switch (type) {
+                case "NUMBER" -> {
+                    if (v == null || v.toString().isBlank()) {
+                        ps.setNull(at, Types.NUMERIC);
+                    } else {
+                        try {
+                            ps.setBigDecimal(at, new BigDecimal(v.toString().trim()));
+                        } catch (NumberFormatException e) {
+                            throw new SqlEngineException("바인드 변수 값이 숫자가 아닙니다: " + v);
+                        }
+                    }
+                }
+                case "BINARY_FLOAT", "BINARY_DOUBLE" -> {
+                    if (v == null || v.toString().isBlank()) {
+                        ps.setNull(at, Types.DOUBLE);
+                    } else {
+                        try {
+                            ps.setDouble(at, Double.parseDouble(v.toString().trim()));
+                        } catch (NumberFormatException e) {
+                            throw new SqlEngineException("바인드 변수 값이 숫자가 아닙니다: " + v);
+                        }
+                    }
+                }
+                case "CLOB", "NCLOB" -> {
+                    if (v == null) {
+                        ps.setNull(at, Types.CLOB);
+                    } else {
+                        ps.setString(at, v.toString());
+                    }
+                }
+                default -> {
+                    if (v == null) {
+                        ps.setNull(at, Types.VARCHAR);
+                    } else {
+                        ps.setString(at, v.toString());
+                    }
+                }
+            }
+        }
+    }
+
+    private static int outType(String type) {
+        return switch (type) {
+            case "NUMBER" -> Types.NUMERIC;
+            case "BINARY_FLOAT", "BINARY_DOUBLE" -> Types.DOUBLE;
+            case "CLOB", "NCLOB" -> Types.CLOB;
+            case "REFCURSOR" -> CURSOR;
+            default -> Types.VARCHAR;
+        };
+    }
+
+    /** out인 자리의 값을 순서대로. REFCURSOR는 열린 커서의 행을 읽는다(maxRows까지) */
+    private List<Object> readOuts(CallableStatement cs, List<BindParam> params, int maxRows, long started) throws SQLException {
+        List<Object> out = new ArrayList<>();
+        for (int i = 0; i < params.size(); i++) {
+            BindParam p = params.get(i);
+            if (!p.out()) {
+                continue;
+            }
+            int at = i + 1;
+            String type = p.type() == null ? "VARCHAR2" : p.type().toUpperCase(Locale.ROOT);
+            switch (type) {
+                case "REFCURSOR" -> {
+                    Object o = cs.getObject(at);
+                    if (o instanceof ResultSet rs) {
+                        try (rs) {
+                            QueryResult r = readResult(rs, maxRows, started);
+                            out.add(Map.of("columns", r.columns(), "rows", r.rows(), "truncated", r.truncated()));
+                        }
+                    } else {
+                        out.add(null);
+                    }
+                }
+                case "NUMBER" -> out.add(toJsonValue(cs.getBigDecimal(at)));
+                case "BINARY_FLOAT", "BINARY_DOUBLE" -> {
+                    double d = cs.getDouble(at);
+                    out.add(cs.wasNull() ? null : d);
+                }
+                default -> out.add(cs.getString(at));
+            }
+        }
+        return out;
+    }
+
     /** 따로 연 연결이 커밋하지 않은 이름을 찾지 못한 오류인지(DuckDB: Catalog Error·Binder Error) */
     private static boolean notFoundYet(SqlEngineException e) {
         String m = e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
@@ -281,6 +390,11 @@ public abstract class JdbcEngine implements SqlEngine {
     }
 
     private QueryResult run(String sql, int maxRows, int timeoutSeconds, boolean aside) {
+        return run(sql, maxRows, timeoutSeconds, aside, List.of());
+    }
+
+    private QueryResult run(String sql, int maxRows, int timeoutSeconds, boolean aside, List<BindParam> params) {
+        List<BindParam> binds = params == null ? List.of() : params;
         Connection main = requireConnection();
         String statementText = stripTrailingSemicolon(sql == null ? "" : sql);
         if (statementText.isEmpty()) {
@@ -299,7 +413,11 @@ public abstract class JdbcEngine implements SqlEngine {
         java.util.concurrent.atomic.AtomicBoolean stopped = new java.util.concurrent.atomic.AtomicBoolean();
         java.util.concurrent.ScheduledFuture<?> guard = null;
         SQLException failure;
-        try (Statement st = c.createStatement()) {
+        boolean outs = binds.stream().anyMatch(BindParam::out);
+        try (Statement st = binds.isEmpty() ? c.createStatement() : outs ? c.prepareCall(statementText) : c.prepareStatement(statementText)) {
+            if (!binds.isEmpty()) {
+                bindParams((PreparedStatement) st, binds);
+            }
             if (timeoutSeconds > 0) {
                 boolean set = false;
                 try {
@@ -324,7 +442,7 @@ public abstract class JdbcEngine implements SqlEngine {
             } catch (SQLException unsupported) {
                 // 일부 드라이버(DuckDB)는 지원하지 않는다. 읽을 때 maxRows에서 멈추므로 괜찮다.
             }
-            boolean isQuery = st.execute(statementText);
+            boolean isQuery = binds.isEmpty() ? st.execute(statementText) : ((PreparedStatement) st).execute();
             if (!aside && mayChangeData(statementText, isQuery)) {
                 uncommitted = true;
             }
@@ -334,7 +452,8 @@ public abstract class JdbcEngine implements SqlEngine {
             }
             if (!isQuery) {
                 int count = Math.max(st.getUpdateCount(), 0);
-                return new QueryResult(List.of(), List.of(), false, count, elapsedMs(started));
+                QueryResult done = new QueryResult(List.of(), List.of(), false, count, elapsedMs(started));
+                return outs ? done.withBinds(readOuts((CallableStatement) st, binds, maxRows, started)) : done;
             }
             try (ResultSet rs = st.getResultSet()) {
                 return readResult(rs, maxRows, started);
@@ -838,6 +957,8 @@ public abstract class JdbcEngine implements SqlEngine {
     private static final int CACHED_PAGES = 20;
 
     private String pagedSql;
+
+    private List<BindParam> pagedBinds = List.of();
     private int pagedSize;
     private Statement pagedStatement;
     private ResultSet pagedRows;
@@ -855,15 +976,23 @@ public abstract class JdbcEngine implements SqlEngine {
 
     @Override
     public synchronized PageRead readPage(String sql, int page, int pageSize) {
+        return readPage(sql, page, pageSize, List.of());
+    }
+
+    @Override
+    public synchronized PageRead readPage(String sql, int page, int pageSize, List<BindParam> params) {
+        List<BindParam> binds = params == null ? List.of() : params;
         Connection c = requireConnection();
         if (page < 0 || pageSize <= 0) {
             throw new SqlEngineException("페이지 번호가 올바르지 않습니다");
         }
         String text = stripTrailingSemicolon(sql == null ? "" : sql);
-        if (!text.equals(pagedSql) || pageSize != pagedSize) {
+        // 같은 글이라도 바인드 값이 다르면 다른 결과다
+        if (!text.equals(pagedSql) || pageSize != pagedSize || !binds.equals(pagedBinds)) {
             closePaged();
             pageCache.clear();
             pagedSql = text;
+            pagedBinds = binds;
             pagedSize = pageSize;
             pagedEnd = null;
         }
@@ -872,12 +1001,12 @@ public abstract class JdbcEngine implements SqlEngine {
             return new PageRead(pagedColumns, cached, hasMoreAfter(page, cached.size()));
         }
         try {
-            return readFromCursor(c, text, page, pageSize);
+            return readFromCursor(c, text, page, pageSize, binds);
         } catch (SQLException first) {
             // 커밋 등으로 열어 둔 결과가 닫혔으면 한 번 다시 열어 읽는다.
             closePaged();
             try {
-                return readFromCursor(c, text, page, pageSize);
+                return readFromCursor(c, text, page, pageSize, binds);
             } catch (SQLException e) {
                 closePaged();
                 boolean lost = false;
@@ -902,17 +1031,20 @@ public abstract class JdbcEngine implements SqlEngine {
         return pagedEnd == null || pagedEnd > (long) (page + 1) * pagedSize;
     }
 
-    private PageRead readFromCursor(Connection c, String sql, int page, int pageSize) throws SQLException {
+    private PageRead readFromCursor(Connection c, String sql, int page, int pageSize, List<BindParam> binds) throws SQLException {
         long start = (long) page * pageSize;
         if (pagedRows == null || pagedPosition > start) {
             closePaged();
-            pagedStatement = c.createStatement();
+            pagedStatement = binds.isEmpty() ? c.createStatement() : c.prepareStatement(sql);
+            if (!binds.isEmpty()) {
+                bindParams((PreparedStatement) pagedStatement, binds);
+            }
             try {
                 pagedStatement.setFetchSize(pageSize);
             } catch (SQLException unsupported) {
                 // 가져오는 크기를 정할 수 없는 드라이버는 기본값으로 읽는다.
             }
-            if (!pagedStatement.execute(sql)) {
+            if (!(binds.isEmpty() ? pagedStatement.execute(sql) : ((PreparedStatement) pagedStatement).execute())) {
                 closePaged();
                 throw new SqlEngineException("행을 돌려주는 조회만 페이지로 나눠 읽을 수 있습니다");
             }
