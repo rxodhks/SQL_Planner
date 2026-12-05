@@ -9,6 +9,7 @@ import {
   rollback,
   runQuery,
   explainSql,
+  compareResults,
   type Relation,
   type SessionState,
   type TableInfo,
@@ -33,6 +34,8 @@ import { derivedColumns, subqueriesToRun, useSamples, useSubqueries } from './li
 import { useEmptyDiagnosis } from './live/useDiagnosis'
 import { useRowTrace } from './live/useRowTrace'
 import TableProfileView from './components/TableProfile'
+import { formatSql } from './editor/format'
+import { useQueryTabs } from './editor/useQueryTabs'
 
 export default function App() {
   const [session, setSessionState] = useState<SessionState>({ connected: false })
@@ -44,16 +47,28 @@ export default function App() {
   }, [])
   const [dialogOpen, setDialogOpen] = useState(false)
   const [status, setStatus] = useState<string | null>(null)
-  const [sqlText, setSqlText] = useState('SELECT * FROM dual')
+  // 쿼리 탭: 탭마다 SQL과 결과를 따로 갖는다
+  const queryTabs = useQueryTabs('SELECT * FROM dual')
+  const { sql: sqlText, setSql: setSqlText, result, setResultIn } = queryTabs
+  // 탭이 많아 가로로 스크롤될 때, 새로 열거나 고른 탭이 보이게 한다
+  useEffect(() => {
+    document.querySelector('.query-tab.active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }, [queryTabs.activeId])
+  /** 결과 비교의 기준: 그 결과를 낸 문장과 탭 이름 */
+  const [baseline, setBaseline] = useState<{ sql: string; title: string } | null>(null)
+  /** 이름을 바꾸는 중인 탭 */
+  const [renaming, setRenaming] = useState<number | null>(null)
   const editorRef = useRef<SqlEditorHandle>(null)
   // 각 영역 크기: 경계선을 끌어 바꾸고, 더블클릭하면 기본 크기. 바꾼 크기는 다음에도 기억한다.
   const mainLayout = useSavedLayout('sqlp-main')
   const centerLayout = useSavedLayout('sqlp-center')
-  const [selection, setSelection] = useState({ from: 0, to: 0 })
-  const [result, setResult] = useState<ResultState>({ kind: 'idle' })
+  // 커서·고른 범위는 그 탭의 것만 쓴다(탭을 옮기면 입력창이 새로 열려 커서가 맨 앞)
+  const [picked, setPicked] = useState({ tab: queryTabs.activeId, from: 0, to: 0 })
+  const selection = picked.tab === queryTabs.activeId ? picked : { from: 0, to: 0 }
+  const setSelection = useCallback((r: { from: number; to: number }) => setPicked({ tab: queryTabs.activeId, ...r }), [queryTabs.activeId])
   /** 실행 전 확인 창. resolve(true)면 실행한다. */
   const [confirm, setConfirm] = useState<{ items: Risk[]; resolve: (run: boolean) => void } | null>(null)
-  const running = result.kind === 'running' || (result.kind === 'script' && result.running) || confirm !== null
+  const running = queryTabs.running || confirm !== null
   const [tables, setTables] = useState<TableInfo[] | null>(null)
   const [tablesError, setTablesError] = useState<string | null>(null)
   const [importState, setImportState] = useState<ImportState | null>(null)
@@ -178,9 +193,44 @@ export default function App() {
     void startImport(file)
   }
 
+  /** 지금 탭의 결과가 조회 결과면 그 문장(비교 기준으로 두거나 기준과 비교할 수 있다) */
+  const comparable = result.kind === 'done' && result.result.columns.length > 0 && result.sql ? result.sql : null
+  const activeTitle = queryTabs.tabs.find((t) => t.id === queryTabs.activeId)?.title ?? ''
+
+  /** 기준 결과와 지금 탭의 결과를 DB가 전체 행으로 비교한다. 비교 결과는 지금 탭에 보인다 */
+  async function compareWithBaseline() {
+    if (!baseline || !comparable || running) return
+    const tabId = queryTabs.activeId
+    const otherTitle = activeTitle
+    setResultIn(tabId, { kind: 'running' })
+    try {
+      const comparison = await compareResults(baseline.sql, comparable)
+      setResultIn(tabId, { kind: 'compare', comparison, baseTitle: baseline.title, otherTitle })
+    } catch (e) {
+      setResultIn(tabId, { kind: 'error', message: e instanceof Error ? e.message : String(e) })
+    }
+  }
+
+  /** 정렬: 고른 부분이 있으면 그 부분만, 없으면 글 전체. 뜻이 바뀔 수 있으면 하지 않고 이유를 알린다 */
+  function formatEditor(from: number, to: number) {
+    const [start, end] = from === to ? [0, sqlText.length] : [Math.min(from, to), Math.max(from, to)]
+    const part = sqlText.slice(start, end)
+    if (!part.trim()) return
+    const r = formatSql(part, session.connected ? session.engine : undefined)
+    if ('error' in r) {
+      setStatus(r.error)
+      return
+    }
+    if (r.text !== part) editorRef.current?.replaceRange(start, end, r.text)
+    setStatus(null)
+  }
+
   /** 실행 계획: 커서가 있는 문장(또는 고른 한 문장)을 실제로 실행해 DB가 쓴 계획을 받는다(데이터를 바꾸는 문장은 서버가 되돌린다). */
   async function explain(target: RunTarget | null) {
     if (running || !target) return
+    // 결과는 실행을 시작한 탭에 넣는다(그사이 다른 탭으로 옮겨도)
+    const tabId = queryTabs.activeId
+    const setResult = (r: ResultState) => setResultIn(tabId, r)
     if (!session.connected) {
       setResult({ kind: 'error', message: '먼저 데이터베이스에 연결하세요' })
       return
@@ -210,6 +260,8 @@ export default function App() {
    */
   async function run(target: RunTarget | null) {
     if (running || !target) return
+    const tabId = queryTabs.activeId
+    const setResult = (r: ResultState) => setResultIn(tabId, r)
     if (!session.connected) {
       setResult({ kind: 'error', message: '먼저 데이터베이스에 연결하세요' })
       return
@@ -238,7 +290,7 @@ export default function App() {
       try {
         const result = await runQuery(job.sql)
         setCommittedOnly(!!result.canvasCommittedOnly)
-        return { kind: 'done', result, sourceLine: sourceLine(p) }
+        return { kind: 'done', result, sourceLine: sourceLine(p), sql: job.sql }
       } catch (e) {
         // DuckDB는 오류로 트랜잭션이 취소될 수 있다: 변화 칸이 어떤 데이터를 보는지 세션에 다시 묻는다
         getSession()
@@ -250,7 +302,7 @@ export default function App() {
     if (pieces.length === 1) {
       setResult({ kind: 'running' })
       const o = await once(pieces[0])
-      setResult(o.kind === 'done' ? { kind: 'done', result: o.result, sourceLine: o.sourceLine } : o)
+      setResult(o.kind === 'done' ? { kind: 'done', result: o.result, sourceLine: o.sourceLine, sql: o.sql } : o)
       if (o.kind === 'done' && o.result.columns.length === 0) void refreshTables()
       return
     }
@@ -352,10 +404,75 @@ export default function App() {
           <Panel id="center" minSize={420}>
             <main className="center">
               <Group id="sqlp-center" orientation="vertical" {...centerLayout}>
-                <Panel id="editor" defaultSize={190} minSize={110} groupResizeBehavior="preserve-pixel-size">
+                <Panel id="editor" defaultSize={220} minSize={140} groupResizeBehavior="preserve-pixel-size">
                 <section className="editor-panel win" aria-label="SQL 입력">
-                  <div className="editor-toolbar win-head">
-                    <span className="tab active">쿼리 1</span>
+                  {/* 1줄: 탭만(많으면 가로로 스크롤). 2줄: 기능 버튼(탭을 바꿔도 같은 자리) */}
+                  <div className="editor-tabs win-head">
+                    <div
+                      className="query-tabs"
+                      role="tablist"
+                      aria-label="쿼리 탭"
+                      onWheel={(e) => {
+                        // 일반 마우스 휠(세로)로도 넘친 탭을 옆으로 넘긴다. 가로 휠(트랙패드)은 브라우저에 맡긴다
+                        if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY
+                      }}
+                    >
+                      {queryTabs.tabs.map((t) =>
+                        renaming === t.id ? (
+                          <input
+                            key={t.id}
+                            className="tab-rename"
+                            aria-label="탭 이름"
+                            defaultValue={t.title}
+                            autoFocus
+                            onFocus={(e) => e.currentTarget.select()}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                queryTabs.rename(t.id, e.currentTarget.value)
+                                setRenaming(null)
+                              } else if (e.key === 'Escape') setRenaming(null)
+                            }}
+                            onBlur={(e) => {
+                              queryTabs.rename(t.id, e.currentTarget.value)
+                              setRenaming(null)
+                            }}
+                          />
+                        ) : (
+                          <span key={t.id} className={t.id === queryTabs.activeId ? 'query-tab active' : 'query-tab'}>
+                            <button
+                              role="tab"
+                              className="tab"
+                              aria-selected={t.id === queryTabs.activeId}
+                              title="두 번 누르면 이름을 바꿉니다"
+                              onClick={() => queryTabs.select(t.id)}
+                              onDoubleClick={() => setRenaming(t.id)}
+                            >
+                              {t.title}
+                            </button>
+                            {queryTabs.tabs.length > 1 && (
+                              <button
+                                className="tab-close"
+                                aria-label={`${t.title} 탭 닫기`}
+                                disabled={t.result.kind === 'running' || (t.result.kind === 'script' && t.result.running)}
+                                onClick={() => queryTabs.close(t.id)}
+                              >
+                                ×
+                              </button>
+                            )}
+                          </span>
+                        ),
+                      )}
+                    </div>
+                    <button className="tab-add" aria-label="새 쿼리 탭" title="새 쿼리 탭" onClick={queryTabs.add}>
+                      +
+                    </button>
+                    {queryTabs.closed && (
+                      <button className="tab-reopen" aria-label="닫은 탭 다시 열기" title={`닫은 탭 다시 열기: ${queryTabs.closed.title}`} onClick={queryTabs.reopen}>
+                        ↺
+                      </button>
+                    )}
+                  </div>
+                  <div className="editor-toolbar">
                     <div className="run-tools" role="toolbar" aria-label="쿼리 실행">
                       <button
                         className="tool tool-run"
@@ -395,6 +512,18 @@ export default function App() {
                         </svg>
                         스크립트
                       </button>
+                      <button
+                        className="tool"
+                        title="정렬 (Shift+Alt+F): 고른 부분, 없으면 전체를 절마다 나눠 들여 씁니다"
+                        aria-label="정렬"
+                        aria-keyshortcuts="Shift+Alt+F"
+                        onClick={() => formatEditor(selection.from, selection.to)}
+                      >
+                        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                          <path d="M1.5 2.5h9M3.5 5h7M3.5 7.5h7M1.5 10h9" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                        </svg>
+                        정렬
+                      </button>
                       <span className="tool-sep" aria-hidden="true" />
                       <button className="tool" title="커밋" disabled={!session.connected} onClick={() =>
                         act(async () => {
@@ -431,10 +560,12 @@ export default function App() {
                     </span>
                   </div>
                   <SqlEditor
+                    key={queryTabs.activeId}
                     ref={editorRef}
                     value={sqlText}
                     onChange={setSqlText}
                     onRun={run}
+                    onFormat={formatEditor}
                     onSelectionChange={(from, to) => setSelection({ from, to })}
                     completion={() => (session.connected && tables ? { tables, relations, engine: session.engine } : null)}
                   />
@@ -489,8 +620,28 @@ export default function App() {
                 <Separator className="resize-handle" aria-label="결과 높이 조절" />
                 <Panel id="result" defaultSize={196} minSize={90} groupResizeBehavior="preserve-pixel-size">
                 <section className="result-panel win" aria-label="결과">
-                  <div className="panel-tabs win-head">
+                  <div className="panel-tabs win-head result-head">
                     <span className="tab active">결과</span>
+                    <div className="compare-tools" role="toolbar" aria-label="결과 비교">
+                      {baseline && (
+                        <span className="baseline" title={baseline.sql}>
+                          기준: {baseline.title}
+                          <button className="tab-close" aria-label="비교 기준 지우기" onClick={() => setBaseline(null)}>
+                            ×
+                          </button>
+                        </span>
+                      )}
+                      {comparable && (!baseline || baseline.sql !== comparable) && (
+                        <button className="tool" title="이 결과를 비교 기준으로 둡니다. 다른 결과를 낸 뒤 '기준과 비교'를 누르세요" onClick={() => setBaseline({ sql: comparable, title: activeTitle })}>
+                          비교 기준으로
+                        </button>
+                      )}
+                      {comparable && baseline && baseline.sql !== comparable && (
+                        <button className="tool" title="DB가 두 결과를 전체 행으로 비교합니다(행 순서는 보지 않음)" disabled={running} onClick={compareWithBaseline}>
+                          기준과 비교
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <ResultGrid state={result} onJump={(line, col) => editorRef.current?.goTo(line, col)} />
                 </section>

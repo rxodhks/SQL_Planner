@@ -84,6 +84,9 @@ class ApiTest {
     @MockitoBean
     ProfileService profileService;
 
+    @MockitoBean
+    CompareService compareService;
+
     SqlEngine engine = mock(SqlEngine.class);
 
     @BeforeEach

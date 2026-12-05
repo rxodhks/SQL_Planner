@@ -47,7 +47,7 @@ const header = page.getByRole('banner')
 const tools = page.getByRole('toolbar', { name: '쿼리 실행' })
 /** 프로필 공백·대소문자 검사 E2E가 세 DB에서 똑같이 기대하는 줄 */
 const TEXT_CHECKS = "앞뒤에 공백이 있는 값: 2행 | 대소문자만 다른 값: 1묶음 (예: 'SEOUL' · 'Seoul')"
-const resultPanel = page.getByRole('region', { name: '결과' })
+const resultPanel = page.getByRole('region', { name: '결과', exact: true })
 const editor = page.locator('.cm-content')
 const shot = (name) => page.screenshot({ path: `${SHOT_DIR}/${name}.png` })
 
@@ -75,7 +75,7 @@ async function completionLabels() {
 /** 실행 계획 버튼을 누르고 결과 칸의 실제 실행 계획(요약, 표의 줄들, 원문)을 돌려준다 */
 async function planOf() {
   await tools.getByRole('button', { name: '실행 계획' }).click()
-  const view = page.getByRole('region', { name: '결과' }).getByRole('region', { name: '실행 계획' })
+  const view = page.getByRole('region', { name: '결과', exact: true }).getByRole('region', { name: '실행 계획' })
   await view.getByRole('status').waitFor({ timeout: 60000 })
   return {
     view,
@@ -417,6 +417,53 @@ await check('H2: 테이블 프로필 — 전체 데이터로 센 NULL·서로 �
     const found = await profileTextChecks('PT', 'NAME')
     expect(found === TEXT_CHECKS, found)
   })
+})
+
+await check('H2: 탭은 탭 줄에만, 기능 버튼은 그 아래 같은 자리 — 탭이 많아도 밀리지 않고 글자도 한 줄', async () => {
+  const tablist = page.getByRole('tablist', { name: '쿼리 탭' })
+  const runButton = tools.getByRole('button', { name: '실행', exact: true })
+  const before = await runButton.boundingBox()
+  for (let i = 0; i < 12; i++) await page.getByRole('button', { name: '새 쿼리 탭' }).click()
+  try {
+    const after = await runButton.boundingBox()
+    expect(before && after && before.x === after.x && before.y === after.y, `탭을 늘리자 실행 버튼이 움직임: ${JSON.stringify({ before, after })}`)
+    const tabsBox = await tablist.boundingBox()
+    const toolsBox = await tools.boundingBox()
+    expect(tabsBox && toolsBox && toolsBox.y >= tabsBox.y + tabsBox.height, `기능 버튼 줄이 탭 줄 아래가 아님: ${JSON.stringify({ tabsBox, toolsBox })}`)
+    // 탭이 많아도 +와 방금 연 탭은 보인다(탭만 가로로 스크롤)
+    const panel = await page.getByRole('region', { name: 'SQL 입력' }).boundingBox()
+    const plus = await page.getByRole('button', { name: '새 쿼리 탭' }).boundingBox()
+    expect(plus && panel && plus.x + plus.width <= panel.x + panel.width, `+ 버튼이 입력창 밖으로 밀림: ${JSON.stringify({ plus, panel })}`)
+    const active = await tablist.getByRole('tab', { selected: true }).boundingBox()
+    expect(active && tabsBox && active.x >= tabsBox.x - 1 && active.x + active.width <= tabsBox.x + tabsBox.width + 1, `방금 연 탭이 보이지 않음: ${JSON.stringify({ active, tabsBox })}`)
+    // 버튼 높이는 고정이라, 글자가 두 줄로 꺾이면 내용이 버튼보다 높아진다. 도구 막대의 모든 버튼을 본다
+    const sizes = await tools.getByRole('button').evaluateAll((els) => els.map((el) => ({ name: el.textContent.trim(), content: el.scrollHeight, box: el.clientHeight })))
+    expect(sizes.length >= 6, `도구 버튼 ${sizes.length}개`)
+    const wrapped = sizes.filter((x) => x.content > x.box)
+    expect(wrapped.length === 0, `글자가 두 줄로 꺾인 버튼: ${JSON.stringify(wrapped)}`)
+  } finally {
+    while ((await tablist.getByRole('tab').count()) > 1) await tablist.getByRole('button', { name: /탭 닫기$/ }).last().click()
+  }
+  const gutter = await page.locator('.cm-gutters').evaluate((el) => getComputedStyle(el).backgroundColor)
+  expect(!/rgba\(0, 0, 0, 0\)|transparent/.test(gutter), `줄 번호 칸 바탕이 투명: ${gutter}`)
+})
+
+await check('H2: SQL 정렬 — 절마다 줄을 나눠 들여 쓰고, 문자열은 그대로', async () => {
+  await setSql("select id, city from pf where city = 'a  b' and id=1")
+  await tools.getByRole('button', { name: '정렬' }).click()
+  const text = await editor.innerText()
+  expect(text === "select\n  id,\n  city\nfrom\n  pf\nwhere\n  city = 'a  b'\n  and id = 1", JSON.stringify(text))
+})
+
+await check('H2: 쿼리 탭 — 탭마다 SQL을 따로, 결과 비교는 DB가 전체 행을 순서와 상관없이', async () => {
+  const text = await compareQueries('SELECT city FROM pf ORDER BY id', 'SELECT city FROM pf WHERE id <> 1 ORDER BY id DESC')
+  expect(text.includes('두 결과가 다릅니다') && /기준\(쿼리 \d+\) 4행 · 비교\(쿼리 \d+\) 3행 · 같은 행 3행/.test(text) && text.includes('기준에만 1행') && text.includes('비교에만 0행'), text)
+  // Seoul은 기준에 2번, 비교에 1번
+  expect(/Seoul 2 1/.test(text), text)
+  // 새 탭을 닫으면 처음 탭의 SQL이 그대로 돌아온다
+  expect((await editor.innerText()) === 'SELECT city FROM pf ORDER BY id', await editor.innerText())
+  const same = await compareQueries('SELECT id, city FROM pf', 'SELECT id, city FROM pf ORDER BY city DESC')
+  expect(same.includes('두 결과가 같습니다') && same.includes('같은 행 4행'), same)
 })
 
 await check('H2: 입력하는 대로 변화 캔버스가 바뀜 (FROM → LEFT JOIN → 테이블 → ON → INNER)', async () => {
@@ -935,6 +982,39 @@ async function profileTextChecks(table, column) {
   return lines.join(' | ')
 }
 
+/** 결과 비교: base를 실행해 기준으로 두고, 새 탭에서 other를 실행해 DB로 비교한 글을 돌려준다. 끝나면 기준을 지우고 새 탭을 닫는다 */
+async function compareQueries(base, other) {
+  const panel = page.getByRole('region', { name: '결과', exact: true })
+  await run(base)
+  await panel.getByRole('button', { name: '비교 기준으로' }).click()
+  await page.getByRole('button', { name: '새 쿼리 탭' }).click()
+  try {
+    await run(other)
+    await panel.getByRole('button', { name: '기준과 비교' }).click()
+    const view = panel.getByRole('region', { name: '결과 비교' })
+    const error = panel.locator('.result-error')
+    await Promise.race([view.waitFor({ timeout: 60000 }), error.waitFor({ timeout: 60000 })])
+    if (await error.count()) return `오류: ${await error.innerText()}`
+    const text = (await view.innerText()).replace(/\s+/g, ' ')
+    // 결과 창은 넘치면 감추므로, 다른 행 표의 맨 아래 행까지 스크롤해 볼 수 있어야 하고 컬럼 이름은 위에 붙어 있어야 한다
+    const table = view.getByRole('table', { name: '다른 행' })
+    if (await table.count()) {
+      const last = table.locator('tbody tr').last()
+      await last.scrollIntoViewIfNeeded()
+      const box = await last.boundingBox()
+      const area = await page.getByRole('region', { name: '결과', exact: true }).boundingBox()
+      expect(box && area && box.y >= area.y && box.y + box.height <= area.y + area.height + 1, `다른 행 표의 마지막 행이 결과 창 밖: ${JSON.stringify({ box, area })}`)
+      expect(await table.locator('th').first().isVisible(), '스크롤한 뒤 컬럼 이름이 보이지 않음')
+    }
+    return text
+  } finally {
+    const clear = panel.getByRole('button', { name: '비교 기준 지우기' })
+    if (await clear.count()) await clear.click()
+    const close = page.getByRole('tablist', { name: '쿼리 탭' }).getByRole('button', { name: /쿼리 \d+ 탭 닫기/ }).last()
+    if ((await page.getByRole('tablist', { name: '쿼리 탭' }).getByRole('tab').count()) > 1) await close.click()
+  }
+}
+
 async function closeProfile() {
   const close = page.getByRole('region', { name: '변화' }).getByRole('button', { name: '프로필 닫기' })
   if (await close.count()) await close.click()
@@ -1215,6 +1295,11 @@ await check('DuckDB: 테이블 프로필 — DuckDB가 전체 데이터로 센 �
   })
 })
 
+await check('DuckDB: 결과 비교 — 화면에 보이는 1,000행이 아니라 10만 행 전체를 DuckDB가 비교', async () => {
+  const text = await compareQueries('SELECT grp FROM pf', 'SELECT grp FROM pf WHERE id > 10')
+  expect(/기준\(쿼리 \d+\) 100,000행 · 비교\(쿼리 \d+\) 99,990행 · 같은 행 99,990행/.test(text) && text.includes('기준에만 10행'), text)
+})
+
 await check('올바른 계정으로 오라클 연결', async () => {
   await switchEngine(/^오라클/, async (d) => {
     await d.getByLabel('서비스 이름').fill(SERVICE)
@@ -1318,6 +1403,18 @@ await check('오라클: 테이블 프로필 — 빈 문자열은 NULL, CLOB의 �
     expect(found === TEXT_CHECKS, found)
     await run('DROP TABLE pt PURGE')
   })
+})
+
+await check('오라클: 결과 비교 — WITH·같은 이름 두 컬럼도, 컬럼은 순서로 맞추고 이름이 다르면 알림', async () => {
+  const text = await compareQueries(
+    'WITH o AS (SELECT customer_id FROM orders) SELECT customer_id, customer_id FROM o ORDER BY 1',
+    'SELECT customer_id, customer_id AS c2 FROM orders WHERE order_id <> 1001',
+  )
+  expect(text.includes('두 결과가 다릅니다') && text.includes('기준에만 1행') && text.includes('비교에만 0행'), text)
+  expect(text.includes('C01 C01 2 1'), text)
+  expect(text.includes('컬럼 이름이 다릅니다(CUSTOMER_ID → C2)'), text)
+  const refused = await compareQueries('SELECT customer_id FROM orders', 'SELECT customer_id, name FROM customers')
+  expect(refused.includes('열 개수가 다릅니다(기준 1개, 비교 2개)'), refused)
 })
 
 await check('오라클: 자동완성 — 오라클 테이블의 컬럼', async () => {
@@ -1606,7 +1703,7 @@ await check('오라클: 실제 실행 계획 — 권한이 없으면 필요한 �
   const sql = "SELECT * FROM orders o JOIN customers c ON o.customer_id = c.customer_id WHERE c.customer_id = 'C01'"
   await setSql(sql)
   await tools.getByRole('button', { name: '실행 계획' }).click()
-  const panel = page.getByRole('region', { name: '결과' })
+  const panel = page.getByRole('region', { name: '결과', exact: true })
   await panel.getByText(/GRANT ALTER SESSION, SELECT_CATALOG_ROLE TO PLANNER/i).waitFor({ timeout: 30000 })
   // 관리자 계정으로 권한을 주고, 다시 앱 계정으로 연결한다
   await switchEngine(/^오라클/, async (d) => {

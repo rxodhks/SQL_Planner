@@ -82,6 +82,9 @@ class ImportApiTest {
     @MockitoBean
     ProfileService profileService;
 
+    @MockitoBean
+    CompareService compareService;
+
 
     @MockitoBean
 
