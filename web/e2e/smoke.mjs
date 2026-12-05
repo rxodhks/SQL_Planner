@@ -1657,20 +1657,26 @@ await check('PL/SQL: VARIABLE·바인드 변수 — 블록이 넣은 값을 PRIN
 
 await check('PL/SQL: ACCEPT — 안내 글로 값을 묻고(NUMBER는 숫자만) 치환 변수로 씀', async () => {
   await setSql("ACCEPT n NUMBER PROMPT '숫자를 입력하세요: '\nSELECT &n * 2 AS v FROM dual;")
-  const response = waitQuery()
-  await tools.getByRole('button', { name: '스크립트 실행' }).click()
   const dialog = page.getByRole('dialog', { name: 'ACCEPT 입력' })
-  await dialog.waitFor({ timeout: 10000 })
-  expect((await dialog.innerText()).includes('숫자를 입력하세요: '), await dialog.innerText())
-  await dialog.locator('input').fill('abc')
-  await dialog.getByRole('button', { name: '실행' }).click()
-  await dialog.getByRole('alert').waitFor({ timeout: 5000 })
-  await dialog.locator('input').fill('21')
-  await dialog.getByRole('button', { name: '실행' }).click()
-  await response
-  await resultPanel.getByRole('columnheader', { name: 'V' }).waitFor({ timeout: 15000 })
-  const v = (await resultPanel.locator('tbody td:not(.rownum)').first().innerText()).trim()
-  expect(v === '42', v)
+  try {
+    const response = waitQuery()
+    await tools.getByRole('button', { name: '스크립트 실행' }).click()
+    await dialog.waitFor({ timeout: 10000 })
+    // 화면 글을 읽으면 끝의 공백은 빠진다
+    expect((await dialog.innerText()).includes('숫자를 입력하세요:'), await dialog.innerText())
+    await dialog.locator('input').fill('abc')
+    await dialog.getByRole('button', { name: '실행' }).click()
+    await dialog.getByRole('alert').waitFor({ timeout: 5000 })
+    await dialog.locator('input').fill('21')
+    await dialog.getByRole('button', { name: '실행' }).click()
+    await response
+    await resultPanel.getByRole('columnheader', { name: 'V' }).waitFor({ timeout: 15000 })
+    const v = (await resultPanel.locator('tbody td:not(.rownum)').first().innerText()).trim()
+    expect(v === '42', v)
+  } finally {
+    // 실패해 창이 열린 채 남으면 뒤 검사가 실행 버튼을 누르지 못한다
+    if (await dialog.isVisible()) await page.keyboard.press('Escape')
+  }
 })
 
 await check('PL/SQL: 익명 블록의 DBMS_OUTPUT 출력이 결과 아래에 보임', async () => {
