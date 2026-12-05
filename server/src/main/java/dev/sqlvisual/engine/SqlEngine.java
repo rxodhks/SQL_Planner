@@ -23,6 +23,30 @@ public interface SqlEngine {
     /** 시간 제한(초)을 둔 실행. 0이면 제한 없음. */
     QueryResult execute(String sql, int maxRows, int timeoutSeconds);
 
+    /** 사용자가 실행한 문장을 바인드 값과 함께(?자리에 순서대로). 바인드가 없으면 execute(sql, maxRows)와 같다. */
+    default QueryResult execute(String sql, int maxRows, java.util.List<BindParam> params) {
+        if (params == null || params.isEmpty()) {
+            return execute(sql, maxRows);
+        }
+        throw new SqlEngineException("이 엔진은 바인드 변수를 지원하지 않습니다");
+    }
+
+    /** executeOwn을 바인드 값과 함께 */
+    default QueryResult executeOwn(String sql, int maxRows, int timeoutSeconds, java.util.List<BindParam> params) {
+        if (params == null || params.isEmpty()) {
+            return executeOwn(sql, maxRows, timeoutSeconds);
+        }
+        throw new SqlEngineException("이 엔진은 바인드 변수를 지원하지 않습니다");
+    }
+
+    /** readPage를 바인드 값과 함께 */
+    default PageRead readPage(String sql, int page, int pageSize, java.util.List<BindParam> params) {
+        if (params == null || params.isEmpty()) {
+            return readPage(sql, page, pageSize);
+        }
+        throw new SqlEngineException("이 엔진은 바인드 변수를 지원하지 않습니다");
+    }
+
     /**
      * 사용자가 실행한 조회에 딸린 계산(예: 결과의 전체 행 수)을 시간 제한을 두고 실행한다.
      * 자동 계산과 달리 늘 사용자와 같은 연결·트랜잭션에서 실행해, 사용자가 본 결과와 맞는다.

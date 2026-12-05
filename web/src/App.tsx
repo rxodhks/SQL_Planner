@@ -14,6 +14,7 @@ import {
   type SessionState,
   type TableInfo,
   ApiError,
+  type QueryResult,
 } from './api'
 import { connectedGroups } from './graph'
 import RelationPanel from './components/RelationPanel'
@@ -23,8 +24,12 @@ import TableList from './components/TableList'
 import ConnectionDialog from './components/ConnectionDialog'
 import ResultGrid, { type ResultState, type Step, type StepOutcome } from './components/ResultGrid'
 import SqlEditor, { runTarget, type RunTarget, type SqlEditorHandle } from './components/SqlEditor'
-import { dangerOf, failedToCompile, sourceLine, splitScript, toRunnable } from './script'
+import { dangerOf, failedToCompile, pieceAt, sourceLine, splitScript, toRunnable } from './script'
 import ConfirmRun, { type Risk } from './components/ConfirmRun'
+import AskDialog, { type AskField } from './components/AskDialog'
+import { substitutionAsk } from './editor/askSpecs'
+import { acceptCommand, type BindVar, bindRefs, prepareBinds, printCommand, variableCommand } from './editor/binds'
+import { defineCommand, planSubstitution, substitutionNames } from './editor/substitution'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import { useSavedLayout } from './layoutStorage'
 import ChangeCanvas from './live/ChangeCanvas'
@@ -68,7 +73,17 @@ export default function App() {
   const setSelection = useCallback((r: { from: number; to: number }) => setPicked({ tab: queryTabs.activeId, ...r }), [queryTabs.activeId])
   /** 실행 전 확인 창. resolve(true)면 실행한다. */
   const [confirm, setConfirm] = useState<{ items: Risk[]; resolve: (run: boolean) => void } | null>(null)
-  const running = queryTabs.running || confirm !== null
+  /** 치환 변수(&이름) 값을 묻는 중이면 물을 것과 답을 받을 곳 */
+  const [ask, setAsk] = useState<{ title: string; heading?: string; note: string; fields: AskField[]; resolve: (values: string[] | null) => void } | null>(null)
+  /** 값을 묻는 창(치환 변수·바인드 변수·ACCEPT)을 띄우고 답을 기다린다. 취소하면 null */
+  const askFor = (spec: { title: string; heading?: string; note: string; fields: AskField[] }) =>
+    new Promise<string[] | null>((resolve) => setAsk({ ...spec, resolve })).finally(() => setAsk(null))
+  /** SQL*Plus처럼 연결해 쓰는 동안 남는 바인드 변수(VARIABLE) */
+  const bindVars = useRef(new Map<string, BindVar>())
+  /** SQL*Plus처럼 연결해 쓰는 동안 남는 치환 변수 정의(DEFINE, &&)와 SET DEFINE ON/OFF */
+  const defines = useRef(new Map<string, string>())
+  const defineOn = useRef(true)
+  const running = queryTabs.running || confirm !== null || ask !== null
   const [tables, setTables] = useState<TableInfo[] | null>(null)
   const [tablesError, setTablesError] = useState<string | null>(null)
   const [importState, setImportState] = useState<ImportState | null>(null)
@@ -111,7 +126,19 @@ export default function App() {
 
   // 입력하는 대로 캔버스가 바뀐다. 구조는 즉시 읽고, 값은 대표 행 API로 채운다.
   // 인라인 뷰·WHERE 속 서브쿼리는 먼저 따로 실행해 본다. 인라인 뷰의 컬럼을 알면 테이블처럼 다시 읽는다.
-  const canSample = session.connected && tables !== null
+  // 커서가 있는 문장에 치환 변수(&이름)가 있으면 값은 실행할 때 묻는다: 그 전에는 변화 칸이 &를 DB에 보내지 않는다
+  // oxlint-disable-next-line react/refs
+  const cursorText = pieceAt(sqlText, selection.to)?.text ?? ''
+  const substNames = defineOn.current ? substitutionNames(cursorText) : []
+  // 바인드 변수(:이름)도 값은 실행할 때 넘긴다
+  const bindNames = [...new Set(bindRefs(cursorText).map((r) => r.name))]
+  const canSample = session.connected && tables !== null && substNames.length === 0 && bindNames.length === 0
+  const waitingFor =
+    substNames.length > 0
+      ? `치환 변수(${substNames.map((n) => `&${n}`).join(', ')})는 실행할 때 값을 묻습니다. 값을 넣기 전에는 변화 칸이 미리 계산하지 않습니다`
+      : bindNames.length > 0
+        ? `바인드 변수(${bindNames.map((n) => `:${n}`).join(', ')})는 실행할 때 값을 넘깁니다. 값을 넣기 전에는 변화 칸이 미리 계산하지 않습니다`
+        : null
   // 커서가 있는 문장 하나(PL/SQL 블록은 통째로). 되돌리며 미리보기가 이 문장을 실행해 본다.
   const cursorPiece = useMemo(() => {
     const pieces = splitScript(sqlText)
@@ -284,13 +311,140 @@ export default function App() {
         return
       }
     }
+    // 치환 변수 값을 묻다가 취소하면 거기서 멈춘다
+    let cancelled = false
     const once = async (p: (typeof pieces)[number]): Promise<StepOutcome> => {
+      // DEFINE·UNDEFINE·SET DEFINE은 SQL*Plus처럼 여기서 처리한다(서버에 보내지 않는다)
+      const command = p.kind === 'sqlplus' ? defineCommand(p.text) : null
+      if (command) {
+        if (command.kind === 'define') {
+          defines.current.set(command.name, command.value)
+          return { kind: 'note', note: `DEFINE ${command.name} = "${command.value}"` }
+        }
+        if (command.kind === 'show') {
+          const value = defines.current.get(command.name)
+          return { kind: 'note', note: value === undefined ? `${command.name}: 정의되지 않았습니다` : `DEFINE ${command.name} = "${value}"` }
+        }
+        if (command.kind === 'undefine') {
+          command.names.forEach((n) => defines.current.delete(n))
+          return { kind: 'note', note: `UNDEFINE ${command.names.join(' ')}` }
+        }
+        defineOn.current = command.on
+        return { kind: 'note', note: `SET DEFINE ${command.on ? 'ON' : 'OFF'}: 치환 변수(&)를 ${command.on ? '바꿉니다' : '바꾸지 않고 그대로 보냅니다'}` }
+      }
+      // VARIABLE·PRINT·ACCEPT도 SQL*Plus처럼 여기서 처리한다
+      if (p.kind === 'sqlplus') {
+        const v = variableCommand(p.text)
+        if (v) {
+          if (v.kind === 'error') return { kind: 'error', message: v.message }
+          if (v.kind === 'declare') {
+            bindVars.current.set(v.name, { type: v.type, value: null })
+            return { kind: 'note', note: `VARIABLE ${v.name} ${v.type}` }
+          }
+          if (v.kind === 'show') {
+            const b = bindVars.current.get(v.name)
+            return { kind: 'note', note: b ? `VARIABLE ${v.name} ${b.type}` : `SP2-0552: 바인드 변수 "${v.name}"이(가) 선언되지 않았습니다` }
+          }
+          const all = [...bindVars.current].map(([n, b]) => `${n} ${b.type}`)
+          return { kind: 'note', note: all.length ? `바인드 변수: ${all.join(', ')}` : '선언한 바인드 변수가 없습니다' }
+        }
+        const printed = printCommand(p.text)
+        if (printed) {
+          const names = printed.length ? printed : [...bindVars.current.keys()]
+          const missing = names.find((n) => !bindVars.current.has(n))
+          if (missing) return { kind: 'error', message: `SP2-0552: 바인드 변수 "${missing}"이(가) 선언되지 않았습니다` }
+          if (names.length === 0) return { kind: 'note', note: '선언한 바인드 변수가 없습니다' }
+          const only = names.length === 1 ? bindVars.current.get(names[0])! : null
+          if (only && only.type === 'REFCURSOR') {
+            const cursor = only.value as { columns: string[]; rows: unknown[][]; truncated: boolean } | null
+            if (!cursor) return { kind: 'error', message: `SP2-0625: ${names[0]} 커서가 열려 있지 않습니다(PRINT 전에 OPEN하세요)` }
+            // SQL*Plus처럼 한 번 보여 준 커서는 닫힌다
+            only.value = null
+            return { kind: 'done', result: { columns: cursor.columns, rows: cursor.rows as QueryResult['rows'], truncated: cursor.truncated, updateCount: null, elapsedMs: 0 }, sourceLine: null }
+          }
+          const row = names.map((n) => {
+            const b = bindVars.current.get(n)!
+            return b.type === 'REFCURSOR' ? '(REFCURSOR: 따로 PRINT하세요)' : (b.value as QueryResult['rows'][number][number] ?? null)
+          })
+          return { kind: 'done', result: { columns: names, rows: [row], truncated: false, updateCount: null, elapsedMs: 0 }, sourceLine: null }
+        }
+        const accept = acceptCommand(p.text)
+        if (accept) {
+          const number = accept.type === 'NUMBER' || accept.type.startsWith('BINARY')
+          const got = await askFor({
+            title: 'ACCEPT 입력',
+            heading: 'ACCEPT',
+            note: accept.prompt ?? `${accept.name} 값을 입력하세요`,
+            fields: [
+              {
+                label: accept.name,
+                initial: accept.initial,
+                hidden: accept.hide,
+                check: number ? (value) => (value.trim() !== '' && !Number.isNaN(Number(value)) ? null : `"${value}"은(는) 올바른 숫자가 아닙니다`) : undefined,
+              },
+            ],
+          })
+          if (!got) {
+            cancelled = true
+            return { kind: 'note', note: '실행을 취소했습니다' }
+          }
+          defines.current.set(accept.name.toUpperCase(), number ? got[0].trim() : got[0])
+          return { kind: 'note', note: accept.hide ? `ACCEPT ${accept.name.toUpperCase()} (값은 숨김)` : `ACCEPT ${accept.name.toUpperCase()} = "${got[0]}"` }
+        }
+      }
       const job = toRunnable(p)
       if ('note' in job) return { kind: 'note', note: job.note }
+      let sql = job.sql
+      if (defineOn.current) {
+        const plan = planSubstitution(sql, defines.current)
+        let answers: string[] = []
+        if (plan.asks.length > 0) {
+          const got = await askFor(substitutionAsk(plan.asks))
+          if (!got) {
+            cancelled = true
+            return { kind: 'note', note: '실행을 취소했습니다' }
+          }
+          answers = got
+        }
+        const out = plan.apply(answers)
+        sql = out.sql
+        defines.current = out.defined
+      }
+      // 바인드 변수(:이름): 선언하지 않은 것은 값을 묻고, 값은 글에 붙이지 않고 ?자리에 넘긴다
+      const refs = bindRefs(sql)
+      let prepared: ReturnType<typeof prepareBinds> | null = null
+      if (refs.length > 0) {
+        const missing: string[] = []
+        for (const r of refs) {
+          const key = r.name.toUpperCase()
+          if (!bindVars.current.has(key) && !missing.some((m) => m.toUpperCase() === key)) missing.push(r.name)
+        }
+        const asked = new Map<string, string>()
+        if (missing.length > 0) {
+          const got = await askFor({
+            title: '바인드 변수 입력',
+            heading: '바인드 변수 값 입력',
+            note: 'SQL Developer처럼 값을 바인드로 넘깁니다(SQL 글에 붙이지 않음). 빈 칸은 NULL입니다. 값을 남겨 두려면 VARIABLE로 선언하세요.',
+            fields: missing.map((n) => ({ label: n, mark: ':' })),
+          })
+          if (!got) {
+            cancelled = true
+            return { kind: 'note', note: '실행을 취소했습니다' }
+          }
+          missing.forEach((n, i) => asked.set(n.toUpperCase(), got[i]))
+        }
+        prepared = prepareBinds(sql, p.kind === 'plsql' || /^\s*(BEGIN|DECLARE)\b/i.test(sql) ? 'plsql' : 'sql', bindVars.current, asked)
+      }
       try {
-        const result = await runQuery(job.sql)
+        const result = prepared ? await runQuery(prepared.sql, prepared.params) : await runQuery(sql)
         setCommittedOnly(!!result.canvasCommittedOnly)
-        return { kind: 'done', result, sourceLine: sourceLine(p), sql: job.sql }
+        // 블록이 바꾼 값을 선언한 바인드 변수에 돌려받는다
+        prepared?.outs.forEach((key, i) => {
+          const b = bindVars.current.get(key)
+          if (b && result.binds) b.value = result.binds[i] ?? null
+        })
+        // 바인드 값으로 실행한 결과는 같은 글로 다시 실행해 비교할 수 없다
+        return { kind: 'done', result, sourceLine: sourceLine(p), sql: prepared ? undefined : sql }
       } catch (e) {
         // DuckDB는 오류로 트랜잭션이 취소될 수 있다: 변화 칸이 어떤 데이터를 보는지 세션에 다시 묻는다
         getSession()
@@ -313,7 +467,7 @@ export default function App() {
       const o = await once(p)
       steps.push({ line: p.line, text: p.text, outcome: o })
       if (o.kind === 'done' && o.result.columns.length === 0) changedSomething = true
-      const stop = o.kind === 'error' || (o.kind === 'done' && failedToCompile(o.result))
+      const stop = cancelled || o.kind === 'error' || (o.kind === 'done' && failedToCompile(o.result))
       const last = stop || steps.length === pieces.length
       setResult({ kind: 'script', steps: [...steps], running: !last, total: pieces.length })
       if (stop) break
@@ -604,6 +758,7 @@ export default function App() {
                       connected={session.connected}
                       diagnosis={diagnosis}
                       rowTrace={rowTrace}
+                      waitingFor={waitingFor}
                       committedOnly={committedOnly}
                       tablesLoading={tables === null && !tablesError}
                       onExample={joinOnExample}
@@ -691,6 +846,7 @@ export default function App() {
       {dragging && <div className="drop-hint">CSV를 놓으면 테이블로 가져옵니다</div>}
 
       {confirm && <ConfirmRun items={confirm.items} onAnswer={confirm.resolve} />}
+      {ask && <AskDialog title={ask.title} heading={ask.heading} note={ask.note} fields={ask.fields} onAnswer={ask.resolve} />}
 
       <ConnectionDialog
         open={dialogOpen}

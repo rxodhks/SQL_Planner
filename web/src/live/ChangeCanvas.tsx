@@ -565,10 +565,12 @@ type Props = {
   committedOnly?: boolean
   /** 최종 결과의 행을 눌러 어느 테이블의 어느 행에서 왔는지 보는 기능(없으면 쓰지 않음) */
   rowTrace?: RowTrace
+  /** 이 문장을 아직 미리 계산할 수 없는 이유(예: 실행할 때 값을 묻는 치환 변수). 있으면 그것만 보인다 */
+  waitingFor?: string | null
 }
 
 /** 입력에 따라 바로 변하는 캔버스. 구조는 즉시, 값은 대표 행이 오면 채운다. */
-export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [], onChunk, resultRows = null, onResultRows, diagnosis, committedOnly = false, rowTrace }: Props) {
+export default function ChangeCanvas({ shape, samples, connected, tablesLoading = false, onExample = null, statement = null, plsql = false, tables = [], onChunk, resultRows = null, onResultRows, diagnosis, committedOnly = false, rowTrace, waitingFor = null }: Props) {
   return (
     <ResultRows.Provider value={{ rows: resultRows, set: onResultRows }}>
     <RowPick.Provider value={{ selected: rowTrace?.selected ?? null, select: rowTrace?.available ? rowTrace.select : undefined }}>
@@ -578,6 +580,8 @@ export default function ChangeCanvas({ shape, samples, connected, tablesLoading 
           <Hint>데이터베이스에 연결하면 입력하는 대로 테이블이 여기서 바뀝니다</Hint>
         ) : tablesLoading ? (
           <Hint>테이블 목록을 불러오는 중입니다</Hint>
+        ) : waitingFor ? (
+          <Hint>{waitingFor}</Hint>
         ) : (
           <>
             {committedOnly && (
